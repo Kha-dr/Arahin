@@ -19,7 +19,6 @@ export const autoRerouteEngine = new AutoRerouteEngine();
 export const isRerouting = writable<boolean>(false);
 export { wakeLockService, guidanceEngine, NAVIGATION_CONFIG, BlePacketProtocol };
 
-// Default HUD Configuration
 const defaultHudConfig: HudConfig = {
   shape: 'circle',
   width: 240,
@@ -29,7 +28,15 @@ const defaultHudConfig: HudConfig = {
   roadWidthMeters: 5.0, // 5.0 meters real physical road width
   arrowSize: 14, // 14px default vehicle chevron size
   showGhostRoads: true,
-  showTurnByTurn: true // Show Google-style TBT & Lane Guidance below HUD
+  showTurnByTurn: true, // Show Google-style TBT & Lane Guidance inside HUD
+  tbtHeightPercent: 22, // TBT Docked height proportion: 15..35% (default 22%)
+  tbtFontSize: 10, // Road name text size in px: 8..14px (default 10px)
+  tbtOpacity: 0.95, // TBT background opacity: 0.5..1.0 (default 0.95)
+  routingProvider: 'google', // 'google' vs 'osrm'
+  travelMode: 'TWO_WHEELER', // 'TWO_WHEELER' | 'DRIVE' | 'BICYCLE'
+  bleMode: 'separate', // 'separate' GATT characteristics vs 'combined' single frame
+  bleCompression: false, // Ultra Compression: Relative nibbles, 1B adaptive distance, prefix tokens
+  bleDeadband: false // Spatial Deadband Throttling: Suppress redundant radio ticks when stationary
 };
 
 // Load persistent HUD Configuration from localStorage if available
@@ -114,23 +121,98 @@ export const spatialResult = derived(
   }
 );
 
+import { backgroundKeepAliveService } from '../services/BackgroundKeepAliveService';
+
 // Derived Turn-by-Turn & Lane Guidance State
 export const activeTbtGuidance = derived(
   [telemetry, currentRoute, spatialResult],
   ([$telemetry, $currentRoute, $spatialResult]): TbtGuidanceState => {
-    return guidanceEngine.calculateGuidance(
+    const guidance = guidanceEngine.calculateGuidance(
       $telemetry.currentLocation,
       $currentRoute,
       $spatialResult.nearestNodeIndex
     );
+    if (typeof window !== 'undefined') {
+      backgroundKeepAliveService.updateGuidanceNotification(
+        guidance.currentStep,
+        guidance.distanceToManeuverMeters,
+        guidance.distanceToManeuverMeters <= NAVIGATION_CONFIG.TBT_MANEUVER_TRIGGER_METERS
+      );
+    }
+    return guidance;
   }
 );
 
-// Derived Minimal BLE Turn-by-Turn Packet (5 to 29 bytes for ultra-low latency hardware transmission)
+import type { CachedTbtState, DeltaPacketResult } from '../engine/BlePacketProtocol';
+
+let lastSentTbtState: CachedTbtState | null = null;
+
+// Derived Road Vector Packet (supports relative nibble delta compression when enabled)
+export const bleVectorPacket = derived(
+  [spatialResult, hudConfig],
+  ([$spatialResult, $hudConfig]): Uint8Array => {
+    if (!$spatialResult.binaryData || $spatialResult.binaryData.length === 0) {
+      return new Uint8Array(0);
+    }
+    if ($hudConfig.bleCompression === true) {
+      return BlePacketProtocol.encodeRelativeVector($spatialResult.binaryData);
+    }
+    return $spatialResult.binaryData;
+  }
+);
+
+// Derived Delta Compressed Turn-by-Turn Packet (transmits ONLY modified fields)
+export const bleTbtDelta = derived(
+  [activeTbtGuidance, hudConfig],
+  ([$activeTbtGuidance, $hudConfig]): DeltaPacketResult => {
+    if ($hudConfig.showTurnByTurn === false) {
+      lastSentTbtState = null;
+      return {
+        packet: new Uint8Array(0),
+        newState: null,
+        flags: 0,
+        changedFields: ['DISABLED']
+      };
+    }
+    const result = BlePacketProtocol.encodeTbtDeltaPacket(
+      $activeTbtGuidance,
+      lastSentTbtState,
+      false,
+      $hudConfig.bleCompression === true
+    );
+    lastSentTbtState = result.newState;
+    return result;
+  }
+);
+
+// Derived Minimal BLE Turn-by-Turn Delta Stream (2-3 bytes for distance ticks, ~15B for new turns)
 export const bleTbtPacket = derived(
-  [activeTbtGuidance],
-  ([$activeTbtGuidance]): Uint8Array => {
-    return BlePacketProtocol.encodeTbtPacket($activeTbtGuidance);
+  [bleTbtDelta],
+  ([$bleTbtDelta]): Uint8Array => {
+    return $bleTbtDelta.packet;
+  }
+);
+
+// Derived Minimal BLE Real Road Intersections Packet (0 bytes if disabled, 4 bytes per visible branch)
+export const bleIntersectionPacket = derived(
+  [spatialResult, hudConfig],
+  ([$spatialResult, $hudConfig]): Uint8Array => {
+    if ($hudConfig.showGhostRoads === false || !$spatialResult.ghostSegments || $spatialResult.ghostSegments.length === 0) {
+      return new Uint8Array(0);
+    }
+    return BlePacketProtocol.encodeIntersectionsPacket($spatialResult.ghostSegments);
+  }
+);
+
+// Derived Single Combined BLE Frame [LenA, LenB, LenC, SecA..., SecB..., SecC...]
+export const bleCombinedFrame = derived(
+  [bleVectorPacket, bleIntersectionPacket, bleTbtPacket],
+  ([$bleVectorPacket, $bleIntersectionPacket, $bleTbtPacket]): Uint8Array => {
+    return BlePacketProtocol.encodeCombinedFrame(
+      $bleVectorPacket,
+      $bleIntersectionPacket,
+      $bleTbtPacket
+    );
   }
 );
 
@@ -165,7 +247,8 @@ export async function loadRoute(
   }
 
   try {
-    const route = await routesService.getRoute(origin, destination, originNameHint, destNameHint, heading);
+    const provider = get(hudConfig).routingProvider || 'google';
+    const route = await routesService.getRoute(origin, destination, originNameHint, destNameHint, heading, provider);
     currentRoute.set(route);
     autoRerouteEngine.reset();
 

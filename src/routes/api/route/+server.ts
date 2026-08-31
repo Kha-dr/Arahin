@@ -511,13 +511,14 @@ async function fetchOsrmRoute(
 export const POST: RequestHandler = async ({ request }) => {
   try {
     const payload = await request.json();
-    const { origin, destination, heading, originNameHint, destNameHint } = payload;
+    const { origin, destination, heading, originNameHint, destNameHint, provider } = payload;
 
     if (!origin || !destination) {
       return json({ error: 'Origin and Destination are required' }, { status: 400 });
     }
 
-    if (SERVER_GOOGLE_API_KEY && SERVER_GOOGLE_API_KEY.length > 10) {
+    // If Google is preferred and API key is available, use Google Routes API
+    if (provider !== 'osrm' && SERVER_GOOGLE_API_KEY && SERVER_GOOGLE_API_KEY.length > 10) {
       try {
         const googleResult = await fetchGoogleRoute(origin, destination, heading, originNameHint, destNameHint);
         return json(googleResult);

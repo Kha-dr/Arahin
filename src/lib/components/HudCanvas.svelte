@@ -2,7 +2,9 @@
   import { onMount, afterUpdate, onDestroy } from 'svelte';
   import { spatialResult, hudConfig, telemetry, currentRoute, activeTbtGuidance } from '../stores/spatialStore';
   import { NAVIGATION_CONFIG } from '../config/navigationConfig';
-  import type { ManeuverType } from '../engine/types';
+  import type { ManeuverType, RouteStep } from '../engine/types';
+
+  export let isDummyPreview: boolean = false;
 
   // ============================================================================
   // HUD DISPLAY & POLYLINE VISUAL CONSTANTS (EASILY CUSTOMIZABLE)
@@ -38,6 +40,19 @@
     // Vehicle Chevron (Rider Indicator)
     VEHICLE_FILL_COLOR: '#ffffff',
     VEHICLE_STROKE_COLOR: '#000000'
+  };
+
+  const dummyTbtStep: RouteStep = {
+    maneuver: 'TURN_LEFT',
+    instruction: 'Belok kiri ke Jl. Kesehatan Lewati Waringin Group (di kanan)',
+    distanceMeters: 140,
+    location: { lat: 0, lng: 0 },
+    streetName: 'Jl. Kesehatan Lewati Waringin Group (di kanan)',
+    lanes: [
+      { directions: ['LEFT'], isRecommended: true },
+      { directions: ['STRAIGHT'], isRecommended: false },
+      { directions: ['RIGHT'], isRecommended: false }
+    ]
   };
 
   function getManeuverIcon(maneuver: ManeuverType | undefined): string {
@@ -91,7 +106,7 @@
   function getCleanRoadName(streetName: string | undefined): string {
     if (!streetName || streetName === 'Unnamed Road') return '';
     return streetName
-      .replace(/^(Head|Turn left onto|Turn right onto|Belok kiri|Belok kanan|Continue onto|Take the ramp onto|Arrive at destination|Head towards destination)\s*/i, '')
+      .replace(/^(Head|Turn left onto|Turn right onto|Belok kiri ke|Belok kanan ke|Belok kiri|Belok kanan|Belok sedikit ke kiri|Belok sedikit ke kanan|Putar balik|Masuk ke|Ambil jalur ke|Tiba di|Continue onto|Take the ramp onto|Arrive at destination|Head towards destination|ke arah|menuju ke|menuju|ke|Ke)\s+/i, '')
       .trim();
   }
 
@@ -99,10 +114,16 @@
   let containerEl: HTMLDivElement;
   let animFrameId: number | null = null;
 
-  $: tbtStep = $activeTbtGuidance.currentStep;
-  $: isTurnNow = $activeTbtGuidance.distanceToManeuverMeters <= NAVIGATION_CONFIG.TBT_MANEUVER_TRIGGER_METERS;
+  $: effectiveTbtStep = isDummyPreview ? dummyTbtStep : $activeTbtGuidance.currentStep;
+  $: effectiveDistance = isDummyPreview ? 140 : $activeTbtGuidance.distanceToManeuverMeters;
+  $: effectiveShowLanes = isDummyPreview ? true : $activeTbtGuidance.showLanes;
+  $: effectiveIsTurnNow = isDummyPreview ? false : ($activeTbtGuidance.distanceToManeuverMeters <= NAVIGATION_CONFIG.TBT_MANEUVER_TRIGGER_METERS);
+  $: showTbt = ($hudConfig.showTurnByTurn ?? true) && (isDummyPreview || ($currentRoute && effectiveTbtStep));
 
   function renderHud() {
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+      return; // Suspend 2D canvas draw calls when screen is off / phone in pocket
+    }
     if (!canvasEl) return;
     const ctx = canvasEl.getContext('2d');
     if (!ctx) return;
@@ -205,9 +226,40 @@
     }
     ctx.setLineDash([]);
 
-    // Helper to build the main route Path2D directly from binary byte stream
+    // Metric-to-Pixel projector for dummy preview
+    const meterToPx = (xm: number, ym: number) => ({
+      x: centerX + xm * scaleFactor * scale,
+      y: centerY - ym * scaleFactor * scale
+    });
+
+    // Helper to build the main route Path2D directly from binary byte stream or dummy preview
     const buildRoutePath = () => {
       const path = new Path2D();
+      if (isDummyPreview) {
+        // Metric points in real meters relative to vehicle center (0m, 0m)
+        const dummyMetricPoints = [
+          { xm: 0, ym: -25 },
+          { xm: 0, ym: -12 },
+          { xm: 0, ym: 0 },
+          { xm: -0.5, ym: 8 },
+          { xm: -2.0, ym: 18 },
+          { xm: -5.5, ym: 28 },
+          { xm: -11.0, ym: 40 },
+          { xm: -19.0, ym: 54 },
+          { xm: -30.0, ym: 68 },
+          { xm: -44.0, ym: 82 },
+          { xm: -60.0, ym: 96 }
+        ];
+
+        const p0 = meterToPx(dummyMetricPoints[0].xm, dummyMetricPoints[0].ym);
+        path.moveTo(p0.x, p0.y);
+        for (let i = 1; i < dummyMetricPoints.length; i++) {
+          const pt = meterToPx(dummyMetricPoints[i].xm, dummyMetricPoints[i].ym);
+          path.lineTo(pt.x, pt.y);
+        }
+        return path;
+      }
+
       if (bytes && bytes.length >= 4) {
         for (let i = 0; i < bytes.length; i += 2) {
           const sx = bytes[i] * scale;
@@ -223,53 +275,92 @@
       return path;
     };
 
-    const hasRoute = bytes && bytes.length >= 4;
+    const hasRoute = isDummyPreview || (bytes && bytes.length >= 4);
     const routePath = hasRoute ? buildRoutePath() : null;
 
     // 3. Ghost Road Branches: Smooth Slate Crossroads (Guarded Finite Coords)
-    if (config.showGhostRoads !== false && ghostBranches.length > 0) {
-      ctx.save();
-      ctx.lineWidth = Math.max(HUD_THEME.GHOST_ROAD_MIN_WIDTH_PX, roadWidthPx * HUD_THEME.GHOST_ROAD_WIDTH_RATIO);
-      ctx.lineCap = HUD_THEME.ROUTE_LINE_CAP;
-      ctx.lineJoin = HUD_THEME.ROUTE_LINE_JOIN;
+    if (config.showGhostRoads !== false) {
+      if (isDummyPreview) {
+        ctx.save();
+        ctx.lineWidth = Math.max(HUD_THEME.GHOST_ROAD_MIN_WIDTH_PX, roadWidthPx * HUD_THEME.GHOST_ROAD_WIDTH_RATIO);
+        ctx.lineCap = HUD_THEME.ROUTE_LINE_CAP;
+        ctx.lineJoin = HUD_THEME.ROUTE_LINE_JOIN;
 
-      for (const branch of ghostBranches) {
-        const pts = branch.points;
-        if (!pts || pts.length < 2) continue;
+        // Dummy branch 1: right side street branching from (-2.0m, 18.0m) to (32m, 22m)
+        const b1Start = meterToPx(-2.0, 18.0);
+        const b1Mid = meterToPx(14.0, 20.0);
+        const b1End = meterToPx(32.0, 22.0);
 
-        const startX = pts[0].x * scale;
-        const startY = pts[0].y * scale;
-        let endX = pts[pts.length - 1].x * scale;
-        let endY = pts[pts.length - 1].y * scale;
+        const b1Grad = ctx.createLinearGradient(b1Start.x, b1Start.y, b1End.x, b1End.y);
+        b1Grad.addColorStop(0.0, HUD_THEME.GHOST_ROAD_COLOR_JUNCTION);
+        b1Grad.addColorStop(0.4, HUD_THEME.GHOST_ROAD_COLOR_MID);
+        b1Grad.addColorStop(1.0, HUD_THEME.GHOST_ROAD_COLOR_TIP);
 
-        // Finite safety check
-        if (!Number.isFinite(startX) || !Number.isFinite(startY) || !Number.isFinite(endX) || !Number.isFinite(endY)) {
-          continue;
-        }
-
-        // Avoid zero-length gradient crash
-        if (Math.abs(startX - endX) < 0.001 && Math.abs(startY - endY) < 0.001) {
-          endX += 0.01;
-        }
-
-        const branchCoreGrad = ctx.createLinearGradient(startX, startY, endX, endY);
-        branchCoreGrad.addColorStop(0.0, HUD_THEME.GHOST_ROAD_COLOR_JUNCTION);
-        branchCoreGrad.addColorStop(0.4, HUD_THEME.GHOST_ROAD_COLOR_MID);
-        branchCoreGrad.addColorStop(1.0, HUD_THEME.GHOST_ROAD_COLOR_TIP);
-
-        ctx.strokeStyle = branchCoreGrad;
+        ctx.strokeStyle = b1Grad;
         ctx.beginPath();
-        ctx.moveTo(startX, startY);
-        for (let i = 1; i < pts.length; i++) {
-          const px = pts[i].x * scale;
-          const py = pts[i].y * scale;
-          if (Number.isFinite(px) && Number.isFinite(py)) {
-            ctx.lineTo(px, py);
-          }
-        }
+        ctx.moveTo(b1Start.x, b1Start.y);
+        ctx.quadraticCurveTo(b1Mid.x, b1Mid.y, b1End.x, b1End.y);
         ctx.stroke();
+
+        // Dummy branch 2: left side street branching from (-11.0m, 40.0m) to (-42m, 44m)
+        const b2Start = meterToPx(-11.0, 40.0);
+        const b2Mid = meterToPx(-26.0, 42.0);
+        const b2End = meterToPx(-42.0, 44.0);
+
+        const b2Grad = ctx.createLinearGradient(b2Start.x, b2Start.y, b2End.x, b2End.y);
+        b2Grad.addColorStop(0.0, HUD_THEME.GHOST_ROAD_COLOR_JUNCTION);
+        b2Grad.addColorStop(0.4, HUD_THEME.GHOST_ROAD_COLOR_MID);
+        b2Grad.addColorStop(1.0, HUD_THEME.GHOST_ROAD_COLOR_TIP);
+
+        ctx.strokeStyle = b2Grad;
+        ctx.beginPath();
+        ctx.moveTo(b2Start.x, b2Start.y);
+        ctx.quadraticCurveTo(b2Mid.x, b2Mid.y, b2End.x, b2End.y);
+        ctx.stroke();
+
+        ctx.restore();
+      } else if (ghostBranches.length > 0) {
+        ctx.save();
+        ctx.lineWidth = Math.max(HUD_THEME.GHOST_ROAD_MIN_WIDTH_PX, roadWidthPx * HUD_THEME.GHOST_ROAD_WIDTH_RATIO);
+        ctx.lineCap = HUD_THEME.ROUTE_LINE_CAP;
+        ctx.lineJoin = HUD_THEME.ROUTE_LINE_JOIN;
+
+        for (const branch of ghostBranches) {
+          const pts = branch.points;
+          if (!pts || pts.length < 2) continue;
+
+          const startX = pts[0].x * scale;
+          const startY = pts[0].y * scale;
+          let endX = pts[pts.length - 1].x * scale;
+          let endY = pts[pts.length - 1].y * scale;
+
+          if (!Number.isFinite(startX) || !Number.isFinite(startY) || !Number.isFinite(endX) || !Number.isFinite(endY)) {
+            continue;
+          }
+
+          if (Math.abs(startX - endX) < 0.001 && Math.abs(startY - endY) < 0.001) {
+            endX += 0.01;
+          }
+
+          const branchCoreGrad = ctx.createLinearGradient(startX, startY, endX, endY);
+          branchCoreGrad.addColorStop(0.0, HUD_THEME.GHOST_ROAD_COLOR_JUNCTION);
+          branchCoreGrad.addColorStop(0.4, HUD_THEME.GHOST_ROAD_COLOR_MID);
+          branchCoreGrad.addColorStop(1.0, HUD_THEME.GHOST_ROAD_COLOR_TIP);
+
+          ctx.strokeStyle = branchCoreGrad;
+          ctx.beginPath();
+          ctx.moveTo(startX, startY);
+          for (let i = 1; i < pts.length; i++) {
+            const px = pts[i].x * scale;
+            const py = pts[i].y * scale;
+            if (Number.isFinite(px) && Number.isFinite(py)) {
+              ctx.lineTo(px, py);
+            }
+          }
+          ctx.stroke();
+        }
+        ctx.restore();
       }
-      ctx.restore();
     }
 
     // 4. Main Route Vector: Single-Pass Pure White Path (Guarded Finite Radius)
@@ -338,15 +429,25 @@
     ctx.restore();
   }
 
+  let handleVisibilityChange: (() => void) | null = null;
+
   onMount(() => {
     renderHud();
+    if (typeof document !== 'undefined') {
+      handleVisibilityChange = () => {
+        if (document.visibilityState === 'visible') {
+          renderHud();
+        }
+      };
+      document.addEventListener('visibilitychange', handleVisibilityChange);
+    }
   });
 
   afterUpdate(() => {
     renderHud();
   });
 
-  $: if ($spatialResult || $hudConfig || $telemetry || $currentRoute) {
+  $: if ($spatialResult || $hudConfig || $telemetry || $currentRoute || isDummyPreview) {
     if (typeof window !== 'undefined') {
       if (animFrameId) cancelAnimationFrame(animFrameId);
       animFrameId = requestAnimationFrame(renderHud);
@@ -358,16 +459,21 @@
       cancelAnimationFrame(animFrameId);
       animFrameId = null;
     }
+    if (typeof document !== 'undefined' && handleVisibilityChange) {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    }
   });
 </script>
 
 <div class="m3-hud-card" bind:this={containerEl}>
   <div class="m3-card-header">
     <div class="header-left">
-      <span class="m3-card-title">HUD White Vector Preview</span>
+      <span class="m3-card-title">{isDummyPreview ? 'HUD Optics Live Preview' : 'HUD White Vector Preview'}</span>
       {#if $hudConfig.showGhostRoads}
         <span class="ghost-badge">
-          {#if $spatialResult.ghostBranches && $spatialResult.ghostBranches.length > 0}
+          {#if isDummyPreview}
+            2 DEMO CROSSROADS
+          {:else if $spatialResult.ghostBranches && $spatialResult.ghostBranches.length > 0}
             {$spatialResult.ghostBranches.length} CROSSROADS
           {:else}
             INTERSECTIONS ON
@@ -381,36 +487,42 @@
   <div class="canvas-frame {$hudConfig.shape === 'circle' ? 'circle-frame' : 'cube-frame'}">
     <canvas bind:this={canvasEl}></canvas>
 
-    <!-- Minimal HUD Turn-by-Turn & Lane Guidance Overlay (Positioned at bottom) -->
-    {#if ($hudConfig.showTurnByTurn ?? true) && $currentRoute && tbtStep}
-      <div class="hud-tbt-overlay" class:turn-now={isTurnNow}>
-        {#if getCleanRoadName(tbtStep.streetName)}
-          <span class="hud-tbt-road">
-            {getCleanRoadName(tbtStep.streetName)}
-          </span>
-        {/if}
-
-        <div class="hud-tbt-pill">
-          <span class="material-symbols-outlined hud-tbt-icon">
-            {getManeuverIcon(tbtStep.maneuver)}
-          </span>
-          <span class="hud-tbt-dist">
-            {formatTbtDistance($activeTbtGuidance.distanceToManeuverMeters)}
-          </span>
-        </div>
-
-        {#if tbtStep.lanes && tbtStep.lanes.length > 1 && $activeTbtGuidance.showLanes}
-          <div class="hud-tbt-lanes">
-            {#each tbtStep.lanes as lane}
-              <span
-                class="material-symbols-outlined mini-lane-icon"
-                class:recommended={lane.isRecommended}
-              >
-                {getLaneIcon(lane.directions[0] || 'STRAIGHT')}
-              </span>
-            {/each}
+    <!-- Unified Single Parent Container [roadname \n arrow] taking ~20% of bottom HUD -->
+    {#if showTbt && effectiveTbtStep}
+      <div
+        class="hud-tbt-container"
+        class:turn-now={effectiveIsTurnNow}
+        style="--tbt-min-height: {$hudConfig.tbtHeightPercent || 22}%; --tbt-font-size: {$hudConfig.tbtFontSize || 10}px; --tbt-opacity: {$hudConfig.tbtOpacity ?? 0.95};"
+      >
+        {#if getCleanRoadName(effectiveTbtStep.streetName)}
+          <div class="hud-tbt-road" title={getCleanRoadName(effectiveTbtStep.streetName)}>
+            {getCleanRoadName(effectiveTbtStep.streetName)}
           </div>
         {/if}
+
+        <div class="hud-tbt-maneuver-row">
+          <div class="hud-tbt-pill">
+            <span class="material-symbols-outlined hud-tbt-icon">
+              {getManeuverIcon(effectiveTbtStep.maneuver)}
+            </span>
+            <span class="hud-tbt-dist">
+              {formatTbtDistance(effectiveDistance)}
+            </span>
+          </div>
+
+          {#if effectiveTbtStep.lanes && effectiveTbtStep.lanes.length > 1 && effectiveShowLanes}
+            <div class="hud-tbt-lanes">
+              {#each effectiveTbtStep.lanes as lane}
+                <span
+                  class="material-symbols-outlined mini-lane-icon"
+                  class:recommended={lane.isRecommended}
+                >
+                  {getLaneIcon(lane.directions[0] || 'STRAIGHT')}
+                </span>
+              {/each}
+            </div>
+          {/if}
+        </div>
       </div>
     {/if}
   </div>
@@ -441,23 +553,24 @@
     </span>
     <span class="m3-assist-chip nodes-chip">
       <span class="material-symbols-outlined chip-icon">alt_route</span>
-      {($spatialResult.ghostBranches || []).length} cross streets
+      {isDummyPreview ? '2 demo cross streets' : `${($spatialResult.ghostBranches || []).length} cross streets`}
     </span>
   </div>
 </div>
 
 <style>
   .m3-hud-card {
+    background: var(--md-sys-color-surface-container);
+    border: 1px solid var(--md-sys-color-outline-variant);
+    border-radius: var(--md-shape-corner-large);
+    padding: 16px;
     display: flex;
     flex-direction: column;
     align-items: center;
-    justify-content: center;
-    gap: 14px;
-    padding: 18px;
-    background: var(--md-sys-color-surface-container);
-    border-radius: var(--md-shape-corner-extra-large);
-    border: 1px solid var(--md-sys-color-outline-variant);
+    gap: 12px;
     box-shadow: var(--md-elevation-1);
+    position: relative;
+    overflow: hidden;
   }
 
   .m3-card-header {
@@ -465,7 +578,6 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 0 4px;
   }
 
   .header-left {
@@ -475,26 +587,24 @@
   }
 
   .m3-card-title {
-    font-size: 13px;
+    font-size: 14px;
     font-weight: 600;
-    letter-spacing: 0.2px;
     color: var(--md-sys-color-on-surface);
   }
 
   .ghost-badge {
+    background: rgba(148, 163, 184, 0.2);
+    color: #94a3b8;
     font-family: var(--md-sys-typescale-font-mono);
-    font-size: 9px;
+    font-size: 10px;
     font-weight: 700;
     padding: 2px 6px;
     border-radius: var(--md-shape-corner-extra-small);
-    background: var(--md-sys-color-surface-container-high);
-    color: var(--md-sys-color-on-surface-variant);
-    border: 1px solid var(--md-sys-color-outline-variant);
   }
 
   .live-icon {
     font-size: 18px;
-    color: var(--md-sys-color-on-surface);
+    color: var(--md-sys-color-primary);
   }
 
   .canvas-frame {
@@ -502,7 +612,7 @@
     align-items: center;
     justify-content: center;
     position: relative;
-    padding: 6px;
+    padding: 0;
     background: #000000;
     overflow: hidden;
   }
@@ -521,39 +631,78 @@
     display: block;
   }
 
-  /* Minimal Integrated HUD Turn-by-Turn & Lane Guidance Overlay (Positioned below vehicle) */
-  .hud-tbt-overlay {
+  /* Unified Full-Width Bottom TBT Container (Flush with bottom HUD & covering compass ticks) */
+  .hud-tbt-container {
     position: absolute;
-    bottom: 14px;
-    left: 50%;
-    transform: translateX(-50%);
+    bottom: 0;
+    left: 0;
+    right: 0;
+    width: 100%;
+    min-height: var(--tbt-min-height, 22%);
+    box-sizing: border-box;
+    background: linear-gradient(to top, rgba(8, 10, 15, var(--tbt-opacity, 0.98)) 0%, rgba(8, 10, 15, calc(var(--tbt-opacity, 0.98) * 0.94)) 80%, rgba(8, 10, 15, calc(var(--tbt-opacity, 0.98) * 0.85)) 100%);
+    border-top: 1px solid rgba(255, 255, 255, 0.18);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    padding: 6px 32px 10px;
     display: flex;
     flex-direction: column;
     align-items: center;
+    justify-content: center;
     gap: 3px;
-    pointer-events: none;
     z-index: 10;
+    pointer-events: none;
     user-select: none;
+    transition: all 0.2s ease;
+  }
+
+  .hud-tbt-container.turn-now {
+    background: linear-gradient(to top, rgba(0, 230, 118, 0.28) 0%, rgba(8, 10, 15, 0.92) 80%, rgba(8, 10, 15, 0.85) 100%);
+    border-top-color: #00e676;
+    animation: hudTurnPulse 1s infinite alternate;
+  }
+
+  .hud-tbt-road {
+    font-family: var(--md-sys-typescale-font-brand, sans-serif);
+    font-size: var(--tbt-font-size, 10px);
+    font-weight: 700;
+    color: #ffffff;
+    width: 100%;
+    max-width: 165px;
+    text-align: center;
+    line-height: 1.22;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: normal;
+    letter-spacing: 0.15px;
+    text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9);
+  }
+
+  .hud-tbt-maneuver-row {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
   }
 
   .hud-tbt-pill {
     display: flex;
     align-items: center;
-    gap: 6px;
-    background: rgba(10, 15, 26, 0.85);
-    border: 1px solid rgba(255, 255, 255, 0.2);
-    backdrop-filter: blur(8px);
-    -webkit-backdrop-filter: blur(8px);
-    padding: 3px 10px;
-    border-radius: 16px;
-    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.6);
-    transition: all 0.2s ease;
+    gap: 4px;
   }
 
   .hud-tbt-icon {
     font-size: 18px;
     color: #38bdf8;
     font-variation-settings: 'FILL' 1, 'wght' 700;
+  }
+
+  .hud-tbt-container.turn-now .hud-tbt-icon {
+    color: #00e676;
   }
 
   .hud-tbt-dist {
@@ -564,46 +713,18 @@
     letter-spacing: -0.02em;
   }
 
-  .hud-tbt-overlay.turn-now .hud-tbt-pill {
-    background: rgba(0, 230, 118, 0.25);
-    border-color: #00e676;
-    animation: hudTurnPulse 1s infinite alternate;
-  }
-
-  .hud-tbt-overlay.turn-now .hud-tbt-icon,
-  .hud-tbt-overlay.turn-now .hud-tbt-dist {
+  .hud-tbt-container.turn-now .hud-tbt-dist {
     color: #00e676;
-  }
-
-  @keyframes hudTurnPulse {
-    0% { transform: scale(1); }
-    100% { transform: scale(1.08); }
-  }
-
-  .hud-tbt-road {
-    font-family: var(--md-sys-typescale-font-brand, sans-serif);
-    font-size: 9px;
-    font-weight: 600;
-    color: rgba(255, 255, 255, 0.8);
-    max-width: 140px;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    letter-spacing: 0.2px;
-    background: rgba(0, 0, 0, 0.55);
-    padding: 1px 6px;
-    border-radius: 4px;
   }
 
   .hud-tbt-lanes {
     display: flex;
     align-items: center;
     gap: 2px;
-    margin-top: 1px;
-    background: rgba(0, 0, 0, 0.65);
-    padding: 2px 6px;
-    border-radius: 8px;
-    border: 1px solid rgba(255, 255, 255, 0.1);
+    background: rgba(0, 0, 0, 0.55);
+    padding: 1px 4px;
+    border-radius: 4px;
+    border: 1px solid rgba(255, 255, 255, 0.12);
   }
 
   .mini-lane-icon {
@@ -615,6 +736,11 @@
   .mini-lane-icon.recommended {
     color: #00e676;
     text-shadow: 0 0 6px rgba(0, 230, 118, 0.8);
+  }
+
+  @keyframes hudTurnPulse {
+    0% { opacity: 0.92; }
+    100% { opacity: 1; }
   }
 
   .m3-chip-row {

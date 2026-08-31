@@ -1,4 +1,5 @@
-import type { ManeuverType, TbtGuidanceState } from './types';
+import type { LatLng, ManeuverType, TbtGuidanceState } from './types';
+import { GeoMath } from './GeoMath';
 
 export const MANEUVER_OPCODES: Record<ManeuverType, number> = {
   STRAIGHT: 0x01,
@@ -20,25 +21,341 @@ export const MANEUVER_OPCODES: Record<ManeuverType, number> = {
   DESTINATION: 0x11,
 };
 
+export const TBT_DELTA_FLAGS = {
+  HAS_OPCODE: 0x01,     // 1 Byte opcode attached
+  HAS_DISTANCE: 0x02,   // 2 Bytes uint16 distance attached (or 1B if HAS_DIST_8BIT)
+  HAS_LANES: 0x04,      // 1 Byte lane bitmask attached
+  HAS_ROAD_NAME: 0x08,  // 1 Byte length + L bytes string attached
+  HAS_DIST_8BIT: 0x10,  // Adaptive distance: Distance is <= 255m and packed in 1 byte (uint8)
+  FULL_SYNC: 0x80,      // Full state sync frame
+} as const;
+
+export const PREFIX_TOKENS: Array<{ prefix: string; token: number }> = [
+  { prefix: 'Jl. ', token: 0xE0 },
+  { prefix: 'Jalan ', token: 0xE1 },
+  { prefix: 'St ', token: 0xE2 },
+  { prefix: 'Street ', token: 0xE2 },
+  { prefix: 'Ave ', token: 0xE3 },
+  { prefix: 'Avenue ', token: 0xE3 },
+  { prefix: 'Rd ', token: 0xE4 },
+  { prefix: 'Road ', token: 0xE4 },
+  { prefix: 'Gg. ', token: 0xE5 },
+  { prefix: 'Gang ', token: 0xE5 },
+  { prefix: 'Blvd ', token: 0xE6 },
+  { prefix: 'Boulevard ', token: 0xE6 },
+  { prefix: 'Tol ', token: 0xE7 },
+  { prefix: 'Highway ', token: 0xE7 },
+];
+
+export interface CachedTbtState {
+  opcode: number;
+  distanceMeters: number;
+  laneBitmask: number;
+  cleanRoadName: string;
+}
+
+export interface DeltaPacketResult {
+  packet: Uint8Array;
+  newState: CachedTbtState | null;
+  flags: number;
+  changedFields: string[];
+}
+
 export class BlePacketProtocol {
   /**
-   * Encodes Turn-by-Turn navigation state into an ultra-compact binary packet (5 to 29 bytes).
+   * Cleans road names by stripping verbose maneuver prefixes (e.g. "Belok kanan ke", "Head onto", etc.).
+   */
+  static getCleanRoadName(rawName: string | undefined | null): string {
+    if (!rawName || rawName === 'Unnamed Road') return '';
+    return rawName
+      .replace(/^(Head|Turn left onto|Turn right onto|Belok kiri ke|Belok kanan ke|Belok kiri|Belok kanan|Belok sedikit ke kiri|Belok sedikit ke kanan|Putar balik|Masuk ke|Ambil jalur ke|Tiba di|Continue onto|Take the ramp onto|Arrive at destination|Head towards destination|ke arah|menuju ke|menuju|ke|Ke)\s+/i, '')
+      .trim()
+      .slice(0, 24);
+  }
+
+  /**
+   * Compresses road name by tokenizing common prefixes (e.g. "Jl. " -> 0xE0, saving 4 bytes).
+   */
+  static tokenizeRoadName(cleanName: string): Uint8Array {
+    if (!cleanName) return new Uint8Array(0);
+
+    for (const { prefix, token } of PREFIX_TOKENS) {
+      if (cleanName.startsWith(prefix)) {
+        const remaining = cleanName.slice(prefix.length);
+        const encoder = new TextEncoder();
+        const remBytes = encoder.encode(remaining);
+        const tokenized = new Uint8Array(1 + remBytes.length);
+        tokenized[0] = token;
+        tokenized.set(remBytes, 1);
+        return tokenized;
+      }
+    }
+
+    const encoder = new TextEncoder();
+    return encoder.encode(cleanName);
+  }
+
+  /**
+   * Detokenizes compressed road name bytes back into full string.
+   */
+  static detokenizeRoadName(bytes: Uint8Array): string {
+    if (bytes.length === 0) return '';
+    const first = bytes[0];
+    const match = PREFIX_TOKENS.find(p => p.token === first);
+    if (match) {
+      const decoder = new TextDecoder();
+      return match.prefix + decoder.decode(bytes.slice(1));
+    }
+    const decoder = new TextDecoder();
+    return decoder.decode(bytes);
+  }
+
+  /**
+   * Encodes absolute uint8 road coordinates into 4-bit Nibble Delta Coordinates (50% compression).
    *
-   * Byte 0:    Maneuver Opcode (uint8)
-   * Byte 1-2:  Distance to maneuver in meters (uint16 big-endian, max 65535m)
-   * Byte 3:    Lane Bitmask (uint8: bits 0..7 indicate recommended lanes)
-   * Byte 4:    Road Name Length (uint8, N bytes, max 24)
-   * Byte 5..:  Road Name ASCII/UTF-8 bytes (clean street name, no verbose text)
+   * Point 0: Absolute X0 (1B), Y0 (1B) -> 2 Bytes
+   * Point i (i >= 1): (DeltaX, DeltaY) packed into 1 Byte:
+   *   high_nibble = DeltaX + 8 (0..15)
+   *   low_nibble  = DeltaY + 8 (0..15)
+   * Cuts 10 points (20B) down to 11 Bytes!
+   */
+  static encodeRelativeVector(coords: Uint8Array): Uint8Array {
+    const pointCount = Math.floor(coords.length / 2);
+    if (pointCount <= 1) {
+      return new Uint8Array(coords);
+    }
+
+    // 2 bytes for Point 0 + 1 byte for each subsequent point
+    const compressed = new Uint8Array(2 + (pointCount - 1));
+    compressed[0] = coords[0];
+    compressed[1] = coords[1];
+
+    let prevX = coords[0];
+    let prevY = coords[1];
+
+    for (let i = 1; i < pointCount; i++) {
+      const currX = coords[i * 2];
+      const currY = coords[i * 2 + 1];
+
+      // Calculate delta and clamp to signed 4-bit range [-8..+7]
+      const dx = Math.min(7, Math.max(-8, currX - prevX));
+      const dy = Math.min(7, Math.max(-8, currY - prevY));
+
+      const nibbleByte = (((dx + 8) & 0x0F) << 4) | ((dy + 8) & 0x0F);
+      compressed[1 + i] = nibbleByte;
+
+      prevX = currX;
+      prevY = currY;
+    }
+
+    return compressed;
+  }
+
+  /**
+   * Decodes 4-bit nibble relative delta coordinates back into absolute coordinates.
+   */
+  static decodeRelativeVector(relativeBytes: Uint8Array): Uint8Array {
+    if (relativeBytes.length <= 2) {
+      return new Uint8Array(relativeBytes);
+    }
+
+    const pointCount = 1 + (relativeBytes.length - 2);
+    const decoded = new Uint8Array(pointCount * 2);
+
+    let curX = relativeBytes[0];
+    let curY = relativeBytes[1];
+
+    decoded[0] = curX;
+    decoded[1] = curY;
+
+    for (let i = 1; i < pointCount; i++) {
+      const byte = relativeBytes[1 + i];
+      const dx = ((byte >> 4) & 0x0F) - 8;
+      const dy = (byte & 0x0F) - 8;
+
+      curX = Math.min(255, Math.max(0, curX + dx));
+      curY = Math.min(255, Math.max(0, curY + dy));
+
+      decoded[i * 2] = curX;
+      decoded[i * 2 + 1] = curY;
+    }
+
+    return decoded;
+  }
+
+  /**
+   * Checks if position and heading change is within deadband threshold (suppresses stationary jitter).
+   */
+  static isSpatialDeadband(
+    prevLoc: LatLng | null,
+    newLoc: LatLng | null,
+    prevHeading: number,
+    newHeading: number,
+    minDistMeters: number = 1.5,
+    minHeadingDeg: number = 2.0
+  ): boolean {
+    if (!prevLoc || !newLoc) return false;
+    const dist = GeoMath.calculateDistance(prevLoc, newLoc);
+    let headingDelta = Math.abs(newHeading - prevHeading);
+    if (headingDelta > 180) headingDelta = 360 - headingDelta;
+
+    return dist < minDistMeters && headingDelta < minHeadingDeg;
+  }
+
+  /**
+   * Encodes Turn-by-Turn state with Delta Compression (and optional ultra-compression).
+   *
+   * Byte 0:    Update Flags Bitmask (0x01=Opcode, 0x02=Dist, 0x04=Lanes, 0x08=RoadName, 0x10=Dist8Bit, 0x80=FullSync)
+   * Followed strictly by the fields flagged in Byte 0.
+   */
+  static encodeTbtDeltaPacket(
+    current: TbtGuidanceState | null,
+    previous: CachedTbtState | null,
+    forceFullSync: boolean = false,
+    useUltraCompression: boolean = false
+  ): DeltaPacketResult {
+    if (!current || !current.currentStep) {
+      if (previous !== null) {
+        return {
+          packet: new Uint8Array([0x00]),
+          newState: null,
+          flags: 0x00,
+          changedFields: ['CLEARED']
+        };
+      }
+      return {
+        packet: new Uint8Array(0),
+        newState: null,
+        flags: 0x00,
+        changedFields: []
+      };
+    }
+
+    const opcode = MANEUVER_OPCODES[current.currentStep.maneuver] || 0x01;
+    const distanceMeters = Math.min(65535, Math.max(0, Math.round(current.distanceToManeuverMeters)));
+
+    let laneBitmask = 0;
+    if (current.currentStep.lanes && current.showLanes) {
+      current.currentStep.lanes.slice(0, 8).forEach((lane, idx) => {
+        if (lane.isRecommended) {
+          laneBitmask |= (1 << idx);
+        }
+      });
+    }
+
+    const cleanRoadName = this.getCleanRoadName(current.currentStep.streetName);
+
+    const currentState: CachedTbtState = {
+      opcode,
+      distanceMeters,
+      laneBitmask,
+      cleanRoadName
+    };
+
+    let flags = 0;
+    const changedFields: string[] = [];
+
+    if (!previous || forceFullSync) {
+      flags = TBT_DELTA_FLAGS.FULL_SYNC |
+              TBT_DELTA_FLAGS.HAS_OPCODE |
+              TBT_DELTA_FLAGS.HAS_DISTANCE |
+              TBT_DELTA_FLAGS.HAS_LANES |
+              TBT_DELTA_FLAGS.HAS_ROAD_NAME;
+      changedFields.push('FULL_SYNC', 'OPCODE', 'DISTANCE', 'LANES', 'ROAD_NAME');
+    } else {
+      if (opcode !== previous.opcode) {
+        flags |= TBT_DELTA_FLAGS.HAS_OPCODE;
+        changedFields.push('OPCODE');
+      }
+      if (distanceMeters !== previous.distanceMeters) {
+        flags |= TBT_DELTA_FLAGS.HAS_DISTANCE;
+        changedFields.push('DISTANCE');
+      }
+      if (laneBitmask !== previous.laneBitmask) {
+        flags |= TBT_DELTA_FLAGS.HAS_LANES;
+        changedFields.push('LANES');
+      }
+      if (cleanRoadName !== previous.cleanRoadName) {
+        flags |= TBT_DELTA_FLAGS.HAS_ROAD_NAME;
+        changedFields.push('ROAD_NAME');
+      }
+    }
+
+    if (flags === 0) {
+      return {
+        packet: new Uint8Array(0),
+        newState: currentState,
+        flags: 0,
+        changedFields: []
+      };
+    }
+
+    // Ultra Compression: 1-byte distance when distance <= 255m
+    const is8BitDist = useUltraCompression && (flags & TBT_DELTA_FLAGS.HAS_DISTANCE) && distanceMeters <= 255;
+    if (is8BitDist) {
+      flags |= TBT_DELTA_FLAGS.HAS_DIST_8BIT;
+    }
+
+    // Ultra Compression: Tokenize road name prefix
+    const roadNameBytes = (flags & TBT_DELTA_FLAGS.HAS_ROAD_NAME)
+      ? (useUltraCompression ? this.tokenizeRoadName(cleanRoadName) : new TextEncoder().encode(cleanRoadName))
+      : new Uint8Array(0);
+
+    // Calculate dynamic buffer size
+    let payloadSize = 1; // Flags byte
+    if (flags & TBT_DELTA_FLAGS.HAS_OPCODE) payloadSize += 1;
+    if (flags & TBT_DELTA_FLAGS.HAS_DISTANCE) {
+      payloadSize += is8BitDist ? 1 : 2;
+    }
+    if (flags & TBT_DELTA_FLAGS.HAS_LANES) payloadSize += 1;
+    if (flags & TBT_DELTA_FLAGS.HAS_ROAD_NAME) payloadSize += 1 + roadNameBytes.length;
+
+    const packet = new Uint8Array(payloadSize);
+    let offset = 0;
+
+    packet[offset++] = flags;
+
+    if (flags & TBT_DELTA_FLAGS.HAS_OPCODE) {
+      packet[offset++] = opcode;
+    }
+
+    if (flags & TBT_DELTA_FLAGS.HAS_DISTANCE) {
+      if (is8BitDist) {
+        packet[offset++] = distanceMeters & 0xff; // 1 byte
+      } else {
+        packet[offset++] = (distanceMeters >> 8) & 0xff; // High byte
+        packet[offset++] = distanceMeters & 0xff;        // Low byte
+      }
+    }
+
+    if (flags & TBT_DELTA_FLAGS.HAS_LANES) {
+      packet[offset++] = laneBitmask;
+    }
+
+    if (flags & TBT_DELTA_FLAGS.HAS_ROAD_NAME) {
+      packet[offset++] = roadNameBytes.length;
+      packet.set(roadNameBytes, offset);
+    }
+
+    return {
+      packet,
+      newState: currentState,
+      flags,
+      changedFields
+    };
+  }
+
+  /**
+   * Encodes standard static full Turn-by-Turn navigation state packet.
    */
   static encodeTbtPacket(state: TbtGuidanceState | null): Uint8Array {
     if (!state || !state.currentStep) {
-      return new Uint8Array([0x00, 0x00, 0x00, 0x00, 0x00]); // 0x00 = No active maneuver
+      return new Uint8Array([0x00, 0x00, 0x00, 0x00, 0x00]);
     }
 
     const maneuverOpcode = MANEUVER_OPCODES[state.currentStep.maneuver] || 0x01;
     const distanceMeters = Math.min(65535, Math.max(0, Math.round(state.distanceToManeuverMeters)));
 
-    // Lane bitmask (e.g. 3 lanes, lane 3 recommended -> bit 2 = 1 -> 0b00000100 = 0x04)
     let laneBitmask = 0;
     if (state.currentStep.lanes && state.showLanes) {
       state.currentStep.lanes.slice(0, 8).forEach((lane, idx) => {
@@ -48,26 +365,72 @@ export class BlePacketProtocol {
       });
     }
 
-    // Clean road name (no verbose instruction prefix, max 24 chars)
-    const rawName = state.currentStep.streetName || '';
-    const cleanRoadName = rawName === 'Unnamed Road'
-      ? ''
-      : rawName
-          .replace(/^(Head|Turn left onto|Turn right onto|Belok kiri|Belok kanan)\s*/i, '')
-          .trim()
-          .slice(0, 24);
-
+    const cleanRoadName = this.getCleanRoadName(state.currentStep.streetName);
     const encoder = new TextEncoder();
     const roadNameBytes = encoder.encode(cleanRoadName);
 
     const packet = new Uint8Array(5 + roadNameBytes.length);
     packet[0] = maneuverOpcode;
-    packet[1] = (distanceMeters >> 8) & 0xff; // High byte
-    packet[2] = distanceMeters & 0xff;        // Low byte
+    packet[1] = (distanceMeters >> 8) & 0xff;
+    packet[2] = distanceMeters & 0xff;
     packet[3] = laneBitmask;
     packet[4] = roadNameBytes.length;
     packet.set(roadNameBytes, 5);
 
     return packet;
+  }
+
+  /**
+   * Encodes real road intersection cross-street branches into a minimal binary stream.
+   * Format: [X1_start, Y1_start, X1_end, Y1_end, X2_start, Y2_start, X2_end, Y2_end, ...]
+   * Total size: Exactly 4 bytes per branch (e.g. 2 side roads = 8 bytes, 0 bytes if disabled).
+   */
+  static encodeIntersectionsPacket(segments: Array<{ x1: number; y1: number; x2: number; y2: number }> | null, maxBranches: number = 8): Uint8Array {
+    if (!segments || segments.length === 0) {
+      return new Uint8Array(0);
+    }
+
+    const validSegments = segments.slice(0, maxBranches);
+    const bytes = new Uint8Array(validSegments.length * 4);
+
+    for (let i = 0; i < validSegments.length; i++) {
+      const seg = validSegments[i];
+      const offset = i * 4;
+      bytes[offset] = Math.min(255, Math.max(0, Math.round(seg.x1)));
+      bytes[offset + 1] = Math.min(255, Math.max(0, Math.round(seg.y1)));
+      bytes[offset + 2] = Math.min(255, Math.max(0, Math.round(seg.x2)));
+      bytes[offset + 3] = Math.min(255, Math.max(0, Math.round(seg.y2)));
+    }
+
+    return bytes;
+  }
+
+  /**
+   * Encodes all active HUD streams into a Single Combined Frame.
+   * Frame Layout:
+   *   Byte 0: Length of Section A (Road Vector, uint8)
+   *   Byte 1: Length of Section B (Intersections, uint8)
+   *   Byte 2: Length of Section C (TBT Delta, uint8)
+   *   Payload: Section A bytes + Section B bytes + Section C bytes
+   */
+  static encodeCombinedFrame(
+    vectorBytes: Uint8Array,
+    intersectionBytes: Uint8Array,
+    tbtBytes: Uint8Array
+  ): Uint8Array {
+    const lenA = vectorBytes.length;
+    const lenB = intersectionBytes.length;
+    const lenC = tbtBytes.length;
+
+    const frame = new Uint8Array(3 + lenA + lenB + lenC);
+    frame[0] = lenA;
+    frame[1] = lenB;
+    frame[2] = lenC;
+
+    frame.set(vectorBytes, 3);
+    frame.set(intersectionBytes, 3 + lenA);
+    frame.set(tbtBytes, 3 + lenA + lenB);
+
+    return frame;
   }
 }

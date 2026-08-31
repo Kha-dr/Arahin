@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { dev } from '$app/environment';
   import DualVisualizerContainer from '$lib/components/DualVisualizerContainer.svelte';
   import TelemetryBar from '$lib/components/TelemetryBar.svelte';
   import DestinationSearch from '$lib/components/DestinationSearch.svelte';
@@ -76,11 +77,13 @@
     <!-- Real GPS Telemetry Bar -->
     <TelemetryBar />
 
-    <!-- 
-      Isolated Test Lab Section: Presets, Virtual Route Simulation & Diagnostics
-      (Can be removed simply by deleting this single line when deploying for hardware)
-    -->
-    <DemoAndSimulationSection />
+    {#if dev}
+      <!-- 
+        Isolated Test Lab Section: Presets, Virtual Route Simulation & Diagnostics
+        (Only rendered in development environment)
+      -->
+      <DemoAndSimulationSection />
+    {/if}
   </div>
 
   <!-- Fullscreen Route Map Modal (Optional Popout) -->

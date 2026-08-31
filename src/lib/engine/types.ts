@@ -58,6 +58,14 @@ export interface HudConfig {
   arrowSize: number; // Vehicle chevron indicator size in pixels (default 14)
   showGhostRoads: boolean; // Show intersecting crossroads
   showTurnByTurn?: boolean; // Show Turn-by-Turn & Lane Guidance below HUD
+  tbtHeightPercent?: number; // TBT Docked height proportion: 15..35% (default 20%)
+  tbtFontSize?: number; // Road name text size in px: 8..14px (default 10px)
+  tbtOpacity?: number; // TBT background opacity: 0.5..1.0 (default 0.95)
+  routingProvider?: 'google' | 'osrm'; // Google Routes API vs OpenStreetMap (OSRM)
+  travelMode?: 'TWO_WHEELER' | 'DRIVE' | 'BICYCLE'; // Vehicle travel mode for routing engine
+  bleMode?: 'separate' | 'combined'; // Separate GATT characteristics vs Single Combined Frame
+  bleCompression?: boolean; // Ultra Compression: Relative nibble coordinates, 1B adaptive dist, prefix tokens
+  bleDeadband?: boolean; // Spatial Deadband Throttling: Suppress redundant radio ticks when stationary
 }
 
 export interface TelemetryData {

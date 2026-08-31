@@ -1,9 +1,35 @@
 <script lang="ts">
-  import { spatialResult, bleTbtPacket, activeTbtGuidance } from '../stores/spatialStore';
+  import {
+    spatialResult,
+    bleVectorPacket,
+    bleTbtPacket,
+    bleTbtDelta,
+    bleIntersectionPacket,
+    bleCombinedFrame,
+    activeTbtGuidance,
+    hudConfig,
+    BlePacketProtocol
+  } from '../stores/spatialStore';
 
   let viewMode: 'hex' | 'dec' = 'hex';
-  let isExpanded = false;
+  let isExpanded = true;
+  let showSchema = true;
   let copied = false;
+
+  // Stable buffer states to prevent DOM height jitter / flickering
+  let lastNonEmptyTbtPacket: Uint8Array = new Uint8Array([0x00]);
+  let lastChangedFields: string[] = ['IDLE'];
+  let lastTxFlags: number = 0;
+  let isTransmittingThisTick = false;
+
+  $: if ($bleTbtPacket && $bleTbtPacket.length > 0) {
+    lastNonEmptyTbtPacket = $bleTbtPacket;
+    lastChangedFields = $bleTbtDelta.changedFields;
+    lastTxFlags = $bleTbtDelta.flags;
+    isTransmittingThisTick = true;
+  } else {
+    isTransmittingThisTick = false;
+  }
 
   function toHexString(bytes: Uint8Array): string {
     const hex: string[] = [];
@@ -25,14 +51,31 @@
     return pairs.join(' ');
   }
 
-  async function copyBinary() {
-    const vectorBytes = $spatialResult.binaryData;
-    const tbtBytes = $bleTbtPacket;
-    const combined = new Uint8Array(vectorBytes.length + tbtBytes.length);
-    combined.set(vectorBytes, 0);
-    combined.set(tbtBytes, vectorBytes.length);
+  function toSegmentsDecString(bytes: Uint8Array): string {
+    const segments: string[] = [];
+    for (let i = 0; i < bytes.length; i += 4) {
+      if (i + 3 < bytes.length) {
+        segments.push(`[(${bytes[i]}, ${bytes[i + 1]}) → (${bytes[i + 2]}, ${bytes[i + 3]})]`);
+      }
+    }
+    return segments.join(' ');
+  }
 
-    const text = viewMode === 'hex' ? toHexString(combined) : toDecString(combined);
+  async function copyBinary() {
+    const frame = $hudConfig.bleMode === 'combined'
+      ? $bleCombinedFrame
+      : (() => {
+          const vectorBytes = $bleVectorPacket;
+          const interBytes = $bleIntersectionPacket;
+          const tbtBytes = lastNonEmptyTbtPacket;
+          const combined = new Uint8Array(vectorBytes.length + interBytes.length + tbtBytes.length);
+          combined.set(vectorBytes, 0);
+          combined.set(interBytes, vectorBytes.length);
+          combined.set(tbtBytes, vectorBytes.length + interBytes.length);
+          return combined;
+        })();
+
+    const text = viewMode === 'hex' ? toHexString(frame) : toDecString(frame);
     try {
       await navigator.clipboard.writeText(text);
       copied = true;
@@ -42,19 +85,62 @@
     }
   }
 
-  $: totalBytes = $spatialResult.binaryData.length + $bleTbtPacket.length;
+  $: totalBytes = $hudConfig.bleMode === 'combined'
+    ? $bleCombinedFrame.length
+    : ($bleVectorPacket.length + $bleIntersectionPacket.length + $bleTbtPacket.length);
+
+  const tbtDeltaSchemaRows = [
+    { offset: 'Byte 0', field: 'Update Header Flags', type: 'uint8 (1 B)', desc: 'Bitmask of changed fields (0x01=Op, 0x02=Dist16, 0x04=Lanes, 0x08=Road, 0x10=Dist8, 0x80=Sync)' },
+    { offset: 'If Bit 0', field: 'Maneuver Opcode', type: 'uint8 (1 B)', desc: '0x01=Straight, 0x02=Left, 0x03=Right, 0x0A=Roundabout, 0x11=Dest (sent only on turn change)' },
+    { offset: 'If Bit 1', field: 'Turn Distance', type: 'uint16 / uint8', desc: 'Countdown meters (uint8 1B if ≤255m in Ultra mode -> 2B tick total; uint16 2B otherwise)' },
+    { offset: 'If Bit 2', field: 'Lane Bitmask', type: 'uint8 (1 B)', desc: 'Bitmask of recommended lanes (only sent on intersection approach/departure)' },
+    { offset: 'If Bit 3', field: 'Road Name (L + Str)', type: '1B len + L B', desc: 'Length + pure street name (supports prefix tokenization 0xE0=Jl. in Ultra mode)' }
+  ];
 </script>
 
 <div class="m3-card inspector-card">
   <div class="inspector-header">
     <div class="header-left">
       <span class="material-symbols-outlined inspector-icon">bluetooth</span>
-      <span class="m3-card-title">HUD BLE Binary Stream</span>
+      <span class="m3-card-title">HUD BLE Binary Stream Inspector</span>
       <span class="byte-badge">{totalBytes} B</span>
+      <span class="mode-pill">{$hudConfig.bleMode === 'combined' ? '1x Unified Frame' : '3x GATT Chars'}</span>
+      {#if $hudConfig.bleCompression}
+        <span class="ultra-pill">⚡ ULTRA COMPRESSED</span>
+      {/if}
     </div>
 
     <div class="header-actions">
-      <!-- M3 Mode Toggle -->
+      <!-- BLE Mode Quick Switch -->
+      <div class="m3-toggle-group">
+        <button
+          class={$hudConfig.bleMode !== 'combined' ? 'active' : ''}
+          on:click={() => hudConfig.update(c => ({ ...c, bleMode: 'separate' }))}
+          title="3 Separate GATT Characteristics (≤20B each)"
+        >
+          3x GATT
+        </button>
+        <button
+          class={$hudConfig.bleMode === 'combined' ? 'active' : ''}
+          on:click={() => hudConfig.update(c => ({ ...c, bleMode: 'combined' }))}
+          title="1 Unified Combined Frame [LenA, LenB, LenC, Payload...]"
+        >
+          1x FRAME
+        </button>
+      </div>
+
+      <!-- Compression Toggle Chip -->
+      <button
+        class="m3-tonal-chip"
+        class:active-chip={$hudConfig.bleCompression}
+        on:click={() => hudConfig.update(c => ({ ...c, bleCompression: !c.bleCompression }))}
+        title="Toggle Ultra Compression (4-bit nibble delta vectors, 1B distance, prefix tokens)"
+      >
+        <span class="material-symbols-outlined chip-icon">compress</span>
+        <span>{$hudConfig.bleCompression ? 'ULTRA ON' : 'ULTRA'}</span>
+      </button>
+
+      <!-- Hex / Dec Toggle -->
       <div class="m3-toggle-group">
         <button
           class={viewMode === 'hex' ? 'active' : ''}
@@ -70,7 +156,17 @@
         </button>
       </div>
 
-      <button class="m3-tonal-chip" on:click={copyBinary} title="Copy combined BLE byte stream">
+      <button
+        class="m3-tonal-chip"
+        class:active-schema={showSchema}
+        on:click={() => (showSchema = !showSchema)}
+        title="Toggle Payload Structure & Schema"
+      >
+        <span class="material-symbols-outlined chip-icon">schema</span>
+        <span>{showSchema ? 'HIDE SPEC' : 'SPEC'}</span>
+      </button>
+
+      <button class="m3-tonal-chip" on:click={copyBinary} title="Copy active BLE byte stream">
         <span class="material-symbols-outlined chip-icon">
           {copied ? 'check' : 'content_copy'}
         </span>
@@ -87,51 +183,323 @@
 
   {#if isExpanded}
     <div class="inspector-body">
-      <!-- 1. Route Vector Stream -->
+      <!-- 1. Live Vector Road Stream -->
       <div class="stream-section">
         <div class="section-title-row">
-          <span class="section-label">1. VECTOR ROAD STREAM</span>
-          <span class="section-badge">{$spatialResult.binaryData.length} Bytes</span>
+          <div class="sec-left">
+            <span class="material-symbols-outlined sec-icon">polyline</span>
+            <span class="section-label">1. ACTIVE ROAD VECTOR (`bleVectorPacket`)</span>
+          </div>
+          <span class="section-badge">
+            {#if $hudConfig.bleCompression}
+              {$bleVectorPacket.length} Bytes (50% Nibble Compressed)
+            {:else}
+              {$bleVectorPacket.length} Bytes ({$bleVectorPacket.length / 2} pts)
+            {/if}
+          </span>
         </div>
-        {#if $spatialResult.binaryData.length === 0}
+        {#if $bleVectorPacket.length === 0}
           <div class="empty-state">No route nodes inside current HUD viewport.</div>
         {:else}
           <div class="code-surface">
             {#if viewMode === 'hex'}
-              <code>{toHexString($spatialResult.binaryData)}</code>
+              <code>{toHexString($bleVectorPacket)}</code>
             {:else}
-              <code>{toDecString($spatialResult.binaryData)}</code>
+              <code>{toDecString($bleVectorPacket)}</code>
+            {/if}
+          </div>
+          {#if $hudConfig.bleCompression}
+            <div class="tbt-meta">
+              <span>Format: <code>[X0, Y0 (2B), (ΔX1:ΔY1 (1B)), (ΔX2:ΔY2 (1B))...]</code></span>
+              <span class="efficiency-badge">⚡ 50% vector bytes saved</span>
+            </div>
+          {/if}
+        {/if}
+      </div>
+
+      <!-- 2. Live Real Road Intersections Stream -->
+      <div class="stream-section">
+        <div class="section-title-row">
+          <div class="sec-left">
+            <span class="material-symbols-outlined sec-icon inter-icon">alt_route</span>
+            <span class="section-label">2. REAL ROAD INTERSECTIONS (`bleIntersectionPacket`)</span>
+          </div>
+          <span class="section-badge inter-badge">
+            {#if $hudConfig.showGhostRoads === false}
+              Disabled (0 Bytes)
+            {:else}
+              {$bleIntersectionPacket.length} Bytes ({$bleIntersectionPacket.length / 4} branches)
+            {/if}
+          </span>
+        </div>
+        {#if $hudConfig.showGhostRoads === false}
+          <div class="empty-state">Disabled in Display Settings (0 bytes transmitted over BLE).</div>
+        {:else if $bleIntersectionPacket.length === 0}
+          <div class="empty-state">No intersecting side streets in current HUD radius.</div>
+        {:else}
+          <div class="code-surface inter-surface">
+            {#if viewMode === 'hex'}
+              <code>{toHexString($bleIntersectionPacket)}</code>
+            {:else}
+              <code>{toSegmentsDecString($bleIntersectionPacket)}</code>
+            {/if}
+          </div>
+          <div class="tbt-meta">
+            <span>Branches: <code>{$bleIntersectionPacket.length / 4} visible</code></span>
+            <span>Payload: <code>{$bleIntersectionPacket.length} Bytes</code> (4B per vector branch)</span>
+          </div>
+        {/if}
+      </div>
+
+      <!-- 3. Live Turn-by-Turn & Lane Minimal Delta Packet -->
+      <div class="stream-section">
+        <div class="section-title-row">
+          <div class="sec-left">
+            <span class="material-symbols-outlined sec-icon tbt-icon">electric_bolt</span>
+            <span class="section-label">3. TBT DELTA STREAM (`bleTbtPacket`)</span>
+          </div>
+          <div class="sec-right-badges">
+            {#if $hudConfig.showTurnByTurn === false}
+              <span class="section-badge disabled-badge">Disabled (0 Bytes)</span>
+            {:else if isTransmittingThisTick}
+              <span class="delta-tag tx-active">
+                TX: {lastChangedFields.join(' + ')} ({$bleTbtPacket.length}B)
+              </span>
+            {:else}
+              <span class="delta-tag tx-idle">
+                STANDBY (0 B)
+              </span>
+            {/if}
+          </div>
+        </div>
+
+        {#if $hudConfig.showTurnByTurn === false}
+          <div class="empty-state">Disabled in Display Settings (0 bytes transmitted over BLE).</div>
+        {:else if !$activeTbtGuidance.currentStep}
+          <div class="empty-state">No active navigation route maneuver.</div>
+        {:else}
+          <!-- Stable code surface that displays the active/last emitted buffer without height jumps -->
+          <div class="code-surface tbt-surface" class:is-tx={isTransmittingThisTick}>
+            {#if viewMode === 'hex'}
+              <code>{toHexString(lastNonEmptyTbtPacket)}</code>
+            {:else}
+              <code>{Array.from(lastNonEmptyTbtPacket).join(', ')}</code>
+            {/if}
+          </div>
+          <div class="tbt-meta">
+            <span>Flags: <code>0x{lastTxFlags.toString(16).padStart(2, '0').toUpperCase()}</code></span>
+            <span>Dist: <code>{$activeTbtGuidance.distanceToManeuverMeters}m</code></span>
+            {#if lastNonEmptyTbtPacket.length <= 4 && lastNonEmptyTbtPacket.length > 0}
+              <span class="efficiency-badge">⚡ {lastNonEmptyTbtPacket.length === 2 ? '2-Byte Adaptive Tick (92% saved)' : '85% saved (delta sent)'}</span>
+            {:else}
+              <span>Clean Road: <code>"{BlePacketProtocol.getCleanRoadName($activeTbtGuidance.currentStep.streetName)}"</code></span>
             {/if}
           </div>
         {/if}
       </div>
 
-      <!-- 2. Turn-by-Turn & Lane Minimal BLE Packet -->
-      <div class="stream-section">
-        <div class="section-title-row">
-          <span class="section-label">2. TBT & LANE GUIDANCE PACKET</span>
-          <span class="section-badge">{$bleTbtPacket.length} Bytes</span>
-        </div>
-        <div class="code-surface tbt-surface">
-          {#if viewMode === 'hex'}
-            <code>{toHexString($bleTbtPacket)}</code>
-          {:else}
-            <code>{Array.from($bleTbtPacket).join(', ')}</code>
-          {/if}
-        </div>
-        {#if $activeTbtGuidance.currentStep}
-          <div class="tbt-meta">
-            <span>Opcode: <code>0x{$bleTbtPacket[0]?.toString(16).padStart(2, '0').toUpperCase()}</code> ({$activeTbtGuidance.currentStep.maneuver})</span>
-            <span>Dist: <code>{$activeTbtGuidance.distanceToManeuverMeters}m</code></span>
-            <span>Lanes: <code>0b{$bleTbtPacket[3]?.toString(2).padStart(8, '0')}</code></span>
+      <!-- 4. If Unified Mode: Show Combined Frame -->
+      {#if $hudConfig.bleMode === 'combined'}
+        <div class="stream-section combined-section">
+          <div class="section-title-row">
+            <div class="sec-left">
+              <span class="material-symbols-outlined sec-icon combined-icon">hub</span>
+              <span class="section-label">4. UNIFIED COMPOSITE FRAME (`bleCombinedFrame`)</span>
+            </div>
+            <span class="section-badge combined-badge">{$bleCombinedFrame.length} Bytes (Single Packet)</span>
           </div>
-        {/if}
-      </div>
+          <div class="code-surface combined-surface">
+            {#if viewMode === 'hex'}
+              <code>{toHexString($bleCombinedFrame)}</code>
+            {:else}
+              <code>{Array.from($bleCombinedFrame).join(', ')}</code>
+            {/if}
+          </div>
+          <div class="tbt-meta">
+            <span>Header: <code>LenA={$bleCombinedFrame[0]}B, LenB={$bleCombinedFrame[1]}B, LenC={$bleCombinedFrame[2]}B</code></span>
+            <span>Payload: <code>{$bleCombinedFrame.length - 3}B</code></span>
+          </div>
+        </div>
+      {/if}
+
+      <!-- 5. Payload Structure & Byte Layout Specification -->
+      {#if showSchema}
+        <div class="schema-container">
+          <div class="schema-header">
+            <span class="material-symbols-outlined schema-icon">table_chart</span>
+            <span class="schema-title">PAYLOAD STRUCTURE & DELTA COMPRESSION PROTOCOL</span>
+          </div>
+
+          <!-- Visual Frame Diagram -->
+          <div class="packet-diagram">
+            <div class="diagram-bar">
+              <div class="diagram-chunk chunk-vector" style="flex: 2;">
+                <span class="chunk-title">SECTION A: MAIN ROAD</span>
+                <span class="chunk-bytes">{$hudConfig.bleCompression ? '[X0, Y0, ΔX1:ΔY1 ...]' : '[X1, Y1, X2, Y2 ...]'}</span>
+              </div>
+              <div class="diagram-chunk chunk-inter" style="flex: 2;">
+                <span class="chunk-title">SECTION B: INTERSECTIONS</span>
+                <span class="chunk-bytes">[X_st, Y_st, X_en, Y_en] x M</span>
+              </div>
+              <div class="diagram-chunk chunk-tbt" style="flex: 3;">
+                <span class="chunk-title">SECTION C: TBT DELTA (2–20B)</span>
+                <span class="chunk-bytes">[FLAGS | DIST (2B/3B) OR + LANES + ROAD]</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Section A Table -->
+          <div class="table-group">
+            <div class="group-caption">Section A: Active Road Polyline (`Uint8Array`)</div>
+            <table class="layout-table">
+              <thead>
+                <tr>
+                  <th>Byte</th>
+                  <th>Field</th>
+                  <th>Type</th>
+                  <th>Description</th>
+                </tr>
+              </thead>
+              <tbody>
+                {#if $hudConfig.bleCompression}
+                  <tr>
+                    <td><code>[0, 1]</code></td>
+                    <td><b>Anchor Point (X0, Y0)</b></td>
+                    <td><code>uint8, uint8</code></td>
+                    <td>Absolute vehicle origin coordinate (0..255)</td>
+                  </tr>
+                  <tr>
+                    <td><code>[1 + i]</code></td>
+                    <td><b>Packed Nibble (ΔXi, ΔYi)</b></td>
+                    <td><code>4b:4b nibble</code></td>
+                    <td>Relative offset from previous node: high nibble=ΔX+8, low nibble=ΔY+8 (1 Byte per point!)</td>
+                  </tr>
+                {:else}
+                  <tr>
+                    <td><code>[2i]</code></td>
+                    <td><b>Waypoint X</b></td>
+                    <td><code>uint8</code></td>
+                    <td>Screen coordinate X (0..255) rotated relative to Center (120, 120)</td>
+                  </tr>
+                  <tr>
+                    <td><code>[2i + 1]</code></td>
+                    <td><b>Waypoint Y</b></td>
+                    <td><code>uint8</code></td>
+                    <td>Screen coordinate Y (0..255) rotated relative to Center (120, 120)</td>
+                  </tr>
+                {/if}
+              </tbody>
+            </table>
+          </div>
+
+          <!-- Section B Table -->
+          <div class="table-group">
+            <div class="group-caption">Section B: Real Road Intersections (`Uint8Array` - 4 Bytes per branch)</div>
+            <table class="layout-table">
+              <thead>
+                <tr>
+                  <th>Byte</th>
+                  <th>Field</th>
+                  <th>Type</th>
+                  <th>Description</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><code>[4i]</code></td>
+                  <td><b>Branch Start X</b></td>
+                  <td><code>uint8</code></td>
+                  <td>Intersection junction node screen X (0..255)</td>
+                </tr>
+                <tr>
+                  <td><code>[4i + 1]</code></td>
+                  <td><b>Branch Start Y</b></td>
+                  <td><code>uint8</code></td>
+                  <td>Intersection junction node screen Y (0..255)</td>
+                </tr>
+                <tr>
+                  <td><code>[4i + 2]</code></td>
+                  <td><b>Branch End X</b></td>
+                  <td><code>uint8</code></td>
+                  <td>Side road branch endpoint screen X (0..255)</td>
+                </tr>
+                <tr>
+                  <td><code>[4i + 3]</code></td>
+                  <td><b>Branch End Y</b></td>
+                  <td><code>uint8</code></td>
+                  <td>Side road branch endpoint screen Y (0..255)</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <!-- Section C Table -->
+          <div class="table-group">
+            <div class="group-caption">Section C: Turn-by-Turn Delta Stream (`Uint8Array` - Dynamic 2B to 20B)</div>
+            <table class="layout-table">
+              <thead>
+                <tr>
+                  <th>Condition</th>
+                  <th>Field</th>
+                  <th>Type</th>
+                  <th>Description</th>
+                </tr>
+              </thead>
+              <tbody>
+                {#each tbtDeltaSchemaRows as row}
+                  <tr>
+                    <td><code>{row.offset}</code></td>
+                    <td><b>{row.field}</b></td>
+                    <td><code>{row.type}</code></td>
+                    <td>{row.desc}</td>
+                  </tr>
+                {/each}
+              </tbody>
+            </table>
+          </div>
+
+          <!-- Section D: Unified Frame Header Table -->
+          <div class="table-group">
+            <div class="group-caption">Unified Frame Mode: Slicing Header (`[LenA, LenB, LenC, ...]`)</div>
+            <table class="layout-table">
+              <thead>
+                <tr>
+                  <th>Offset</th>
+                  <th>Header Field</th>
+                  <th>Type</th>
+                  <th>Usage in Firmware C/C++</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><code>[0]</code></td>
+                  <td><b>Length of Section A (LenA)</b></td>
+                  <td><code>uint8</code></td>
+                  <td><code>vec_ptr = &packet[3];</code></td>
+                </tr>
+                <tr>
+                  <td><code>[1]</code></td>
+                  <td><b>Length of Section B (LenB)</b></td>
+                  <td><code>uint8</code></td>
+                  <td><code>inter_ptr = &packet[3 + LenA];</code></td>
+                </tr>
+                <tr>
+                  <td><code>[2]</code></td>
+                  <td><b>Length of Section C (LenC)</b></td>
+                  <td><code>uint8</code></td>
+                  <td><code>tbt_ptr = &packet[3 + LenA + LenB];</code></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      {/if}
 
       <div class="legend-row">
-        <span>Vector: <code>[X1, Y1, X2, Y2, ...]</code></span>
-        <span>TBT: <code>[Opcode, DistHigh, DistLow, LaneMask, Len, RoadName]</code></span>
-        <span>BLE MTU: <code>&lt; 32B (Single Packet)</code></span>
+        <span>Vector: <code>{$hudConfig.bleCompression ? '[X0, Y0, ΔX:ΔY (1B/pt)]' : '[X1, Y1, ...]'}</code></span>
+        <span>Intersections: <code>[X_st, Y_st, X_en, Y_en]</code></span>
+        <span>TBT Delta: <code>{$hudConfig.bleCompression ? '[FLAGS, DIST] (2B)' : '[FLAGS, D_HI, D_LO] (3B)'}</code></span>
+        <span>Mode: <code>{$hudConfig.bleMode === 'combined' ? '1x Unified Frame' : '3x GATT Chars'}</code></span>
       </div>
     </div>
   {/if}
@@ -161,6 +529,7 @@
     display: flex;
     align-items: center;
     gap: 8px;
+    flex-wrap: wrap;
   }
 
   .inspector-icon {
@@ -184,10 +553,32 @@
     border-radius: var(--md-shape-corner-extra-small);
   }
 
+  .mode-pill {
+    background: var(--md-sys-color-tertiary-container);
+    color: var(--md-sys-color-on-tertiary-container);
+    font-family: var(--md-sys-typescale-font-mono);
+    font-size: 9px;
+    font-weight: 700;
+    padding: 2px 6px;
+    border-radius: 4px;
+  }
+
+  .ultra-pill {
+    background: rgba(0, 230, 118, 0.2);
+    color: #00e676;
+    border: 1px solid rgba(0, 230, 118, 0.4);
+    font-family: var(--md-sys-typescale-font-mono);
+    font-size: 9px;
+    font-weight: 800;
+    padding: 2px 6px;
+    border-radius: 4px;
+  }
+
   .header-actions {
     display: flex;
     align-items: center;
     gap: 6px;
+    flex-wrap: wrap;
   }
 
   .m3-toggle-group {
@@ -206,6 +597,7 @@
     border-radius: var(--md-shape-corner-extra-small);
     color: var(--md-sys-color-on-surface-variant);
     transition: all 0.2s;
+    cursor: pointer;
   }
 
   .m3-toggle-group button.active {
@@ -226,11 +618,24 @@
     font-size: 10px;
     font-weight: 700;
     transition: all 0.2s;
+    cursor: pointer;
   }
 
   .m3-tonal-chip:hover {
     background: var(--md-sys-color-secondary-container);
     color: var(--md-sys-color-on-secondary-container);
+  }
+
+  .m3-tonal-chip.active-chip {
+    background: rgba(0, 230, 118, 0.2);
+    color: #00e676;
+    border-color: #00e676;
+  }
+
+  .m3-tonal-chip.active-schema {
+    background: var(--md-sys-color-tertiary-container);
+    color: var(--md-sys-color-on-tertiary-container);
+    border-color: var(--md-sys-color-tertiary);
   }
 
   .chip-icon {
@@ -247,6 +652,7 @@
     color: var(--md-sys-color-on-surface-variant);
     background: var(--md-sys-color-surface-container-high);
     border: 1px solid var(--md-sys-color-outline-variant);
+    cursor: pointer;
   }
 
   .m3-icon-toggle:hover {
@@ -256,7 +662,7 @@
   .inspector-body {
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    gap: 12px;
     padding-top: 8px;
     border-top: 1px solid var(--md-sys-color-outline-variant);
   }
@@ -267,10 +673,78 @@
     gap: 4px;
   }
 
+  .combined-section {
+    background: rgba(168, 85, 247, 0.06);
+    border: 1px solid rgba(168, 85, 247, 0.2);
+    border-radius: var(--md-shape-corner-medium);
+    padding: 8px;
+  }
+
   .section-title-row {
     display: flex;
     align-items: center;
     justify-content: space-between;
+  }
+
+  .sec-left {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .sec-right-badges {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .delta-tag {
+    font-family: var(--md-sys-typescale-font-mono);
+    font-size: 8px;
+    font-weight: 700;
+    padding: 2px 6px;
+    border-radius: 3px;
+    transition: all 0.2s;
+  }
+
+  .tx-active {
+    background: rgba(0, 230, 118, 0.2);
+    color: #00e676;
+    border: 1px solid rgba(0, 230, 118, 0.4);
+  }
+
+  .tx-idle {
+    background: var(--md-sys-color-surface-container-high);
+    color: var(--md-sys-color-outline);
+    border: 1px solid var(--md-sys-color-outline-variant);
+  }
+
+  .disabled-badge {
+    color: var(--md-sys-color-error);
+    font-family: var(--md-sys-typescale-font-mono);
+    font-size: 9px;
+  }
+
+  .efficiency-badge {
+    color: #00e676;
+    font-weight: 600;
+  }
+
+  .sec-icon {
+    font-size: 14px;
+    color: var(--md-sys-color-primary);
+  }
+
+  .inter-icon {
+    color: #f59e0b;
+  }
+
+  .tbt-icon {
+    color: var(--hud-compass-cyan, #00e676);
+  }
+
+  .combined-icon {
+    color: #c084fc;
   }
 
   .section-label {
@@ -288,13 +762,31 @@
     font-weight: 600;
   }
 
+  .inter-badge {
+    color: #f59e0b;
+  }
+
+  .combined-badge {
+    color: #c084fc;
+  }
+
   .code-surface {
     background: var(--md-sys-color-surface-container-lowest);
     border: 1px solid var(--md-sys-color-outline-variant);
     border-radius: var(--md-shape-corner-medium);
     padding: 8px 10px;
-    max-height: 100px;
+    min-height: 36px;
+    max-height: 80px;
     overflow-y: auto;
+    transition: border-color 0.2s, box-shadow 0.2s;
+  }
+
+  .code-surface.is-tx {
+    border-color: rgba(0, 230, 118, 0.5);
+  }
+
+  .combined-surface code {
+    color: #c084fc;
   }
 
   code {
@@ -305,6 +797,10 @@
     line-height: 1.6;
   }
 
+  .inter-surface code {
+    color: #f59e0b;
+  }
+
   .tbt-surface code {
     color: var(--hud-compass-cyan, #00e676);
   }
@@ -312,9 +808,12 @@
   .tbt-meta {
     display: flex;
     gap: 10px;
+    flex-wrap: wrap;
     font-family: var(--md-sys-typescale-font-mono);
     font-size: 9px;
     color: var(--md-sys-color-outline);
+    padding: 2px 2px;
+    min-height: 16px;
   }
 
   .tbt-meta code {
@@ -328,6 +827,138 @@
     color: var(--md-sys-color-outline);
     font-style: italic;
     padding: 6px 0;
+    min-height: 36px;
+    display: flex;
+    align-items: center;
+  }
+
+  /* Schema & Protocol Layout Spec */
+  .schema-container {
+    background: var(--md-sys-color-surface-container-low);
+    border: 1px solid var(--md-sys-color-outline-variant);
+    border-radius: var(--md-shape-corner-medium);
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .schema-header {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .schema-icon {
+    font-size: 16px;
+    color: var(--md-sys-color-primary);
+  }
+
+  .schema-title {
+    font-family: var(--md-sys-typescale-font-mono);
+    font-size: 10px;
+    font-weight: 800;
+    color: var(--md-sys-color-on-surface);
+    letter-spacing: 0.5px;
+  }
+
+  .packet-diagram {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .diagram-bar {
+    display: flex;
+    gap: 4px;
+    border-radius: var(--md-shape-corner-small);
+    overflow: hidden;
+  }
+
+  .diagram-chunk {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: 6px 8px;
+    border-radius: 4px;
+    text-align: center;
+  }
+
+  .chunk-vector {
+    background: rgba(56, 189, 248, 0.15);
+    border: 1px solid rgba(56, 189, 248, 0.4);
+    color: #38bdf8;
+  }
+
+  .chunk-inter {
+    background: rgba(245, 158, 11, 0.15);
+    border: 1px solid rgba(245, 158, 11, 0.4);
+    color: #f59e0b;
+  }
+
+  .chunk-tbt {
+    background: rgba(0, 230, 118, 0.15);
+    border: 1px solid rgba(0, 230, 118, 0.4);
+    color: #00e676;
+  }
+
+  .chunk-title {
+    font-family: var(--md-sys-typescale-font-mono);
+    font-size: 9px;
+    font-weight: 800;
+    letter-spacing: 0.2px;
+  }
+
+  .chunk-bytes {
+    font-family: var(--md-sys-typescale-font-mono);
+    font-size: 8px;
+    opacity: 0.9;
+  }
+
+  .table-group {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .group-caption {
+    font-family: var(--md-sys-typescale-font-mono);
+    font-size: 9px;
+    font-weight: 700;
+    color: var(--md-sys-color-on-surface-variant);
+  }
+
+  .layout-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 10px;
+  }
+
+  .layout-table th,
+  .layout-table td {
+    padding: 5px 8px;
+    text-align: left;
+    border-bottom: 1px solid var(--md-sys-color-outline-variant);
+  }
+
+  .layout-table th {
+    font-family: var(--md-sys-typescale-font-mono);
+    font-size: 9px;
+    font-weight: 700;
+    color: var(--md-sys-color-on-surface-variant);
+    background: var(--md-sys-color-surface-container-high);
+  }
+
+  .layout-table td {
+    color: var(--md-sys-color-on-surface);
+  }
+
+  .layout-table td code {
+    font-size: 9px;
+    padding: 1px 4px;
+    border-radius: 3px;
+    background: var(--md-sys-color-surface-container-lowest);
   }
 
   .legend-row {

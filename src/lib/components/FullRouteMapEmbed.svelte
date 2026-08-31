@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, onDestroy } from 'svelte';
   import L from 'leaflet';
-  import { currentRoute, telemetry } from '../stores/spatialStore';
+  import { currentRoute, telemetry, getDeviceGpsLocation } from '../stores/spatialStore';
   import { appTheme } from '../stores/themeStore';
 
   let mapContainer: HTMLDivElement;
@@ -13,7 +13,9 @@
   let destMarker: L.Marker | null = null;
   let vehicleMarker: L.Marker | null = null;
   let isFollowVehicle = true;
-  let hasCenteredInitialGps = false;
+  let isQueryingGps = false;
+
+  $: hasGpsLoaded = !!($telemetry.currentLocation || $currentRoute);
 
   function createCustomIcon(color: string, label: string): L.DivIcon {
     return L.divIcon({
@@ -84,15 +86,14 @@
   }
 
   function initMap() {
-    if (!mapContainer || map) return;
+    if (!mapContainer || map || !hasGpsLoaded) return;
 
-    const initialLat = $telemetry.currentLocation?.lat || -6.2088;
-    const initialLng = $telemetry.currentLocation?.lng || 106.8456;
-    const initialZoom = 15;
+    const loc = $telemetry.currentLocation || $currentRoute?.origin;
+    if (!loc) return;
 
     map = L.map(mapContainer, {
-      center: [initialLat, initialLng],
-      zoom: initialZoom,
+      center: [loc.lat, loc.lng],
+      zoom: 16,
       minZoom: 3,
       maxZoom: 19,
       zoomControl: true,
@@ -105,8 +106,21 @@
       isFollowVehicle = false;
     });
 
-    updateMapLayers();
+    if ($currentRoute) {
+      updateMapLayers();
+    }
     updateVehicleMarker();
+
+    setTimeout(() => {
+      if (map) {
+        map.invalidateSize();
+        if ($currentRoute && $currentRoute.points.length > 0) {
+          fitRoute();
+        } else if ($telemetry.currentLocation) {
+          map.setView([$telemetry.currentLocation.lat, $telemetry.currentLocation.lng], 16);
+        }
+      }
+    }, 150);
   }
 
   function updateMapLayers() {
@@ -181,11 +195,6 @@
         icon: createVehicleIcon($telemetry.heading),
         zIndexOffset: 1000
       }).addTo(map);
-
-      if (!hasCenteredInitialGps && !$currentRoute) {
-        map.setView([loc.lat, loc.lng], 16, { animate: true });
-        hasCenteredInitialGps = true;
-      }
     } else {
       vehicleMarker.setLatLng([loc.lat, loc.lng]);
       vehicleMarker.setIcon(createVehicleIcon($telemetry.heading));
@@ -220,19 +229,27 @@
     }
   }
 
+  async function handleRequestGps() {
+    isQueryingGps = true;
+    try {
+      await getDeviceGpsLocation();
+    } catch (e) {
+      console.warn('GPS query failed:', e);
+    } finally {
+      isQueryingGps = false;
+    }
+  }
+
   onMount(() => {
-    initMap();
-    setTimeout(() => {
-      if (map) {
-        map.invalidateSize();
-        if ($currentRoute && $currentRoute.points.length > 0) {
-          fitRoute();
-        } else if ($telemetry.currentLocation) {
-          map.setView([$telemetry.currentLocation.lat, $telemetry.currentLocation.lng], 16);
-        }
-      }
-    }, 150);
+    if (hasGpsLoaded) {
+      initMap();
+    }
   });
+
+  // Automatically initialize map once GPS location or route is loaded
+  $: if (mapContainer && hasGpsLoaded && !map) {
+    initMap();
+  }
 
   $: if (map && $appTheme) {
     updateTileLayer($appTheme);
@@ -262,36 +279,58 @@
       <span class="m3-card-title">Full Route Live Overview</span>
       {#if $telemetry.isSimulating}
         <span class="sim-pulse-badge">SIM LIVE</span>
+      {:else if !hasGpsLoaded}
+        <span class="gps-waiting-badge">WAITING GPS</span>
       {/if}
     </div>
 
     <div class="header-actions">
-      <button
-        class="m3-mini-icon-btn {isFollowVehicle ? 'active-follow' : ''}"
-        on:click={toggleFollow}
-        title={isFollowVehicle ? 'Auto-following vehicle' : 'Follow vehicle'}
-      >
-        <span class="material-symbols-outlined">
-          {isFollowVehicle ? 'navigation' : 'near_me'}
-        </span>
-      </button>
+      {#if hasGpsLoaded}
+        <button
+          class="m3-mini-icon-btn {isFollowVehicle ? 'active-follow' : ''}"
+          on:click={toggleFollow}
+          title={isFollowVehicle ? 'Auto-following vehicle' : 'Follow vehicle'}
+        >
+          <span class="material-symbols-outlined">
+            {isFollowVehicle ? 'navigation' : 'near_me'}
+          </span>
+        </button>
 
-      <button
-        class="m3-mini-icon-btn"
-        on:click={fitRoute}
-        title="Fit Full Route / Center Location"
-      >
-        <span class="material-symbols-outlined">fit_screen</span>
-      </button>
+        <button
+          class="m3-mini-icon-btn"
+          on:click={fitRoute}
+          title="Fit Full Route / Center Location"
+        >
+          <span class="material-symbols-outlined">fit_screen</span>
+        </button>
+      {/if}
     </div>
   </div>
 
   <div class="map-viewport-wrapper">
-    <div class="leaflet-embed-container" bind:this={mapContainer}></div>
-    {#if !$currentRoute}
-      <div class="map-overlay-placeholder">
-        <span class="material-symbols-outlined placeholder-icon">near_me</span>
-        <span>Enter a destination or select a preset to compute route from your GPS position</span>
+    {#if hasGpsLoaded}
+      <div class="leaflet-embed-container" bind:this={mapContainer}></div>
+      {#if !$currentRoute}
+        <div class="map-overlay-placeholder">
+          <span class="material-symbols-outlined placeholder-icon">near_me</span>
+          <span>Enter a destination or select a preset to compute route from your GPS position</span>
+        </div>
+      {/if}
+    {:else}
+      <div class="gps-loading-screen">
+        <div class="gps-radar-pulse">
+          <span class="material-symbols-outlined radar-icon">satellite_alt</span>
+        </div>
+        <div class="gps-loading-title">Acquiring Device GPS Signal</div>
+        <div class="gps-loading-desc">
+          Live overview map will load automatically as soon as your device GPS location is acquired.
+        </div>
+        <button class="m3-gps-btn" on:click={handleRequestGps} disabled={isQueryingGps}>
+          <span class="material-symbols-outlined btn-icon">
+            {isQueryingGps ? 'sync' : 'my_location'}
+          </span>
+          <span>{isQueryingGps ? 'Querying GPS Signal...' : 'Acquire GPS Location'}</span>
+        </button>
       </div>
     {/if}
   </div>
@@ -346,6 +385,17 @@
     color: var(--md-sys-color-on-primary-container);
   }
 
+  .gps-waiting-badge {
+    font-family: var(--md-sys-typescale-font-mono);
+    font-size: 9px;
+    font-weight: 800;
+    padding: 2px 6px;
+    border-radius: var(--md-shape-corner-extra-small);
+    background: rgba(234, 179, 8, 0.18);
+    color: #eab308;
+    border: 1px solid rgba(234, 179, 8, 0.4);
+  }
+
   .header-actions {
     display: flex;
     align-items: center;
@@ -388,6 +438,7 @@
     border: 1px solid var(--md-sys-color-outline-variant);
     min-height: 280px;
     background: #111318;
+    display: flex;
   }
 
   .leaflet-embed-container {
@@ -415,6 +466,99 @@
   .placeholder-icon {
     font-size: 32px;
     color: var(--md-sys-color-outline-variant);
+  }
+
+  /* GPS Signal Loading Screen */
+  .gps-loading-screen {
+    width: 100%;
+    height: 100%;
+    min-height: 280px;
+    background: rgba(15, 23, 42, 0.95);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    padding: 24px;
+    text-align: center;
+  }
+
+  .gps-radar-pulse {
+    position: relative;
+    width: 60px;
+    height: 60px;
+    border-radius: 50%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: rgba(56, 189, 248, 0.12);
+    border: 1.5px solid rgba(56, 189, 248, 0.4);
+    animation: radarPulse 2s infinite ease-out;
+  }
+
+  @keyframes radarPulse {
+    0% {
+      box-shadow: 0 0 0 0 rgba(56, 189, 248, 0.4);
+      transform: scale(0.96);
+    }
+    70% {
+      box-shadow: 0 0 0 16px rgba(56, 189, 248, 0);
+      transform: scale(1.04);
+    }
+    100% {
+      box-shadow: 0 0 0 0 rgba(56, 189, 248, 0);
+      transform: scale(0.96);
+    }
+  }
+
+  .radar-icon {
+    font-size: 30px;
+    color: #38bdf8;
+  }
+
+  .gps-loading-title {
+    font-size: 14px;
+    font-weight: 700;
+    color: #f8fafc;
+    letter-spacing: 0.2px;
+  }
+
+  .gps-loading-desc {
+    font-size: 11px;
+    color: #94a3b8;
+    max-width: 280px;
+    line-height: 1.5;
+  }
+
+  .m3-gps-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    margin-top: 4px;
+    padding: 8px 16px;
+    border-radius: var(--md-shape-corner-medium);
+    background: var(--md-sys-color-primary);
+    color: var(--md-sys-color-on-primary);
+    font-family: var(--md-sys-typescale-font-brand);
+    font-size: 11px;
+    font-weight: 700;
+    border: none;
+    cursor: pointer;
+    transition: all 0.2s;
+  }
+
+  .m3-gps-btn:hover:not(:disabled) {
+    background: var(--md-sys-color-primary-container);
+    color: var(--md-sys-color-on-primary-container);
+  }
+
+  .m3-gps-btn:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+  }
+
+  .btn-icon {
+    font-size: 16px;
   }
 
   :global(.osm-dark-tiles) {

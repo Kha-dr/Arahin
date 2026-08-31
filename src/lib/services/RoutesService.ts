@@ -331,14 +331,15 @@ export class RoutesService {
     destination: LatLng | string,
     originNameHint?: string,
     destNameHint?: string,
-    heading?: number
+    heading?: number,
+    provider?: 'google' | 'osrm'
   ): Promise<RouteInfo> {
     // 1. Primary: SvelteKit server endpoint (/api/route) with .env protection
     try {
       const serverRes = await fetch('/api/route', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ origin, destination, originNameHint, destNameHint, heading })
+        body: JSON.stringify({ origin, destination, originNameHint, destNameHint, heading, provider })
       });
       if (serverRes.ok) {
         const routeData = (await serverRes.json()) as RouteInfo;

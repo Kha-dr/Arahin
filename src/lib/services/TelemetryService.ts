@@ -1,6 +1,7 @@
 import type { LatLng, TelemetryData } from '../engine/types';
 import { GeoMath } from '../engine/GeoMath';
 import { wakeLockService } from './WakeLockService';
+import { backgroundKeepAliveService } from './BackgroundKeepAliveService';
 
 type TelemetryListener = (data: TelemetryData) => void;
 
@@ -97,6 +98,7 @@ export class TelemetryService {
 
     // Prevent device screen from sleeping & prevent Chrome from throttling memory
     wakeLockService.request().catch(() => {});
+    backgroundKeepAliveService.start().catch(() => {});
 
     // Query immediate position first
     this.getCurrentGpsLocation().catch(() => {});
@@ -150,6 +152,7 @@ export class TelemetryService {
 
   stopTracking() {
     this.data.isTracking = false;
+    backgroundKeepAliveService.stop();
     if (this.watchId !== null && navigator.geolocation) {
       navigator.geolocation.clearWatch(this.watchId);
       this.watchId = null;

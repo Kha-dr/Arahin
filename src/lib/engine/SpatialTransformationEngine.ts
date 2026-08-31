@@ -66,17 +66,27 @@ export class SpatialTransformationEngine {
     let minDistance = Infinity;
     let nearestIndex = 0;
 
+    // 1. Find closest route node to vehicle location
     for (let i = 0; i < nodes.length; i++) {
       const node = nodes[i];
       if (!node || isNaN(node.lat) || isNaN(node.lng)) continue;
 
       const distance = GeoMath.calculateDistance(currentLocation, node);
-
       if (distance < minDistance) {
         minDistance = distance;
         nearestIndex = i;
       }
+    }
 
+    // 2. Focus transformation on visible path with generous trailing route behind vehicle
+    const startIndex = Math.max(0, nearestIndex - 6);
+    const endIndex = Math.min(nodes.length, startIndex + 28);
+
+    for (let i = startIndex; i < endIndex; i++) {
+      const node = nodes[i];
+      if (!node || isNaN(node.lat) || isNaN(node.lng)) continue;
+
+      const distance = GeoMath.calculateDistance(currentLocation, node);
       const absoluteBearing = GeoMath.calculateBearing(currentLocation, node);
       const relativeBearingRad =
         ((absoluteBearing - safeBearing) * Math.PI) / 180;
@@ -163,6 +173,45 @@ export class SpatialTransformationEngine {
           }
 
           if (screenPoints.length >= 2) {
+            // Snap junction root directly to the closest segment of the main route polyline
+            if (coords.length >= 4) {
+              let minSq = Infinity;
+              let snapX = screenPoints[0].x;
+              let snapY = screenPoints[0].y;
+
+              for (let ci = 0; ci < coords.length - 2; ci += 2) {
+                const ax = coords[ci];
+                const ay = coords[ci + 1];
+                const bx = coords[ci + 2];
+                const by = coords[ci + 3];
+
+                const abx = bx - ax;
+                const aby = by - ay;
+                const abLenSq = abx * abx + aby * aby;
+                if (abLenSq === 0) continue;
+
+                const apx = screenPoints[0].x - ax;
+                const apy = screenPoints[0].y - ay;
+                const t = Math.max(0, Math.min(1, (apx * abx + apy * aby) / abLenSq));
+
+                const projX = ax + t * abx;
+                const projY = ay + t * aby;
+
+                const dSq = (screenPoints[0].x - projX) * (screenPoints[0].x - projX) +
+                            (screenPoints[0].y - projY) * (screenPoints[0].y - projY);
+                if (dSq < minSq) {
+                  minSq = dSq;
+                  snapX = projX;
+                  snapY = projY;
+                }
+              }
+
+              // Snap within 30px threshold to guarantee 100% connected intersection junction
+              if (minSq <= 30 * 30) {
+                screenPoints[0] = { x: snapX, y: snapY };
+              }
+            }
+
             ghostBranches.push({ points: screenPoints });
 
             ghostSegments.push({
