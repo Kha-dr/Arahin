@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32" fill="none">
+  <style>
+    .bg { fill: #131314; }
+    .border { stroke: #28292c; }
+    .glyph { stroke: #FFFFFF; }
+    @media (prefers-color-scheme: light) {
+      .bg { fill: #FFFFFF; }
+      .border { stroke: #E0E0E0; }
+      .glyph { stroke: #111318; }
+    }
+  </style>
+  <rect class="bg" width="32" height="32" rx="8"/>
+  <rect class="border" x="0.5" y="0.5" width="31" height="31" rx="7.5" stroke-width="1"/>
+  <!-- Minimalist Dual Outline A-Arrow (80% Scale) -->
+  <polygon class="glyph" points="16,6.8 24.8,24.4 16,20 7.2,24.4" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+  <polygon class="glyph" points="16,12 20.8,21.6 16,18.8 11.2,21.6" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"/>
+</svg>

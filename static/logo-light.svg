@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="64" height="64" fill="none">
+  <rect width="32" height="32" rx="8" fill="#FFFFFF" />
+  <rect x="0.5" y="0.5" width="31" height="31" rx="7.5" fill="none" stroke="#E0E0E0" stroke-width="1" />
+  <!-- Minimalist Dual Outline A-Arrow (Light, 80% Scale) -->
+  <polygon points="16,6.8 24.8,24.4 16,20 7.2,24.4" stroke="#111318" stroke-width="2.5" stroke-linejoin="round"
+    stroke-linecap="round" />
+</svg>
