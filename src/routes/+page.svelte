@@ -118,11 +118,11 @@
     <!-- Destination Search & Google Maps Paste Input -->
     <DestinationSearch />
 
-    <!-- Route Overview & Geometry Summary Card -->
-    <RouteSummaryCard onOpenFullMap={() => (isFullMapOpen = true)} />
-
     <!-- Dual Visualizer Container (HUD Preview + Full Route Map) -->
     <DualVisualizerContainer />
+
+    <!-- Route Overview & Geometry Summary Card -->
+    <RouteSummaryCard onOpenFullMap={() => (isFullMapOpen = true)} />
 
     <!-- Real-Time Telemetry Bar -->
     <TelemetryBar />

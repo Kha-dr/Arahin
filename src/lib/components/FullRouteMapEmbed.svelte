@@ -83,13 +83,10 @@
     });
 
     const isLight = $appTheme === 'light';
-    const tileUrl = isLight
-      ? 'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png'
-      : 'https://{s}.basemaps.cartocdn.com/rastertiles/dark_all/{z}/{x}/{y}{r}.png';
-
-    tileLayer = L.tileLayer(tileUrl, {
+    tileLayer = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
       maxZoom: 19,
-      subdomains: 'abcd'
+      minZoom: 2,
+      className: isLight ? 'osm-light-tiles' : 'osm-dark-tiles'
     }).addTo(map);
 
     L.control.zoom({ position: 'bottomright' }).addTo(map);
@@ -101,13 +98,10 @@
     if (!map || !tileLayer) return;
     map.removeLayer(tileLayer);
     const isLight = $appTheme === 'light';
-    const tileUrl = isLight
-      ? 'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png'
-      : 'https://{s}.basemaps.cartocdn.com/rastertiles/dark_all/{z}/{x}/{y}{r}.png';
-
-    tileLayer = L.tileLayer(tileUrl, {
+    tileLayer = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
       maxZoom: 19,
-      subdomains: 'abcd'
+      minZoom: 2,
+      className: isLight ? 'osm-light-tiles' : 'osm-dark-tiles'
     }).addTo(map);
   }
 

@@ -57,10 +57,8 @@ sw.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Check if request is for map tiles (CartoDB or OpenStreetMap)
-  const isMapTile =
-    url.hostname.includes('cartocdn.com') ||
-    url.hostname.includes('openstreetmap.org');
+  // Check if request is for map tiles (OpenStreetMap)
+  const isMapTile = url.hostname.includes('openstreetmap.org');
 
   if (isMapTile) {
     const TILE_CACHE = 'arahin-tiles-v1';
