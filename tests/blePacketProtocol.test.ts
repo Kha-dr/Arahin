@@ -284,4 +284,34 @@ describe('BlePacketProtocol Tests', () => {
       assert.equal(isMoving, false);
     });
   });
+
+  describe('Control Command Packet Tests', () => {
+    test('should encode brightness command with clamping', () => {
+      const cmd1 = BlePacketProtocol.encodeControlBrightness(75);
+      assert.deepEqual(Array.from(cmd1), [0xFF, 0x01, 75]);
+
+      const cmdOver = BlePacketProtocol.encodeControlBrightness(150);
+      assert.deepEqual(Array.from(cmdOver), [0xFF, 0x01, 100]);
+
+      const cmdUnder = BlePacketProtocol.encodeControlBrightness(-20);
+      assert.deepEqual(Array.from(cmdUnder), [0xFF, 0x01, 0]);
+    });
+
+    test('should encode color theme commands accurately', () => {
+      assert.deepEqual(Array.from(BlePacketProtocol.encodeControlTheme('white')), [0xFF, 0x02, 0x01]);
+      assert.deepEqual(Array.from(BlePacketProtocol.encodeControlTheme('cyan')), [0xFF, 0x02, 0x02]);
+      assert.deepEqual(Array.from(BlePacketProtocol.encodeControlTheme('amber')), [0xFF, 0x02, 0x03]);
+      assert.deepEqual(Array.from(BlePacketProtocol.encodeControlTheme('emerald')), [0xFF, 0x02, 0x04]);
+      assert.deepEqual(Array.from(BlePacketProtocol.encodeControlTheme('monochrome')), [0xFF, 0x02, 0x05]);
+    });
+
+    test('should encode road width control command with clamping', () => {
+      const cmd = BlePacketProtocol.encodeControlRoadWidth(10);
+      assert.deepEqual(Array.from(cmd), [0xFF, 0x03, 10]);
+
+      const cmdMax = BlePacketProtocol.encodeControlRoadWidth(50);
+      assert.deepEqual(Array.from(cmdMax), [0xFF, 0x03, 30]);
+    });
+  });
 });
+

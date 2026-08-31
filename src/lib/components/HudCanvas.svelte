@@ -2,7 +2,8 @@
   import { onMount, afterUpdate, onDestroy } from 'svelte';
   import { spatialResult, hudConfig, telemetry, currentRoute, activeTbtGuidance } from '../stores/spatialStore';
   import { NAVIGATION_CONFIG } from '../config/navigationConfig';
-  import type { ManeuverType, RouteStep } from '../engine/types';
+  import { HUD_COLOR_PALETTES, type HudColorTheme, type ManeuverType, type RouteStep } from '../engine/types';
+  import { t } from '../stores/localeStore';
 
   export let isDummyPreview: boolean = false;
 
@@ -363,12 +364,15 @@
       }
     }
 
-    // 4. Main Route Vector: Single-Pass Pure White Path (Guarded Finite Radius)
+    // 4. Main Route Vector: Single-Pass Path with Active Theme Palette (Guarded Finite Radius)
     if (routePath && Number.isFinite(radius) && radius > 0) {
+      const activeThemeKey: HudColorTheme = config.colorTheme || 'white';
+      const palette = HUD_COLOR_PALETTES[activeThemeKey] || HUD_COLOR_PALETTES.white;
+
       const routeGrad = ctx.createRadialGradient(centerX, centerY, 5, centerX, centerY, Math.max(10, radius));
-      routeGrad.addColorStop(0.0, HUD_THEME.ROUTE_COLOR_SOLID);
-      routeGrad.addColorStop(HUD_THEME.ROUTE_FADE_INNER_STOP, HUD_THEME.ROUTE_COLOR_SOLID);
-      routeGrad.addColorStop(HUD_THEME.ROUTE_FADE_OUTER_STOP, HUD_THEME.ROUTE_COLOR_FADE);
+      routeGrad.addColorStop(0.0, palette.routeSolid);
+      routeGrad.addColorStop(HUD_THEME.ROUTE_FADE_INNER_STOP, palette.routeSolid);
+      routeGrad.addColorStop(HUD_THEME.ROUTE_FADE_OUTER_STOP, palette.routeFade);
       routeGrad.addColorStop(1.0, HUD_THEME.ROUTE_COLOR_TRANSPARENT);
 
       ctx.save();
@@ -384,8 +388,11 @@
 
     // 5. Outer Bezel Compass Marks
     if (!isCube && Number.isFinite(radius) && radius > 0) {
+      const activeThemeKey: HudColorTheme = config.colorTheme || 'white';
+      const palette = HUD_COLOR_PALETTES[activeThemeKey] || HUD_COLOR_PALETTES.white;
+
       ctx.save();
-      ctx.strokeStyle = HUD_THEME.COMPASS_TICKS_COLOR;
+      ctx.strokeStyle = palette.compassTicks;
       ctx.lineWidth = HUD_THEME.COMPASS_TICKS_WIDTH;
       for (let deg = 0; deg < 360; deg += 30) {
         const rad = (deg * Math.PI) / 180;
@@ -417,7 +424,10 @@
     ctx.lineTo(-arrowSize * 0.75, arrowSize * 0.75);
     ctx.closePath();
 
-    ctx.fillStyle = HUD_THEME.VEHICLE_FILL_COLOR;
+    const activeThemeKey: HudColorTheme = config.colorTheme || 'white';
+    const palette = HUD_COLOR_PALETTES[activeThemeKey] || HUD_COLOR_PALETTES.white;
+
+    ctx.fillStyle = palette.vehicleFill;
     ctx.fill();
 
     ctx.strokeStyle = HUD_THEME.VEHICLE_STROKE_COLOR;
@@ -463,20 +473,22 @@
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     }
   });
+
+  $: activePalette = HUD_COLOR_PALETTES[$hudConfig.colorTheme || 'white'] || HUD_COLOR_PALETTES.white;
 </script>
 
 <div class="m3-hud-card" bind:this={containerEl}>
   <div class="m3-card-header">
     <div class="header-left">
-      <span class="m3-card-title">{isDummyPreview ? 'HUD Optics Live Preview' : 'HUD White Vector Preview'}</span>
+      <span class="m3-card-title">{isDummyPreview ? $t.hud.opticsPreview : $t.hud.vectorPreview}</span>
       {#if $hudConfig.showGhostRoads}
         <span class="ghost-badge">
           {#if isDummyPreview}
-            2 DEMO CROSSROADS
+            {$t.hud.demoCrossroads}
           {:else if $spatialResult.ghostBranches && $spatialResult.ghostBranches.length > 0}
-            {$spatialResult.ghostBranches.length} CROSSROADS
+            {$spatialResult.ghostBranches.length} {$t.hud.crossroads}
           {:else}
-            INTERSECTIONS ON
+            {$t.hud.intersectionsOn}
           {/if}
         </span>
       {/if}
@@ -492,7 +504,7 @@
       <div
         class="hud-tbt-container"
         class:turn-now={effectiveIsTurnNow}
-        style="--tbt-min-height: {$hudConfig.tbtHeightPercent || 22}%; --tbt-font-size: {$hudConfig.tbtFontSize || 10}px; --tbt-opacity: {$hudConfig.tbtOpacity ?? 0.95};"
+        style="--tbt-min-height: {$hudConfig.tbtHeightPercent || 22}%; --tbt-font-size: {$hudConfig.tbtFontSize || 10}px; --tbt-opacity: {$hudConfig.tbtOpacity ?? 0.95}; --hud-accent: {activePalette.accent}; --hud-route-color: {activePalette.routeSolid};"
       >
         {#if getCleanRoadName(effectiveTbtStep.streetName)}
           <div class="hud-tbt-road" title={getCleanRoadName(effectiveTbtStep.streetName)}>
@@ -532,14 +544,14 @@
       <span class="material-symbols-outlined chip-icon">
         {$hudConfig.shape === 'circle' ? 'radio_button_unchecked' : 'crop_square'}
       </span>
-      {$hudConfig.shape.toUpperCase()}
+      {$hudConfig.shape === 'circle' ? $t.hud.shapeCircle : $t.hud.shapeCube}
       {$hudConfig.shape === 'cube'
         ? `${$hudConfig.width || 240}×${$hudConfig.height || 240}`
         : `Ø${$hudConfig.diameter || 240}`}
     </span>
     <span class="m3-assist-chip scale-chip">
       <span class="material-symbols-outlined chip-icon">zoom_in</span>
-      {($hudConfig.scaleFactor || 2.0).toFixed(1)} px/m
+      {($hudConfig.scaleFactor || 2.0).toFixed(1)} {$t.hud.pxMeter}
     </span>
     <span class="m3-assist-chip width-chip">
       <span class="material-symbols-outlined chip-icon">straighten</span>
@@ -549,11 +561,11 @@
     </span>
     <span class="m3-assist-chip arrow-chip">
       <span class="material-symbols-outlined chip-icon">navigation</span>
-      {$hudConfig.arrowSize || 14}px arrow
+      {$hudConfig.arrowSize || 14}px {$t.hud.arrow}
     </span>
     <span class="m3-assist-chip nodes-chip">
       <span class="material-symbols-outlined chip-icon">alt_route</span>
-      {isDummyPreview ? '2 demo cross streets' : `${($spatialResult.ghostBranches || []).length} cross streets`}
+      {isDummyPreview ? $t.hud.demoCrossroads.toLowerCase() : `${($spatialResult.ghostBranches || []).length} ${$t.hud.crossStreets}`}
     </span>
   </div>
 </div>
@@ -697,7 +709,7 @@
 
   .hud-tbt-icon {
     font-size: 18px;
-    color: #38bdf8;
+    color: var(--hud-accent, #38bdf8);
     font-variation-settings: 'FILL' 1, 'wght' 700;
   }
 
@@ -709,7 +721,7 @@
     font-family: var(--md-sys-typescale-font-mono, monospace);
     font-size: 13px;
     font-weight: 800;
-    color: #ffffff;
+    color: var(--hud-route-color, #ffffff);
     letter-spacing: -0.02em;
   }
 

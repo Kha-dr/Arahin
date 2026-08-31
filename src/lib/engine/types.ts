@@ -48,6 +48,8 @@ export interface TbtGuidanceState {
   showLanes: boolean; // lanes available and approaching
 }
 
+export type HudColorTheme = 'white' | 'cyan' | 'amber' | 'emerald' | 'monochrome';
+
 export interface HudConfig {
   shape: HudShape;
   width: number;
@@ -56,6 +58,8 @@ export interface HudConfig {
   scaleFactor: number; // Pixels per meter (default 2.0)
   roadWidthMeters: number; // Real-world road width in meters (default 5.0m)
   arrowSize: number; // Vehicle chevron indicator size in pixels (default 14)
+  colorTheme?: HudColorTheme; // HUD Color Palette ('white' | 'cyan' | 'amber' | 'emerald' | 'monochrome')
+  brightness?: number; // Screen Brightness: 10..100% (default 100%)
   showGhostRoads: boolean; // Show intersecting crossroads
   showTurnByTurn?: boolean; // Show Turn-by-Turn & Lane Guidance below HUD
   tbtHeightPercent?: number; // TBT Docked height proportion: 15..35% (default 20%)
@@ -83,6 +87,76 @@ export interface ScreenPoint {
   x: number;
   y: number;
 }
+
+export interface HudPaletteDef {
+  id: HudColorTheme;
+  name: string;
+  opcode: number;
+  previewColor: string;
+  routeSolid: string;
+  routeFade: string;
+  accent: string;
+  compassTicks: string;
+  vehicleFill: string;
+}
+
+export const HUD_COLOR_PALETTES: Record<HudColorTheme, HudPaletteDef> = {
+  white: {
+    id: 'white',
+    name: 'Classic White',
+    opcode: 0x01,
+    previewColor: '#ffffff',
+    routeSolid: '#ffffff',
+    routeFade: 'rgba(255, 255, 255, 0.70)',
+    accent: '#38bdf8',
+    compassTicks: '#64748b',
+    vehicleFill: '#ffffff'
+  },
+  cyan: {
+    id: 'cyan',
+    name: 'Fighter-Jet Cyan',
+    opcode: 0x02,
+    previewColor: '#00f5ff',
+    routeSolid: '#00f5ff',
+    routeFade: 'rgba(0, 245, 255, 0.70)',
+    accent: '#00f5ff',
+    compassTicks: '#0e7490',
+    vehicleFill: '#00f5ff'
+  },
+  amber: {
+    id: 'amber',
+    name: 'High-Vis Amber',
+    opcode: 0x03,
+    previewColor: '#ffb703',
+    routeSolid: '#ffb703',
+    routeFade: 'rgba(255, 183, 3, 0.70)',
+    accent: '#ffb703',
+    compassTicks: '#b45309',
+    vehicleFill: '#ffb703'
+  },
+  emerald: {
+    id: 'emerald',
+    name: 'Matrix Emerald',
+    opcode: 0x04,
+    previewColor: '#10b981',
+    routeSolid: '#10b981',
+    routeFade: 'rgba(16, 185, 129, 0.70)',
+    accent: '#10b981',
+    compassTicks: '#047857',
+    vehicleFill: '#10b981'
+  },
+  monochrome: {
+    id: 'monochrome',
+    name: 'OLED Monochrome',
+    opcode: 0x05,
+    previewColor: '#e2e8f0',
+    routeSolid: '#e2e8f0',
+    routeFade: 'rgba(226, 232, 240, 0.65)',
+    accent: '#94a3b8',
+    compassTicks: '#475569',
+    vehicleFill: '#e2e8f0'
+  }
+};
 
 export interface ScreenSegment {
   x1: number;

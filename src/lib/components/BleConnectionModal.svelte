@@ -2,6 +2,7 @@
   import { fade, scale } from 'svelte/transition';
   import { bleService } from '../services/BleService';
   import { hudConfig } from '../stores/spatialStore';
+  import { t } from '../stores/localeStore';
 
   export let isOpen = false;
   export let onClose: () => void;
@@ -50,7 +51,7 @@
       <header class="m3-modal-header">
         <div class="header-title-group">
           <span class="material-symbols-outlined header-icon">bluetooth</span>
-          <h2 id="ble-modal-title" class="header-title">ESP32 HUD Bluetooth</h2>
+          <h2 id="ble-modal-title" class="header-title">{$t.ble.modalTitle}</h2>
         </div>
         <button class="m3-icon-button" on:click={onClose} aria-label="Close Bluetooth Dialog">
           <span class="material-symbols-outlined">close</span>
@@ -66,15 +67,15 @@
             <div class="status-text-group">
               <span class="status-label">
                 {#if $bleMetrics.status === 'connected'}
-                  Connected & Streaming
+                  {$t.ble.connected} & Streaming
                 {:else if $bleMetrics.status === 'connecting'}
-                  Pairing with ESP32...
+                  {$t.ble.pairing}
                 {:else if $bleMetrics.status === 'reconnecting'}
-                  Reconnecting to HUD...
+                  {$t.ble.reconnecting}
                 {:else if $bleMetrics.status === 'unsupported'}
-                  Web Bluetooth Unsupported
+                  {$t.ble.unsupported}
                 {:else}
-                  Disconnected
+                  {$t.ble.disconnected}
                 {/if}
               </span>
               {#if $bleMetrics.device}
@@ -86,7 +87,7 @@
           {#if $bleMetrics.status === 'connected'}
             <button class="m3-button m3-button-tonal btn-disconnect" on:click={handleDisconnect}>
               <span class="material-symbols-outlined">bluetooth_disabled</span>
-              <span>Disconnect</span>
+              <span>{$t.ble.disconnect}</span>
             </button>
           {:else if $bleMetrics.status !== 'unsupported'}
             <button
@@ -95,7 +96,7 @@
               disabled={isConnecting || $bleMetrics.status === 'connecting'}
             >
               <span class="material-symbols-outlined">bluetooth_searching</span>
-              <span>{isConnecting ? 'Searching...' : 'Scan & Connect HUD'}</span>
+              <span>{isConnecting ? $t.ble.searching : $t.ble.scanConnect}</span>
             </button>
           {/if}
         </div>
@@ -110,23 +111,23 @@
         <!-- METRICS & TELEMETRY STREAM INFO -->
         {#if $bleMetrics.status === 'connected'}
           <div class="m3-card stats-card">
-            <span class="card-section-title">Live Transmission Metrics</span>
+            <span class="card-section-title">{$t.ble.liveMetrics}</span>
             <div class="stats-grid">
               <div class="stat-item">
                 <span class="stat-value">{$bleMetrics.packetsSent}</span>
-                <span class="stat-name">Packets Sent</span>
+                <span class="stat-name">{$t.ble.packetsSent}</span>
               </div>
               <div class="stat-item">
                 <span class="stat-value">{($bleMetrics.bytesSent / 1024).toFixed(1)} KB</span>
-                <span class="stat-name">Data Transferred</span>
+                <span class="stat-name">{$t.ble.dataTransferred}</span>
               </div>
               <div class="stat-item">
                 <span class="stat-value">{$hudConfig.bleMode === 'combined' ? '1x Frame' : '3x GATT'}</span>
-                <span class="stat-name">Dispatch Mode</span>
+                <span class="stat-name">{$t.ble.dispatchMode}</span>
               </div>
               <div class="stat-item">
                 <span class="stat-value">{$hudConfig.bleCompression ? 'Ultra (4-bit)' : 'Standard'}</span>
-                <span class="stat-name">Compression</span>
+                <span class="stat-name">{$t.ble.compression}</span>
               </div>
             </div>
           </div>
@@ -134,23 +135,23 @@
 
         <!-- COMPATIBILITY & QUICK INSTRUCTIONS -->
         <div class="m3-card info-card">
-          <span class="card-section-title">Bluetooth Quick Guide</span>
+          <span class="card-section-title">{$t.ble.quickGuide}</span>
           <ul class="guide-list">
             <li>
               <span class="material-symbols-outlined guide-icon">power</span>
-              <span>Turn on your ESP32 HUD display (advertising as <strong>Arahin HUD</strong>).</span>
+              <span>{$t.ble.guideTurnOn}</span>
             </li>
             <li>
               <span class="material-symbols-outlined guide-icon">devices</span>
-              <span>Click <strong>Scan & Connect HUD</strong> and select your device from the browser popup.</span>
+              <span>{$t.ble.guideScan}</span>
             </li>
             <li>
               <span class="material-symbols-outlined guide-icon">smartphone</span>
-              <span><strong>Android & PC:</strong> Supported natively in Google Chrome & Edge over HTTPS.</span>
+              <span>{$t.ble.guideAndroid}</span>
             </li>
             <li>
               <span class="material-symbols-outlined guide-icon">apple</span>
-              <span><strong>iPhone / iOS:</strong> Web Bluetooth requires the free <strong>Bluefy</strong> browser.</span>
+              <span>{$t.ble.guideIos}</span>
             </li>
           </ul>
         </div>
@@ -159,7 +160,7 @@
       <!-- Modal Footer -->
       <footer class="m3-modal-footer">
         <button class="m3-button m3-button-text" on:click={onClose}>
-          Done
+          {$t.settings.done}
         </button>
       </footer>
     </div>

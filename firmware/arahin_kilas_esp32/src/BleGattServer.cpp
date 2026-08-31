@@ -1,0 +1,130 @@
+#include "BleGattServer.h"
+
+bool BleGattServer::deviceConnected = false;
+NimBLEServer* BleGattServer::pServer = nullptr;
+NimBLECharacteristic* BleGattServer::pControlChar = nullptr;
+
+class ServerCallbacks : public NimBLEServerCallbacks {
+  void onConnect(NimBLEServer* pServer) {
+    BleGattServer::deviceConnected = true;
+    Serial.println("[BLE] Client Connected!");
+
+    // Publish Hardware Descriptor on connection
+    if (BleGattServer::pControlChar) {
+      uint8_t desc[6];
+      desc[0] = 0xAA;
+      desc[1] = ACTIVE_DISPLAY_TARGET; // 0=GC9A01_ROUND, 1=SSD1306_OLED, 2=ST7789_RECT
+      desc[2] = (SCREEN_DEFAULT_WIDTH >> 8) & 0xFF;
+      desc[3] = SCREEN_DEFAULT_WIDTH & 0xFF;
+      desc[4] = (SCREEN_DEFAULT_HEIGHT >> 8) & 0xFF;
+      desc[5] = SCREEN_DEFAULT_HEIGHT & 0xFF;
+      BleGattServer::pControlChar->setValue(desc, sizeof(desc));
+      BleGattServer::pControlChar->notify();
+    }
+  }
+
+  void onDisconnect(NimBLEServer* pServer) {
+    BleGattServer::deviceConnected = false;
+    Serial.println("[BLE] Client Disconnected. Restarting Advertising...");
+    NimBLEDevice::startAdvertising();
+  }
+};
+
+class CharacteristicCallbacks : public NimBLECharacteristicCallbacks {
+  void onWrite(NimBLECharacteristic* pCharacteristic) {
+    std::string value = pCharacteristic->getValue();
+    if (value.length() == 0) return;
+
+    const uint8_t* bytes = (const uint8_t*)value.data();
+    size_t len = value.length();
+    std::string uuid = pCharacteristic->getUUID().toString();
+
+    if (uuid == COMBINED_CHAR_UUID) {
+      PacketParser::parseCombinedFrame(bytes, len);
+    } else if (uuid == VECTOR_CHAR_UUID) {
+      PacketParser::parseVectorPacket(bytes, len);
+    } else if (uuid == INTERSECTION_CHAR_UUID) {
+      PacketParser::parseIntersectionsPacket(bytes, len);
+    } else if (uuid == TBT_CHAR_UUID) {
+      PacketParser::parseTbtPacket(bytes, len);
+    } else if (uuid == CONTROL_CHAR_UUID) {
+      PacketParser::parseControlPacket(bytes, len);
+    }
+  }
+};
+
+static CharacteristicCallbacks chrCallbacks;
+
+void BleGattServer::init() {
+  Serial.println("[BLE] Initializing NimBLE GATT Server...");
+  NimBLEDevice::init(BLE_DEVICE_NAME);
+  NimBLEDevice::setPower(ESP_PWR_LVL_P9); // Maximum transmit power (+9dBm)
+
+  pServer = NimBLEDevice::createServer();
+  pServer->setCallbacks(new ServerCallbacks());
+
+  NimBLEService* pService = pServer->createService(SERVICE_UUID);
+
+  // 1. Combined Characteristic
+  NimBLECharacteristic* pComb = pService->createCharacteristic(
+    COMBINED_CHAR_UUID,
+    NIMBLE_PROPERTY::WRITE_NR | NIMBLE_PROPERTY::WRITE
+  );
+  pComb->setCallbacks(&chrCallbacks);
+
+  // 2. Vector Characteristic
+  NimBLECharacteristic* pVec = pService->createCharacteristic(
+    VECTOR_CHAR_UUID,
+    NIMBLE_PROPERTY::WRITE_NR | NIMBLE_PROPERTY::WRITE
+  );
+  pVec->setCallbacks(&chrCallbacks);
+
+  // 3. Intersection Characteristic
+  NimBLECharacteristic* pInt = pService->createCharacteristic(
+    INTERSECTION_CHAR_UUID,
+    NIMBLE_PROPERTY::WRITE_NR | NIMBLE_PROPERTY::WRITE
+  );
+  pInt->setCallbacks(&chrCallbacks);
+
+  // 4. TBT Characteristic
+  NimBLECharacteristic* pTbt = pService->createCharacteristic(
+    TBT_CHAR_UUID,
+    NIMBLE_PROPERTY::WRITE_NR | NIMBLE_PROPERTY::WRITE
+  );
+  pTbt->setCallbacks(&chrCallbacks);
+
+  // 5. Control & Hardware Descriptor Characteristic
+  pControlChar = pService->createCharacteristic(
+    CONTROL_CHAR_UUID,
+    NIMBLE_PROPERTY::READ | NIMBLE_PROPERTY::WRITE | NIMBLE_PROPERTY::WRITE_NR | NIMBLE_PROPERTY::NOTIFY
+  );
+  pControlChar->setCallbacks(&chrCallbacks);
+
+  // Initial descriptor value
+  uint8_t desc[6] = {
+    0xAA,
+    ACTIVE_DISPLAY_TARGET,
+    (uint8_t)((SCREEN_DEFAULT_WIDTH >> 8) & 0xFF),
+    (uint8_t)(SCREEN_DEFAULT_WIDTH & 0xFF),
+    (uint8_t)((SCREEN_DEFAULT_HEIGHT >> 8) & 0xFF),
+    (uint8_t)(SCREEN_DEFAULT_HEIGHT & 0xFF)
+  };
+  pControlChar->setValue(desc, sizeof(desc));
+
+  pService->start();
+
+  // Advertising Setup
+  NimBLEAdvertising* pAdvertising = NimBLEDevice::getAdvertising();
+  pAdvertising->addServiceUUID(SERVICE_UUID);
+  pAdvertising->setName(BLE_DEVICE_NAME);
+  pAdvertising->setScanResponse(true);
+  pAdvertising->setMinPreferred(0x06); // 7.5ms interval
+  pAdvertising->setMaxPreferred(0x12); // 22.5ms interval
+  NimBLEDevice::startAdvertising();
+
+  Serial.println("[BLE] Advertising started as: Arahin Kilas");
+}
+
+bool BleGattServer::isConnected() {
+  return deviceConnected;
+}

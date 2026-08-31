@@ -9,6 +9,7 @@ import { wakeLockService } from '../services/WakeLockService';
 import { guidanceEngine } from '../engine/NavigationGuidanceEngine';
 import { NAVIGATION_CONFIG } from '../config/navigationConfig';
 import { BlePacketProtocol } from '../engine/BlePacketProtocol';
+import { offlineStorageService } from '../services/OfflineStorageService';
 
 // Engine singletons
 export const mathEngine = new SpatialTransformationEngine();
@@ -17,7 +18,7 @@ export const routesService = new RoutesService();
 export const urlResolver = new UrlResolver();
 export const autoRerouteEngine = new AutoRerouteEngine();
 export const isRerouting = writable<boolean>(false);
-export { wakeLockService, guidanceEngine, NAVIGATION_CONFIG, BlePacketProtocol };
+export { wakeLockService, guidanceEngine, NAVIGATION_CONFIG, BlePacketProtocol, offlineStorageService };
 
 const defaultHudConfig: HudConfig = {
   shape: 'circle',
@@ -27,6 +28,8 @@ const defaultHudConfig: HudConfig = {
   scaleFactor: 2.0,
   roadWidthMeters: 5.0, // 5.0 meters real physical road width
   arrowSize: 14, // 14px default vehicle chevron size
+  colorTheme: 'white', // 'white' | 'cyan' | 'amber' | 'emerald' | 'monochrome'
+  brightness: 100, // 10..100%
   showGhostRoads: true,
   showTurnByTurn: true, // Show Google-style TBT & Lane Guidance inside HUD
   tbtHeightPercent: 22, // TBT Docked height proportion: 15..35% (default 22%)
@@ -235,6 +238,69 @@ if (typeof window !== 'undefined') {
       }
     }
   );
+
+  // Auto-dispatch Hardware Control commands (Theme, Brightness, Road Width, Geometry) on the fly
+  let lastTheme: string | undefined = undefined;
+  let lastBrightness: number | undefined = undefined;
+  let lastRoadWidth: number | undefined = undefined;
+  let lastGeometryKey: string = '';
+
+  hudConfig.subscribe(($cfg) => {
+    if ($cfg.colorTheme && $cfg.colorTheme !== lastTheme) {
+      lastTheme = $cfg.colorTheme;
+      const cmd = BlePacketProtocol.encodeControlTheme($cfg.colorTheme);
+      bleService.sendControlCommand(cmd).catch(() => {});
+    }
+
+    if ($cfg.brightness !== undefined && $cfg.brightness !== lastBrightness) {
+      lastBrightness = $cfg.brightness;
+      const cmd = BlePacketProtocol.encodeControlBrightness($cfg.brightness);
+      bleService.sendControlCommand(cmd).catch(() => {});
+    }
+
+    if ($cfg.roadWidthMeters !== undefined && $cfg.roadWidthMeters !== lastRoadWidth) {
+      lastRoadWidth = $cfg.roadWidthMeters;
+      const px = Math.round(($cfg.roadWidthMeters || 5.0) * ($cfg.scaleFactor || 2.0));
+      const cmd = BlePacketProtocol.encodeControlRoadWidth(px);
+      bleService.sendControlCommand(cmd).catch(() => {});
+    }
+
+    const geoKey = `${$cfg.shape}_${$cfg.width}_${$cfg.height}_${$cfg.diameter}`;
+    if (geoKey !== lastGeometryKey) {
+      lastGeometryKey = geoKey;
+      const cmd = BlePacketProtocol.encodeControlScreenGeometry(
+        $cfg.shape,
+        $cfg.width || 240,
+        $cfg.height || 240,
+        $cfg.diameter || 240
+      );
+      bleService.sendControlCommand(cmd).catch(() => {});
+    }
+  });
+
+  // Auto-lock hudConfig when physical hardware is connected
+  bleService.metrics.subscribe(($m) => {
+    if ($m.status === 'connected' && $m.device?.hardware) {
+      const hw = $m.device.hardware;
+      hudConfig.update((cfg) => {
+        if (
+          cfg.shape !== hw.shape ||
+          cfg.width !== hw.width ||
+          cfg.height !== hw.height ||
+          cfg.diameter !== hw.diameter
+        ) {
+          return {
+            ...cfg,
+            shape: hw.shape,
+            width: hw.width,
+            height: hw.height,
+            diameter: hw.diameter
+          };
+        }
+        return cfg;
+      });
+    }
+  });
 }
 
 /**
@@ -274,6 +340,11 @@ export async function loadRoute(
     currentRoute.set(route);
     autoRerouteEngine.reset();
 
+    // Auto-save route to offline IndexedDB storage
+    offlineStorageService.saveRoute(route).catch((err) => {
+      console.warn('[OfflineStorage] Auto-save route failed:', err);
+    });
+
     // If not tracking live GPS, update origin as initial location
     telemetry.update((t) => {
       if (!t.isTracking && !t.currentLocation) {
@@ -289,6 +360,25 @@ export async function loadRoute(
     }
     return true;
   } catch (err: unknown) {
+    // Check if offline route exists in cache for these coordinates
+    const cachedRoutes = await offlineStorageService.getAllRoutes();
+    const match = cachedRoutes.find((r) => {
+      const oDist = Math.hypot(r.origin.lat - origin.lat, r.origin.lng - origin.lng);
+      const dDist = Math.hypot(r.destination.lat - destination.lat, r.destination.lng - destination.lng);
+      return oDist < 0.005 && dDist < 0.005;
+    });
+
+    if (match) {
+      currentRoute.set(match);
+      autoRerouteEngine.reset();
+      if (!isSilentReroute) {
+        isLoadingRoute.set(false);
+      } else {
+        isRerouting.set(false);
+      }
+      return true;
+    }
+
     const msg = err instanceof Error ? err.message : String(err);
     if (!isSilentReroute) {
       routeError.set(msg);

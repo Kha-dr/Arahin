@@ -1,5 +1,6 @@
 <script lang="ts">
   import { telemetry, spatialResult, currentRoute, telemetryService, isRerouting } from '../stores/spatialStore';
+  import { t } from '../stores/localeStore';
 
   function getCardinal(deg: number): string {
     const directions = ['N', 'NNE', 'NE', 'ENE', 'E', 'ESE', 'SE', 'SSE', 'S', 'SSW', 'SW', 'WSW', 'W', 'WNW', 'NW', 'NNW'];
@@ -27,7 +28,7 @@
   <!-- Heading & Compass Card -->
   <div class="m3-card heading-card">
     <div class="card-top">
-      <span class="card-caption">HEADING</span>
+      <span class="card-caption">{$t.telemetry.heading}</span>
       <span class="material-symbols-outlined icon-blue">explore</span>
     </div>
     <div class="card-main">
@@ -46,7 +47,7 @@
   <!-- Speed Card -->
   <div class="m3-card speed-card">
     <div class="card-top">
-      <span class="card-caption">SPEED</span>
+      <span class="card-caption">{$t.telemetry.speed}</span>
       <span class="material-symbols-outlined icon-blue">speed</span>
     </div>
     <div class="card-main">
@@ -62,7 +63,7 @@
         {#if $telemetry.currentLocation}
           <span class="m3-badge live-badge">GPS ±{$telemetry.accuracy ?? 0}m</span>
         {:else}
-          <span class="m3-badge acquiring-badge">ACQUIRING GPS...</span>
+          <span class="m3-badge acquiring-badge">{$t.telemetry.acquiringGps}</span>
         {/if}
       {:else}
         <span class="m3-badge idle-badge">STANDBY</span>
@@ -73,7 +74,7 @@
   <!-- Distance to Destination Card -->
   <div class="m3-card dist-card">
     <div class="card-top">
-      <span class="card-caption">REMAINING</span>
+      <span class="card-caption">{$t.telemetry.remaining}</span>
       <span class="material-symbols-outlined icon-amber">flag</span>
     </div>
     <div class="card-main">
@@ -95,7 +96,7 @@
           {$telemetry.currentLocation.lat.toFixed(4)}, {$telemetry.currentLocation.lng.toFixed(4)}
         </span>
       {:else}
-        <span class="m3-badge idle-badge">NO ROUTE</span>
+        <span class="m3-badge idle-badge">{$t.telemetry.noRoute}</span>
       {/if}
     </div>
   </div>
@@ -109,7 +110,7 @@
       <span class="material-symbols-outlined btn-icon">
         {$telemetry.isTracking ? 'location_on' : 'my_location'}
       </span>
-      <span>{$telemetry.isTracking ? 'GPS ACTIVE' : 'START GPS'}</span>
+      <span>{$telemetry.isTracking ? $t.telemetry.gpsActive : 'START GPS'}</span>
     </button>
   </div>
 </div>

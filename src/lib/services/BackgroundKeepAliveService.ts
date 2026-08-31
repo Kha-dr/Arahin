@@ -81,9 +81,9 @@ export class BackgroundKeepAliveService {
 
     if (!currentStep) {
       navigator.mediaSession.metadata = new MediaMetadata({
-        title: 'Arahin Motorcycle HUD',
-        artist: 'HUD Connected & Transmitting',
-        album: 'Arahin Navigation'
+        title: 'Arahin Kilas Navigation',
+        artist: 'Kilas Connected & Streaming',
+        album: 'Arahin Kilas HUD'
       });
       return;
     }
@@ -111,8 +111,8 @@ export class BackgroundKeepAliveService {
 
     navigator.mediaSession.metadata = new MediaMetadata({
       title: `[ ${distStr} ] ${cleanStreet}`,
-      artist: `${symbol} • Arahin HUD Active`,
-      album: 'ESP32 BLE HUD Connected'
+      artist: `${symbol} • Arahin Kilas Active`,
+      album: 'Arahin Kilas BLE Connected'
     });
   }
 
@@ -122,8 +122,8 @@ export class BackgroundKeepAliveService {
     }
 
     navigator.mediaSession.metadata = new MediaMetadata({
-      title: 'Arahin Motorcycle HUD',
-      artist: 'Navigation & BLE Active',
+      title: 'Arahin Kilas Navigation',
+      artist: 'Kilas Active & Streaming',
       album: 'Transmitting in background'
     });
 

@@ -7,6 +7,7 @@
   } from '../stores/spatialStore';
   import { RoutesService } from '../services/RoutesService';
   import BinaryStreamInspector from './BinaryStreamInspector.svelte';
+  import { t } from '../stores/localeStore';
 
   // Section collapse state (open by default)
   let isSectionOpen = true;
@@ -56,7 +57,7 @@
       <span class="material-symbols-outlined lab-icon">science</span>
       <div class="title-texts">
         <div class="title-with-badge">
-          <h3 class="lab-title">Test Lab: Presets & Simulation</h3>
+          <h3 class="lab-title">{$t.sim.title}</h3>
           <span class="m3-demo-badge">DEV / TESTING</span>
         </div>
         <p class="lab-subtitle">
@@ -83,7 +84,7 @@
       <div class="lab-subgroup">
         <span class="subgroup-title">
           <span class="material-symbols-outlined sub-icon">map</span>
-          Demo Preset Routes
+          {$t.sim.demoRoutes}
         </span>
         <div class="m3-presets-row">
           <button class="m3-filter-chip" on:click={() => loadPreset('monas-to-gbk')}>
@@ -121,7 +122,7 @@
             <span class="material-symbols-outlined">
               {$telemetry.isSimulating ? 'pause' : 'play_arrow'}
             </span>
-            <span>{$telemetry.isSimulating ? 'PAUSE SIM' : 'START SIM'}</span>
+            <span>{$telemetry.isSimulating ? $t.sim.pauseSim : $t.sim.startSim}</span>
           </button>
         </div>
 

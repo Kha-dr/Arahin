@@ -1,6 +1,7 @@
 <script lang="ts">
   import HudCanvas from './HudCanvas.svelte';
   import FullRouteMapEmbed from './FullRouteMapEmbed.svelte';
+  import { t } from '../stores/localeStore';
 
   export let viewMode: 'dual' | 'hud' | 'map' = 'dual';
 
@@ -14,35 +15,35 @@
   <div class="visualizer-toolbar">
     <div class="toolbar-title-group">
       <span class="material-symbols-outlined toolbar-icon">view_column</span>
-      <span class="toolbar-title">LIVE NAVIGATION DISPLAY</span>
+      <span class="toolbar-title">{$t.nav.liveNavDisplay}</span>
     </div>
 
     <div class="m3-segmented-toggle">
       <button
         class={viewMode === 'dual' ? 'active' : ''}
         on:click={() => setViewMode('dual')}
-        title="Side-by-side HUD and Full Route Map"
+        title={$t.nav.sideBySide}
       >
         <span class="material-symbols-outlined">splitscreen</span>
-        <span class="seg-label">SIDE-BY-SIDE</span>
+        <span class="seg-label">{$t.nav.sideBySide}</span>
       </button>
 
       <button
         class={viewMode === 'hud' ? 'active' : ''}
         on:click={() => setViewMode('hud')}
-        title="HUD Preview Focus"
+        title={$t.nav.hudFocus}
       >
         <span class="material-symbols-outlined">crop_free</span>
-        <span class="seg-label">HUD</span>
+        <span class="seg-label">{$t.nav.hudFocus}</span>
       </button>
 
       <button
         class={viewMode === 'map' ? 'active' : ''}
         on:click={() => setViewMode('map')}
-        title="Full Route Map Focus"
+        title={$t.nav.fullMap}
       >
         <span class="material-symbols-outlined">map</span>
-        <span class="seg-label">FULL MAP</span>
+        <span class="seg-label">{$t.nav.fullMap}</span>
       </button>
     </div>
   </div>

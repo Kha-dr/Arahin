@@ -1,5 +1,6 @@
 <script lang="ts">
   import { currentRoute } from '../stores/spatialStore';
+  import { t } from '../stores/localeStore';
 
   export let onOpenFullMap: () => void = () => {};
 
@@ -26,13 +27,13 @@
     <div class="route-header">
       <div class="header-badge-group">
         <span class="material-symbols-outlined route-icon">alt_route</span>
-        <span class="route-title">ACTIVE ROUTE</span>
+        <span class="route-title">{$t.app.route}</span>
         <span class="m3-source-tag">{$currentRoute.source.toUpperCase()}</span>
       </div>
 
-      <button class="m3-full-map-btn" on:click={onOpenFullMap} title="View full route map">
+      <button class="m3-full-map-btn" on:click={onOpenFullMap} title={$t.map.fullRouteModal}>
         <span class="material-symbols-outlined">map</span>
-        <span>FULL ROUTE MAP</span>
+        <span>{$t.map.fullRouteModal}</span>
       </button>
     </div>
 
@@ -45,7 +46,7 @@
           <div class="marker-line"></div>
         </div>
         <div class="timeline-content">
-          <div class="point-label">ORIGIN</div>
+          <div class="point-label">{$t.map.origin}</div>
           <div class="point-name">{$currentRoute.originName || 'Starting Point'}</div>
           <div class="point-coords">
             {$currentRoute.origin.lat.toFixed(5)}, {$currentRoute.origin.lng.toFixed(5)}
@@ -59,7 +60,7 @@
           <div class="marker-dot dest-dot"></div>
         </div>
         <div class="timeline-content">
-          <div class="point-label">DESTINATION</div>
+          <div class="point-label">{$t.map.destination}</div>
           <div class="point-name">{$currentRoute.destinationName || 'Destination'}</div>
           <div class="point-coords">
             {$currentRoute.destination.lat.toFixed(5)}, {$currentRoute.destination.lng.toFixed(5)}
@@ -71,17 +72,17 @@
     <!-- Quick Stats Bar -->
     <div class="stats-bar">
       <div class="stat-item">
-        <span class="stat-label">TOTAL DISTANCE</span>
+        <span class="stat-label">{$t.map.distance}</span>
         <span class="stat-val">{formatDistance($currentRoute.distanceMeters)}</span>
       </div>
       <div class="stat-divider"></div>
       <div class="stat-item">
-        <span class="stat-label">EST. TRAVEL TIME</span>
+        <span class="stat-label">{$t.map.estTime}</span>
         <span class="stat-val">{formatDuration($currentRoute.durationSeconds)}</span>
       </div>
       <div class="stat-divider"></div>
       <div class="stat-item">
-        <span class="stat-label">TOTAL NODES</span>
+        <span class="stat-label">{$t.map.totalNodes}</span>
         <span class="stat-val">{$currentRoute.points.length} pts</span>
       </div>
     </div>

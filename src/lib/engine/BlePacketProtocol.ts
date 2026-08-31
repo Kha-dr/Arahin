@@ -433,7 +433,127 @@ export class BlePacketProtocol {
 
     return frame;
   }
+
+  /**
+   * Encodes a Hardware Control command packet for ESP32 display.
+   * [0xFF, Opcode, Value]
+   * Opcode 0x01: Brightness (0..100)
+   * Opcode 0x02: Color Theme (0x01=White, 0x02=Cyan, 0x03=Amber, 0x04=Emerald, 0x05=Monochrome)
+   * Opcode 0x03: Road Stroke Width (1..30 px)
+   */
+  static encodeControlBrightness(brightnessPct: number): Uint8Array {
+    return new Uint8Array([0xFF, 0x01, Math.min(100, Math.max(0, Math.round(brightnessPct)))]);
+  }
+
+  static encodeControlTheme(themeId: string): Uint8Array {
+    const opcodeMap: Record<string, number> = {
+      white: 0x01,
+      cyan: 0x02,
+      amber: 0x03,
+      emerald: 0x04,
+      monochrome: 0x05
+    };
+    return new Uint8Array([0xFF, 0x02, opcodeMap[themeId] || 0x01]);
+  }
+
+  static encodeControlRoadWidth(widthPx: number): Uint8Array {
+    return new Uint8Array([0xFF, 0x03, Math.min(30, Math.max(1, Math.round(widthPx)))]);
+  }
+
+  /**
+   * Encodes Screen Geometry (Opcode 0x04) to dynamically configure ESP32 HUD clipping and bezel.
+   * Format: [0xFF, 0x04, Shape (0=Circle, 1=Cube), Width_H, Width_L, Height_H, Height_L, Diameter_H, Diameter_L]
+   */
+  static encodeControlScreenGeometry(
+    shape: 'circle' | 'cube',
+    width: number = 240,
+    height: number = 240,
+    diameter: number = 240
+  ): Uint8Array {
+    const shapeCode = shape === 'circle' ? 0x00 : 0x01;
+    const w = Math.min(65535, Math.max(32, Math.round(width)));
+    const h = Math.min(65535, Math.max(32, Math.round(height)));
+    const d = Math.min(65535, Math.max(32, Math.round(diameter)));
+
+    return new Uint8Array([
+      0xFF,
+      0x04,
+      shapeCode,
+      (w >> 8) & 0xFF,
+      w & 0xFF,
+      (h >> 8) & 0xFF,
+      h & 0xFF,
+      (d >> 8) & 0xFF,
+      d & 0xFF
+    ]);
+  }
+
+  /**
+   * Decodes incoming Hardware Descriptor Packet [0xAA, TypeByte, Width_H, Width_L, Height_H, Height_L]
+   */
+  static decodeHardwareDescriptor(bytes: Uint8Array): HardwareDisplayDescriptor | null {
+    if (!bytes || bytes.length < 2 || bytes[0] !== 0xAA) {
+      return null;
+    }
+
+    const typeCode = bytes[1];
+    const known = HARDWARE_DISPLAY_TYPES[typeCode];
+    if (known) {
+      return known;
+    }
+
+    if (bytes.length >= 6) {
+      const width = (bytes[2] << 8) | bytes[3];
+      const height = (bytes[4] << 8) | bytes[5];
+      return {
+        displayType: 'CUSTOM',
+        shape: width === height ? 'circle' : 'cube',
+        width,
+        height,
+        diameter: Math.min(width, height),
+        displayName: `Custom Display (${width}×${height})`
+      };
+    }
+
+    return null;
+  }
 }
+
+export interface HardwareDisplayDescriptor {
+  displayType: 'GC9A01_ROUND' | 'SSD1306_OLED' | 'ST7789_RECT' | 'CUSTOM';
+  shape: 'circle' | 'cube';
+  width: number;
+  height: number;
+  diameter: number;
+  displayName: string;
+}
+
+export const HARDWARE_DISPLAY_TYPES: Record<number, HardwareDisplayDescriptor> = {
+  0x00: {
+    displayType: 'GC9A01_ROUND',
+    shape: 'circle',
+    width: 240,
+    height: 240,
+    diameter: 240,
+    displayName: '1.28" Circular GC9A01 (240×240)'
+  },
+  0x01: {
+    displayType: 'SSD1306_OLED',
+    shape: 'cube',
+    width: 128,
+    height: 64,
+    diameter: 128,
+    displayName: '0.96" Monochrome SSD1306 (128×64)'
+  },
+  0x02: {
+    displayType: 'ST7789_RECT',
+    shape: 'cube',
+    width: 240,
+    height: 240,
+    diameter: 240,
+    displayName: '1.3" Rectangular ST7789 (240×240)'
+  }
+};
 
 export const BLE_GATT_UUIDS = {
   SERVICE: '19b10000-e8f2-537e-4f6c-d104768a1214',

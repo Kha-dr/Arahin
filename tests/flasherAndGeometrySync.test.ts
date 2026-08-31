@@ -1,0 +1,77 @@
+import { test, describe } from 'node:test';
+import assert from 'node:assert/strict';
+import { BlePacketProtocol, HARDWARE_DISPLAY_TYPES } from '../src/lib/engine/BlePacketProtocol';
+import { translations } from '../src/lib/stores/localeStore';
+
+describe('Flasher, Geometry Sync & Hardware Descriptor Tests', () => {
+  test('should encode Screen Geometry packet with Opcode 0x04 for circular display', () => {
+    const packet = BlePacketProtocol.encodeControlScreenGeometry('circle', 240, 240, 240);
+    assert.equal(packet.length, 9);
+    assert.equal(packet[0], 0xFF);
+    assert.equal(packet[1], 0x04);
+    assert.equal(packet[2], 0x00); // 0 = Circle
+
+    // Width: 240 (0x00F0)
+    assert.equal(packet[3], 0x00);
+    assert.equal(packet[4], 0xF0);
+
+    // Height: 240 (0x00F0)
+    assert.equal(packet[5], 0x00);
+    assert.equal(packet[6], 0xF0);
+
+    // Diameter: 240 (0x00F0)
+    assert.equal(packet[7], 0x00);
+    assert.equal(packet[8], 0xF0);
+  });
+
+  test('should encode Screen Geometry packet with Opcode 0x04 for rectangular cube display', () => {
+    const packet = BlePacketProtocol.encodeControlScreenGeometry('cube', 128, 64, 128);
+    assert.equal(packet.length, 9);
+    assert.equal(packet[0], 0xFF);
+    assert.equal(packet[1], 0x04);
+    assert.equal(packet[2], 0x01); // 1 = Cube/Rect
+
+    // Width: 128 (0x0080)
+    assert.equal(packet[3], 0x00);
+    assert.equal(packet[4], 0x80);
+
+    // Height: 64 (0x0040)
+    assert.equal(packet[5], 0x00);
+    assert.equal(packet[6], 0x40);
+  });
+
+  test('should decode Hardware Descriptor packet from ESP32 for GC9A01 Round LCD', () => {
+    const rawPacket = new Uint8Array([0xAA, 0x00, 0x00, 0xF0, 0x00, 0xF0]);
+    const descriptor = BlePacketProtocol.decodeHardwareDescriptor(rawPacket);
+    assert.ok(descriptor);
+    assert.equal(descriptor.displayType, 'GC9A01_ROUND');
+    assert.equal(descriptor.shape, 'circle');
+    assert.equal(descriptor.width, 240);
+    assert.equal(descriptor.height, 240);
+    assert.equal(descriptor.diameter, 240);
+  });
+
+  test('should decode Hardware Descriptor packet from ESP32 for SSD1306 OLED', () => {
+    const rawPacket = new Uint8Array([0xAA, 0x01, 0x00, 0x80, 0x00, 0x40]);
+    const descriptor = BlePacketProtocol.decodeHardwareDescriptor(rawPacket);
+    assert.ok(descriptor);
+    assert.equal(descriptor.displayType, 'SSD1306_OLED');
+    assert.equal(descriptor.shape, 'cube');
+    assert.equal(descriptor.width, 128);
+    assert.equal(descriptor.height, 64);
+  });
+
+  test('should return null for malformed hardware descriptor packets', () => {
+    assert.equal(BlePacketProtocol.decodeHardwareDescriptor(new Uint8Array([0x00, 0x01])), null);
+    assert.equal(BlePacketProtocol.decodeHardwareDescriptor(new Uint8Array([])), null);
+  });
+
+  test('should have complete flasher and pwa translations in both Indonesian and English', () => {
+    assert.ok(translations.id.flasher.title.length > 0);
+    assert.ok(translations.en.flasher.title.length > 0);
+    assert.ok(translations.id.pwa.bannerTitle.length > 0);
+    assert.ok(translations.en.pwa.bannerTitle.length > 0);
+    assert.ok(translations.id.settings.hardwareLockedTitle.length > 0);
+    assert.ok(translations.en.settings.hardwareLockedTitle.length > 0);
+  });
+});

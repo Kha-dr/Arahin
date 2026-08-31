@@ -2,8 +2,9 @@
   import { hudConfig } from '../stores/spatialStore';
   import { appTheme } from '../stores/themeStore';
   import { bleService } from '../services/BleService';
+  import { locale, t, setLocale } from '../stores/localeStore';
   import HudCanvas from './HudCanvas.svelte';
-  import type { HudShape } from '../engine/types';
+  import { HUD_COLOR_PALETTES, type HudColorTheme, type HudShape } from '../engine/types';
 
   export let isOpen = false;
   export let onClose = () => {};
@@ -35,7 +36,7 @@
       <div class="m3-dialog-header">
         <div class="header-title-group">
           <span class="material-symbols-outlined header-icon">tune</span>
-          <h2>Display & Optics Settings</h2>
+          <h2>{$t.settings.title}</h2>
         </div>
         <button class="m3-close-btn" on:click={onClose} aria-label="Close">
           <span class="material-symbols-outlined">close</span>
@@ -50,7 +51,7 @@
           on:click={() => (activeTab = 'display')}
         >
           <span class="material-symbols-outlined tab-icon">display_settings</span>
-          <span class="tab-label">Optics & Canvas</span>
+          <span class="tab-label">{$t.settings.opticsTab}</span>
         </button>
 
         <button
@@ -59,7 +60,7 @@
           on:click={() => (activeTab = 'nav')}
         >
           <span class="material-symbols-outlined tab-icon">navigation</span>
-          <span class="tab-label">Guidance & TBT</span>
+          <span class="tab-label">{$t.settings.navTab}</span>
         </button>
 
         <button
@@ -68,7 +69,7 @@
           on:click={() => (activeTab = 'ble')}
         >
           <span class="material-symbols-outlined tab-icon">bluetooth</span>
-          <span class="tab-label">BLE & Hardware</span>
+          <span class="tab-label">{$t.settings.bleTab}</span>
         </button>
       </div>
 
@@ -80,10 +81,38 @@
           <!-- ========================================================================= -->
           {#if activeTab === 'display'}
             <div class="tab-section">
+              <!-- Language Selector -->
+              <div class="m3-form-group">
+                <span class="group-title">{$t.settings.language}</span>
+                <div class="m3-segmented-buttons">
+                  <button
+                    type="button"
+                    class="m3-segment-item {$locale === 'id' ? 'selected' : ''}"
+                    on:click={() => setLocale('id')}
+                  >
+                    <span class="material-symbols-outlined segment-icon">
+                      {$locale === 'id' ? 'check_circle' : 'radio_button_unchecked'}
+                    </span>
+                    <span>{$t.settings.langId}</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="m3-segment-item {$locale === 'en' ? 'selected' : ''}"
+                    on:click={() => setLocale('en')}
+                  >
+                    <span class="material-symbols-outlined segment-icon">
+                      {$locale === 'en' ? 'check_circle' : 'radio_button_unchecked'}
+                    </span>
+                    <span>{$t.settings.langEn}</span>
+                  </button>
+                </div>
+              </div>
+
+              <div class="m3-divider"></div>
+
               <!-- App Theme (Light / Dark) -->
               <div class="m3-form-group">
-                <span class="group-title">App Theme</span>
-                <p class="group-helper">Select Material interface visual mode.</p>
+                <span class="group-title">{$t.settings.appTheme}</span>
                 <div class="m3-segmented-buttons">
                   <button
                     type="button"
@@ -91,7 +120,7 @@
                     on:click={() => appTheme.set('dark')}
                   >
                     <span class="material-symbols-outlined segment-icon">dark_mode</span>
-                    <span>Dark Theme</span>
+                    <span>{$t.settings.darkTheme}</span>
                   </button>
                   <button
                     type="button"
@@ -99,8 +128,28 @@
                     on:click={() => appTheme.set('light')}
                   >
                     <span class="material-symbols-outlined segment-icon">light_mode</span>
-                    <span>Light Theme</span>
+                    <span>{$t.settings.lightTheme}</span>
                   </button>
+                </div>
+              </div>
+
+              <div class="m3-divider"></div>
+
+              <!-- HUD Color Theme Palette Selector -->
+              <div class="m3-form-group">
+                <span class="group-title">{$t.settings.colorPalette}</span>
+                <p class="group-helper">{$t.settings.colorPaletteHelper}</p>
+                <div class="color-palette-grid">
+                  {#each Object.values(HUD_COLOR_PALETTES) as palette}
+                    <button
+                      type="button"
+                      class="palette-chip {($hudConfig.colorTheme || 'white') === palette.id ? 'selected' : ''}"
+                      on:click={() => hudConfig.update((c) => ({ ...c, colorTheme: palette.id }))}
+                    >
+                      <span class="color-dot" style="background-color: {palette.previewColor};"></span>
+                      <span class="palette-label">{palette.name}</span>
+                    </button>
+                  {/each}
                 </div>
               </div>
 
@@ -108,28 +157,49 @@
 
               <!-- HUD Shape Segmented Button -->
               <div class="m3-form-group">
-                <span class="group-title">HUD Boundary Geometry</span>
-                <p class="group-helper">Select vector clipping boundary shape.</p>
+                <div class="group-header">
+                  <span class="group-title">{$t.settings.boundaryGeo}</span>
+                  {#if $bleMetrics.status === 'connected' && $bleMetrics.device?.hardware}
+                    <span class="hardware-lock-tag">
+                      <span class="material-symbols-outlined" style="font-size: 13px;">lock</span>
+                      {$bleMetrics.device.hardware.displayType}
+                    </span>
+                  {/if}
+                </div>
+                <p class="group-helper">{$t.settings.boundaryHelper}</p>
+
+                {#if $bleMetrics.status === 'connected' && $bleMetrics.device?.hardware}
+                  <div class="m3-hardware-lock-banner">
+                    <span class="material-symbols-outlined lock-icon">lock</span>
+                    <div class="lock-texts">
+                      <span class="lock-title">{$t.settings.hardwareLockedTitle}</span>
+                      <span class="lock-desc">{$bleMetrics.device.hardware.displayName}</span>
+                    </div>
+                  </div>
+                {/if}
+
                 <div class="m3-segmented-buttons">
                   <button
                     type="button"
                     class="m3-segment-item {$hudConfig.shape === 'circle' ? 'selected' : ''}"
+                    disabled={$bleMetrics.status === 'connected'}
                     on:click={() => setShape('circle')}
                   >
                     <span class="material-symbols-outlined segment-icon">
                       {$hudConfig.shape === 'circle' ? 'check_circle' : 'radio_button_unchecked'}
                     </span>
-                    <span>Circular HUD</span>
+                    <span>{$t.settings.circularHud}</span>
                   </button>
                   <button
                     type="button"
                     class="m3-segment-item {$hudConfig.shape === 'cube' ? 'selected' : ''}"
+                    disabled={$bleMetrics.status === 'connected'}
                     on:click={() => setShape('cube')}
                   >
                     <span class="material-symbols-outlined segment-icon">
                       {$hudConfig.shape === 'cube' ? 'check_circle' : 'crop_square'}
                     </span>
-                    <span>Cube / Rectangular</span>
+                    <span>{$t.settings.cubeHud}</span>
                   </button>
                 </div>
               </div>
@@ -138,15 +208,16 @@
 
               <!-- Dimension Controls -->
               <div class="m3-form-group">
-                <span class="group-title">Canvas Resolution (px)</span>
+                <span class="group-title">{$t.settings.canvasRes}</span>
                 {#if $hudConfig.shape === 'circle'}
                   <div class="m3-textfield">
-                    <label for="diameter-input">Diameter</label>
+                    <label for="diameter-input">{$t.settings.diameter}</label>
                     <input
                       id="diameter-input"
                       type="number"
                       min="64"
                       max="512"
+                      disabled={$bleMetrics.status === 'connected'}
                       bind:value={$hudConfig.diameter}
                       placeholder="240"
                     />
@@ -155,24 +226,26 @@
                 {:else}
                   <div class="m3-row-fields">
                     <div class="m3-textfield">
-                      <label for="width-input">Width</label>
+                      <label for="width-input">{$t.settings.width}</label>
                       <input
                         id="width-input"
                         type="number"
                         min="64"
                         max="512"
+                        disabled={$bleMetrics.status === 'connected'}
                         bind:value={$hudConfig.width}
                         placeholder="240"
                       />
                       <span class="textfield-unit">px</span>
                     </div>
                     <div class="m3-textfield">
-                      <label for="height-input">Height</label>
+                      <label for="height-input">{$t.settings.height}</label>
                       <input
                         id="height-input"
                         type="number"
                         min="64"
                         max="512"
+                        disabled={$bleMetrics.status === 'connected'}
                         bind:value={$hudConfig.height}
                         placeholder="240"
                       />
@@ -187,11 +260,11 @@
               <!-- Scale Factor Slider -->
               <div class="m3-form-group">
                 <div class="group-header">
-                  <span class="group-title">Scale Factor (Zoom)</span>
+                  <span class="group-title">{$t.settings.scaleFactor}</span>
                   <span class="m3-tonal-badge">{$hudConfig.scaleFactor.toFixed(2)} px/m</span>
                 </div>
                 <p class="group-helper">
-                  Screen pixels per real meter. Viewport zoom and road geometry scale proportionally.
+                  {$t.settings.scaleHelper}
                 </p>
                 <div class="m3-slider-row">
                   <span class="slider-bound">0.5</span>
@@ -211,13 +284,11 @@
               <!-- Road Width (Meters) Slider -->
               <div class="m3-form-group">
                 <div class="group-header">
-                  <span class="group-title">Physical Road Width</span>
+                  <span class="group-title">{$t.settings.roadWidth}</span>
                   <span class="m3-tonal-badge">{($hudConfig.roadWidthMeters || 5.0).toFixed(1)} m</span>
                 </div>
                 <p class="group-helper">
-                  Real physical road width in meters (rendered as {Math.round(
-                    ($hudConfig.roadWidthMeters || 5.0) * $hudConfig.scaleFactor
-                  )} px on canvas).
+                  {$t.settings.roadWidthHelper}
                 </p>
                 <div class="m3-slider-row">
                   <span class="slider-bound">2.0m</span>
@@ -237,11 +308,11 @@
               <!-- Vehicle Chevron Arrow Size Slider -->
               <div class="m3-form-group">
                 <div class="group-header">
-                  <span class="group-title">Vehicle Arrow Indicator Size</span>
+                  <span class="group-title">{$t.settings.arrowSize}</span>
                   <span class="m3-tonal-badge">{$hudConfig.arrowSize || 14} px</span>
                 </div>
                 <p class="group-helper">
-                  Size of the center vehicle chevron arrow indicator on the HUD display.
+                  {$t.settings.arrowHelper}
                 </p>
                 <div class="m3-slider-row">
                   <span class="slider-bound">8px</span>
@@ -265,8 +336,8 @@
             <div class="tab-section">
               <!-- Routing Provider (Google Routes vs OSRM) -->
               <div class="m3-form-group">
-                <span class="group-title">Routing Engine Provider</span>
-                <p class="group-helper">Select routing algorithm service provider.</p>
+                <span class="group-title">{$t.settings.routingEngine}</span>
+                <p class="group-helper">{$t.settings.routingHelper}</p>
                 <div class="m3-segmented-buttons">
                   <button
                     type="button"
@@ -293,8 +364,8 @@
 
               <!-- Vehicle Travel Mode -->
               <div class="m3-form-group">
-                <span class="group-title">Vehicle Travel Mode</span>
-                <p class="group-helper">Optimizes route calculation for vehicle type (shortcuts vs highways).</p>
+                <span class="group-title">{$t.settings.travelMode}</span>
+                <p class="group-helper">{$t.settings.travelModeHelper}</p>
                 <div class="m3-segmented-buttons">
                   <button
                     type="button"
@@ -302,7 +373,7 @@
                     on:click={() => hudConfig.update((c) => ({ ...c, travelMode: 'TWO_WHEELER' }))}
                   >
                     <span class="material-symbols-outlined segment-icon">two_wheeler</span>
-                    <span>Motorcycle</span>
+                    <span>{$t.settings.modeMotorcycle}</span>
                   </button>
                   <button
                     type="button"
@@ -310,7 +381,7 @@
                     on:click={() => hudConfig.update((c) => ({ ...c, travelMode: 'DRIVE' }))}
                   >
                     <span class="material-symbols-outlined segment-icon">directions_car</span>
-                    <span>Car (Drive)</span>
+                    <span>{$t.settings.modeCar}</span>
                   </button>
                   <button
                     type="button"
@@ -318,7 +389,7 @@
                     on:click={() => hudConfig.update((c) => ({ ...c, travelMode: 'BICYCLE' }))}
                   >
                     <span class="material-symbols-outlined segment-icon">pedal_bike</span>
-                    <span>Bicycle</span>
+                    <span>{$t.settings.modeBicycle}</span>
                   </button>
                 </div>
               </div>
@@ -328,7 +399,7 @@
               <!-- Turn-by-Turn & Lane Guidance Toggle -->
               <div class="m3-form-group">
                 <div class="group-header">
-                  <span class="group-title">HUD Turn-by-Turn & Lane Guidance</span>
+                  <span class="group-title">{$t.settings.tbtToggle}</span>
                   <label class="m3-switch">
                     <input
                       type="checkbox"
@@ -338,7 +409,7 @@
                   </label>
                 </div>
                 <p class="group-helper">
-                  Displays upcoming turn maneuvers, countdown distance, lane guidance arrows, and 2-line street names directly inside the HUD viewport.
+                  {$t.settings.tbtToggleHelper}
                 </p>
               </div>
 
@@ -346,11 +417,11 @@
                 <!-- TBT Docked Height Proportion Slider -->
                 <div class="m3-form-group">
                   <div class="group-header">
-                    <span class="group-title">TBT Docked Height Proportion</span>
+                    <span class="group-title">{$t.settings.tbtHeight}</span>
                     <span class="m3-tonal-badge">{$hudConfig.tbtHeightPercent || 22}%</span>
                   </div>
                   <p class="group-helper">
-                    Vertical proportion of the HUD bottom display reserved for the turn maneuver card.
+                    {$t.settings.tbtHeightHelper}
                   </p>
                   <div class="m3-slider-row">
                     <span class="slider-bound">15%</span>
@@ -368,11 +439,11 @@
                 <!-- TBT Road Name Font Size Slider -->
                 <div class="m3-form-group">
                   <div class="group-header">
-                    <span class="group-title">Road Name Font Size</span>
+                    <span class="group-title">{$t.settings.tbtFont}</span>
                     <span class="m3-tonal-badge">{$hudConfig.tbtFontSize || 10} px</span>
                   </div>
                   <p class="group-helper">
-                    Text size for the 2-line street name label inside the HUD bottom container.
+                    {$t.settings.tbtFontHelper}
                   </p>
                   <div class="m3-slider-row">
                     <span class="slider-bound">8px</span>
@@ -390,11 +461,11 @@
                 <!-- TBT Background Opacity Slider -->
                 <div class="m3-form-group">
                   <div class="group-header">
-                    <span class="group-title">TBT Backdrop Opacity</span>
+                    <span class="group-title">{$t.settings.tbtOpacity}</span>
                     <span class="m3-tonal-badge">{Math.round(($hudConfig.tbtOpacity ?? 0.95) * 100)}%</span>
                   </div>
                   <p class="group-helper">
-                    Backdrop darkness covering the lower compass ticks and range rings.
+                    {$t.settings.tbtOpacityHelper}
                   </p>
                   <div class="m3-slider-row">
                     <span class="slider-bound">50%</span>
@@ -415,7 +486,7 @@
               <!-- Real Road Intersections Toggle -->
               <div class="m3-form-group">
                 <div class="group-header">
-                  <span class="group-title">Real Road Intersections (Crossroads)</span>
+                  <span class="group-title">{$t.settings.intersectionsToggle}</span>
                   <label class="m3-switch">
                     <input
                       type="checkbox"
@@ -425,7 +496,7 @@
                   </label>
                 </div>
                 <p class="group-helper">
-                  Renders actual intersecting cross streets and side roads from OpenStreetMap topology.
+                  {$t.settings.intersectionsHelper}
                 </p>
               </div>
             </div>
@@ -440,18 +511,18 @@
               <div class="m3-form-group">
                 <div class="group-header">
                   <div>
-                    <span class="group-title">ESP32 HUD Connection</span>
+                    <span class="group-title">{$t.settings.kilasConn}</span>
                     <p class="group-helper" style="margin: 0;">
                       {#if $bleMetrics.status === 'connected'}
-                        Connected to <strong>{$bleMetrics.device?.name}</strong> ({$bleMetrics.packetsSent} pkts sent)
+                        {$t.settings.kilasConnConnected} <strong>{$bleMetrics.device?.name}</strong> ({$bleMetrics.packetsSent} {$t.ble.packetsSent.toLowerCase()})
                       {:else if $bleMetrics.status === 'connecting'}
-                        Pairing with ESP32...
+                        {$t.settings.kilasPairing}
                       {:else if $bleMetrics.status === 'reconnecting'}
-                        Reconnecting...
+                        {$t.settings.kilasReconnecting}
                       {:else if $bleMetrics.status === 'unsupported'}
-                        Web Bluetooth not supported on this browser
+                        {$t.settings.kilasUnsupported}
                       {:else}
-                        No physical HUD display connected
+                        {$t.settings.kilasDisconnected}
                       {/if}
                     </p>
                   </div>
@@ -464,7 +535,7 @@
                       on:click={() => bleService.disconnect()}
                     >
                       <span class="material-symbols-outlined" style="font-size: 16px;">bluetooth_disabled</span>
-                      <span>Disconnect</span>
+                      <span>{$t.ble.disconnect}</span>
                     </button>
                   {:else if $bleMetrics.status !== 'unsupported'}
                     <button
@@ -474,7 +545,7 @@
                       on:click={() => bleService.connect()}
                     >
                       <span class="material-symbols-outlined" style="font-size: 16px;">bluetooth_searching</span>
-                      <span>Connect HUD</span>
+                      <span>{$t.ble.scanConnect}</span>
                     </button>
                   {/if}
                 </div>
@@ -482,11 +553,35 @@
 
               <div class="m3-divider"></div>
 
+              <!-- Arahin Kilas Screen Brightness Slider -->
+              <div class="m3-form-group">
+                <div class="group-header">
+                  <span class="group-title">{$t.settings.kilasBrightness}</span>
+                  <span class="m3-tonal-badge">{$hudConfig.brightness || 100}%</span>
+                </div>
+                <p class="group-helper">
+                  {$t.settings.kilasBrightnessHelper}
+                </p>
+                <div class="m3-slider-row">
+                  <span class="slider-bound">10%</span>
+                  <input
+                    type="range"
+                    min="10"
+                    max="100"
+                    step="5"
+                    bind:value={$hudConfig.brightness}
+                  />
+                  <span class="slider-bound">100%</span>
+                </div>
+              </div>
+
+              <div class="m3-divider"></div>
+
               <!-- BLE Transmission Architecture (Separate vs Combined) -->
               <div class="m3-form-group">
-                <span class="group-title">BLE Transmission Architecture</span>
+                <span class="group-title">{$t.settings.bleArch}</span>
                 <p class="group-helper">
-                  Select Bluetooth Low Energy dispatch model: 3 separate GATT characteristics (&le; 20B universal zero-fragmentation) vs 1 unified combined frame.
+                  {$t.settings.bleArchHelper}
                 </p>
                 <div class="m3-segmented-buttons">
                   <button
@@ -497,7 +592,7 @@
                     <span class="material-symbols-outlined segment-icon">
                       {$hudConfig.bleMode !== 'combined' ? 'check_circle' : 'radio_button_unchecked'}
                     </span>
-                    <span>3x GATT Chars</span>
+                    <span>{$t.settings.ble3x}</span>
                   </button>
                   <button
                     type="button"
@@ -507,7 +602,7 @@
                     <span class="material-symbols-outlined segment-icon">
                       {$hudConfig.bleMode === 'combined' ? 'check_circle' : 'radio_button_unchecked'}
                     </span>
-                    <span>1x Unified Frame</span>
+                    <span>{$t.settings.ble1x}</span>
                   </button>
                 </div>
               </div>
@@ -517,7 +612,7 @@
               <!-- Ultra Binary Compression Toggle -->
               <div class="m3-form-group">
                 <div class="group-header">
-                  <span class="group-title">Ultra Binary Compression</span>
+                  <span class="group-title">{$t.settings.ultraComp}</span>
                   <label class="m3-switch">
                     <input
                       type="checkbox"
@@ -527,7 +622,7 @@
                   </label>
                 </div>
                 <p class="group-helper">
-                  Enables 4-bit nibble relative vector coordinates (50% vector reduction), 1-byte adaptive turn distance under 255m, and dictionary prefix tokenization.
+                  {$t.settings.ultraCompHelper}
                 </p>
               </div>
 
@@ -536,7 +631,7 @@
               <!-- Spatial Deadband Throttling Toggle -->
               <div class="m3-form-group">
                 <div class="group-header">
-                  <span class="group-title">Spatial Deadband Throttling</span>
+                  <span class="group-title">{$t.settings.deadband}</span>
                   <label class="m3-switch">
                     <input
                       type="checkbox"
@@ -546,8 +641,27 @@
                   </label>
                 </div>
                 <p class="group-helper">
-                  Suppresses redundant continuous radio transmissions when vehicle is stationary or moving &lt; 1.5m at red lights to maximize battery life.
+                  {$t.settings.deadbandHelper}
                 </p>
+              </div>
+
+              <div class="m3-divider"></div>
+
+              <!-- Firmware Flasher & USB Update Link -->
+              <div class="m3-form-group">
+                <div class="flasher-promo-box">
+                  <div class="promo-left">
+                    <span class="material-symbols-outlined promo-icon">bolt</span>
+                    <div class="promo-texts">
+                      <span class="promo-title">{$t.flasher.settingsLinkTitle}</span>
+                      <span class="promo-desc">{$t.flasher.settingsLinkDesc}</span>
+                    </div>
+                  </div>
+                  <a href="/flash" class="m3-button m3-button-filled promo-link" on:click={onClose}>
+                    <span>{$t.flasher.openFlasherBtn}</span>
+                    <span class="material-symbols-outlined" style="font-size: 16px;">open_in_new</span>
+                  </a>
+                </div>
               </div>
             </div>
           {/if}
@@ -557,19 +671,19 @@
         <div class="m3-preview-col">
           <div class="preview-header">
             <span class="material-symbols-outlined preview-icon">visibility</span>
-            <span>Live HUD Preview</span>
+            <span>{$t.hud.opticsPreview}</span>
           </div>
           <div class="preview-wrapper">
             <HudCanvas isDummyPreview={true} />
           </div>
           <p class="preview-hint">
-            Interactive real-time preview with sample route, crossroads, and turn-by-turn guidance reflecting your current settings.
+            {$t.hud.opticsPreview}
           </p>
         </div>
       </div>
 
       <div class="m3-dialog-actions">
-        <button class="m3-btn-filled" on:click={onClose}>Done</button>
+        <button class="m3-btn-filled" on:click={onClose}>{$t.settings.done}</button>
       </div>
     </div>
   </div>
@@ -815,6 +929,55 @@
     margin: 4px 0;
   }
 
+  /* Color Palette Grid */
+  .color-palette-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+    gap: 8px;
+    margin-top: 4px;
+  }
+
+  .palette-chip {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 10px;
+    background-color: var(--md-sys-color-surface-container);
+    border: 1px solid var(--md-sys-color-outline-variant);
+    border-radius: var(--md-shape-corner-medium);
+    cursor: pointer;
+    transition: all 0.2s ease;
+  }
+
+  .palette-chip:hover {
+    background-color: var(--md-sys-color-surface-container-high);
+    border-color: var(--md-sys-color-outline);
+  }
+
+  .palette-chip.selected {
+    background-color: var(--md-sys-color-primary-container);
+    border-color: var(--md-sys-color-primary);
+  }
+
+  .color-dot {
+    width: 14px;
+    height: 14px;
+    border-radius: 50%;
+    border: 1px solid rgba(0, 0, 0, 0.4);
+    box-shadow: 0 0 6px rgba(0, 0, 0, 0.3);
+    flex-shrink: 0;
+  }
+
+  .palette-label {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--md-sys-color-on-surface);
+  }
+
+  .palette-chip.selected .palette-label {
+    color: var(--md-sys-color-on-primary-container);
+  }
+
   /* Segmented Buttons */
   .m3-segmented-buttons {
     display: flex;
@@ -984,6 +1147,100 @@
     box-shadow: var(--md-elevation-1);
   }
 
+  .m3-hardware-lock-banner {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    background: rgba(16, 185, 129, 0.08);
+    border: 1px solid rgba(16, 185, 129, 0.25);
+    border-radius: var(--md-shape-corner-medium);
+    padding: 10px 12px;
+    margin-bottom: 8px;
+  }
+
+  .lock-icon {
+    color: #10b981;
+    font-size: 20px;
+  }
+
+  .lock-texts {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .lock-title {
+    font-size: 0.82rem;
+    font-weight: 700;
+    color: #10b981;
+  }
+
+  .lock-desc {
+    font-size: 0.74rem;
+    color: var(--md-sys-color-on-surface-variant);
+  }
+
+  .hardware-lock-tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    background: rgba(16, 185, 129, 0.15);
+    color: #10b981;
+    font-size: 0.72rem;
+    font-weight: 800;
+    padding: 2px 8px;
+    border-radius: var(--md-shape-corner-full);
+  }
+
+  .flasher-promo-box {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    background: var(--md-sys-color-surface-container);
+    border: 1px solid var(--md-sys-color-primary);
+    border-radius: var(--md-shape-corner-large);
+    padding: 12px 14px;
+  }
+
+  .promo-left {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex: 1;
+  }
+
+  .promo-icon {
+    font-size: 28px;
+    color: var(--md-sys-color-primary);
+  }
+
+  .promo-texts {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .promo-title {
+    font-size: 0.9rem;
+    font-weight: 700;
+    color: var(--md-sys-color-on-surface);
+  }
+
+  .promo-desc {
+    font-size: 0.76rem;
+    color: var(--md-sys-color-on-surface-variant);
+  }
+
+  .promo-link {
+    text-decoration: none;
+    padding: 8px 14px;
+    font-size: 0.8rem;
+    font-weight: 700;
+    gap: 4px;
+    white-space: nowrap;
+  }
+
   @keyframes m3FadeIn {
     from { opacity: 0; }
     to { opacity: 1; }
@@ -995,6 +1252,16 @@
   }
 
   @media (max-width: 768px) {
+    .flasher-promo-box {
+      flex-direction: column;
+      align-items: stretch;
+      gap: 10px;
+    }
+
+    .promo-link {
+      justify-content: center;
+    }
+
     .m3-modal-body-split {
       flex-direction: column-reverse;
     }

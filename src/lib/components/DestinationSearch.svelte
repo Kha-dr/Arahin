@@ -6,6 +6,7 @@
     routeError,
     resolveAndLoadRoute
   } from '../stores/spatialStore';
+  import { t } from '../stores/localeStore';
 
   let inputQuery = '';
 
@@ -51,7 +52,7 @@
 
     <input
       type="text"
-      placeholder="Paste Google Maps link, coordinates (lat, lng), or place name..."
+      placeholder={$t.app.searchPlaceholder}
       bind:value={inputQuery}
       disabled={$isLoadingRoute}
     />
@@ -61,7 +62,7 @@
         type="button"
         class="m3-icon-action"
         on:click={() => (inputQuery = '')}
-        aria-label="Clear text"
+        aria-label={$t.app.clear}
       >
         <span class="material-symbols-outlined">close</span>
       </button>
@@ -71,10 +72,10 @@
       type="button"
       class="m3-tonal-button"
       on:click={handlePasteClipboard}
-      title="Paste from clipboard"
+      title={$t.app.paste}
     >
       <span class="material-symbols-outlined">content_paste</span>
-      <span class="btn-text">PASTE</span>
+      <span class="btn-text">{$t.app.paste}</span>
     </button>
 
     <button
@@ -86,7 +87,7 @@
         <div class="m3-progress-spinner"></div>
       {:else}
         <span class="material-symbols-outlined">directions</span>
-        <span class="btn-text">ROUTE</span>
+        <span class="btn-text">{$t.app.route}</span>
       {/if}
     </button>
   </form>

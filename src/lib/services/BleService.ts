@@ -1,5 +1,5 @@
 import { writable } from 'svelte/store';
-import { BLE_GATT_UUIDS } from '../engine/BlePacketProtocol';
+import { BLE_GATT_UUIDS, BlePacketProtocol, type HardwareDisplayDescriptor, HARDWARE_DISPLAY_TYPES } from '../engine/BlePacketProtocol';
 
 // Web Bluetooth Type Definitions
 export interface BluetoothRemoteGATTCharacteristic {
@@ -44,6 +44,7 @@ export interface BleDeviceInfo {
   id?: string;
   name: string;
   batteryLevel?: number;
+  hardware?: HardwareDisplayDescriptor;
 }
 
 export interface BleMetrics {
@@ -132,9 +133,11 @@ export class BleService {
     this.updateMetrics({ status: 'connecting', lastError: null });
 
     try {
-      // Filter for Arahin HUD devices or accept all devices with Arahin Service UUID
+      // Filter for Arahin Kilas HUD devices or accept all devices with Arahin Service UUID
       const device = await this.navBluetooth.requestDevice({
         filters: [
+          { namePrefix: 'Arahin Kilas' },
+          { namePrefix: 'Kilas' },
           { namePrefix: 'Arahin' },
           { namePrefix: 'ESP32' },
           { services: [BLE_GATT_UUIDS.SERVICE] }
@@ -202,8 +205,17 @@ export class BleService {
         this.tbtChar = null;
       }
 
+      let hardwareDesc: HardwareDisplayDescriptor = HARDWARE_DISPLAY_TYPES[0x00]; // Default: 1.28" Round GC9A01
       try {
         this.controlChar = await service.getCharacteristic(BLE_GATT_UUIDS.CONTROL_CHAR);
+        if (this.controlChar && this.controlChar.readValue) {
+          const raw = await this.controlChar.readValue();
+          const bytes = new Uint8Array(raw.buffer);
+          const decoded = BlePacketProtocol.decodeHardwareDescriptor(bytes);
+          if (decoded) {
+            hardwareDesc = decoded;
+          }
+        }
       } catch {
         this.controlChar = null;
       }
@@ -213,7 +225,8 @@ export class BleService {
         status: 'connected',
         device: {
           id: this.device.id,
-          name: this.device.name || 'Arahin ESP32 HUD'
+          name: this.device.name || 'Arahin Kilas',
+          hardware: hardwareDesc
         },
         lastError: null
       });
@@ -394,6 +407,16 @@ export class BleService {
     }
 
     return false;
+  }
+
+  /**
+   * Transmits a Hardware Control command (Theme, Brightness, Road Width) to the ESP32 display.
+   */
+  async sendControlCommand(command: Uint8Array): Promise<boolean> {
+    if (!this.server?.connected || !this.controlChar) {
+      return false;
+    }
+    return await this.writeCharacteristicFast(this.controlChar, command);
   }
 
   private recordTransmissionMetrics(bytes: number): void {

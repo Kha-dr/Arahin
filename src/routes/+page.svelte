@@ -8,16 +8,21 @@
   import DisplaySettingsModal from '$lib/components/DisplaySettingsModal.svelte';
   import FullRouteMapModal from '$lib/components/FullRouteMapModal.svelte';
   import BleConnectionModal from '$lib/components/BleConnectionModal.svelte';
+  import SavedRoutesModal from '$lib/components/SavedRoutesModal.svelte';
+  import PwaInstallPrompt from '$lib/components/PwaInstallPrompt.svelte';
   import DemoAndSimulationSection from '$lib/components/DemoAndSimulationSection.svelte';
-  import { currentRoute, telemetryService } from '$lib/stores/spatialStore';
+  import { currentRoute, telemetryService, offlineStorageService } from '$lib/stores/spatialStore';
   import { bleService } from '$lib/services/BleService';
   import { appTheme, toggleTheme } from '$lib/stores/themeStore';
+  import { t } from '$lib/stores/localeStore';
 
   let isSettingsOpen = false;
   let isFullMapOpen = false;
   let isBleOpen = false;
+  let isSavedRoutesOpen = false;
 
   const bleMetrics = bleService.metrics;
+  const isOnline = offlineStorageService.isOnline;
 
   onMount(() => {
     // Prompt for browser location permission and start GPS on launch
@@ -38,17 +43,29 @@
         </svg>
       </div>
       <div class="m3-title-group">
-        <h1 class="m3-app-title">Arahin</h1>
+        <h1 class="m3-app-title">{$t.app.title}</h1>
       </div>
     </div>
 
     <div class="m3-app-bar-trailing">
-      <!-- Bluetooth HUD Button -->
+      <!-- Saved / Offline Routes Button -->
+      <button
+        class="m3-icon-button {(!$isOnline) ? 'offline-active' : ''}"
+        on:click={() => (isSavedRoutesOpen = true)}
+        title={$t.offline.title}
+        aria-label={$t.offline.title}
+      >
+        <span class="material-symbols-outlined">
+          {$isOnline ? 'cloud_sync' : 'cloud_off'}
+        </span>
+      </button>
+
+      <!-- Bluetooth Arahin Kilas Button -->
       <button
         class="m3-ble-chip status-{$bleMetrics.status}"
         on:click={() => (isBleOpen = true)}
-        title={$bleMetrics.status === 'connected' ? `Connected: ${$bleMetrics.device?.name}` : 'Connect Bluetooth HUD'}
-        aria-label="Bluetooth HUD Connection"
+        title={$bleMetrics.status === 'connected' ? `${$t.ble.connected}: ${$bleMetrics.device?.name}` : $t.ble.scanConnect}
+        aria-label="Arahin Kilas Bluetooth Connection"
       >
         <span class="material-symbols-outlined ble-icon">
           {#if $bleMetrics.status === 'connected'}
@@ -61,11 +78,11 @@
         </span>
         <span class="ble-label">
           {#if $bleMetrics.status === 'connected'}
-            HUD
+            {$t.ble.kilas}
           {:else if $bleMetrics.status === 'connecting'}
-            Pairing...
+            {$t.ble.pairing}
           {:else}
-            HUD
+            {$t.ble.kilas}
           {/if}
         </span>
       </button>
@@ -74,7 +91,7 @@
       <button
         class="m3-icon-button"
         on:click={toggleTheme}
-        title={`Switch to ${$appTheme === 'dark' ? 'Light' : 'Dark'} Theme`}
+        title={$t.nav.theme}
         aria-label="Toggle Theme"
       >
         {#if $appTheme === 'dark'}
@@ -88,7 +105,7 @@
       <button
         class="m3-icon-button"
         on:click={() => (isSettingsOpen = true)}
-        title="Open Display Settings"
+        title={$t.nav.settings}
         aria-label="Settings"
       >
         <span class="material-symbols-outlined">settings</span>
@@ -98,33 +115,31 @@
 
   <!-- Material 3 Content Canvas -->
   <div class="m3-container">
-    <!-- M3 Search Bar & Share Target Handler -->
+    <!-- Destination Search & Google Maps Paste Input -->
     <DestinationSearch />
 
-    <!-- Side-by-Side Dual Visualizer: HUD Preview & Full Route Map -->
+    <!-- Route Overview & Geometry Summary Card -->
+    <RouteSummaryCard onOpenFullMap={() => (isFullMapOpen = true)} />
+
+    <!-- Dual Visualizer Container (HUD Preview + Full Route Map) -->
     <DualVisualizerContainer />
 
-    <!-- Route Overview & Origin/Destination Names -->
-    <RouteSummaryCard onOpenFullMap={() => (isFullMapOpen = true)} />
-    <!-- Real GPS Telemetry Bar -->
+    <!-- Real-Time Telemetry Bar -->
     <TelemetryBar />
 
+    <!-- Interactive Simulation & Testing Laboratory (Presets & Physics) -->
     {#if dev}
-      <!-- 
-        Isolated Test Lab Section: Presets, Virtual Route Simulation & Diagnostics
-        (Only rendered in development environment)
-      -->
       <DemoAndSimulationSection />
     {/if}
   </div>
 
-  <!-- Fullscreen Route Map Modal (Optional Popout) -->
+  <!-- Material 3 Full Route Map Modal Overlay -->
   <FullRouteMapModal
     isOpen={isFullMapOpen}
     onClose={() => (isFullMapOpen = false)}
   />
 
-  <!-- Material 3 Display Settings Modal -->
+  <!-- Material 3 Display & Optics Settings Bottom Sheet Modal -->
   <DisplaySettingsModal
     isOpen={isSettingsOpen}
     onClose={() => (isSettingsOpen = false)}
@@ -135,6 +150,15 @@
     isOpen={isBleOpen}
     onClose={() => (isBleOpen = false)}
   />
+
+  <!-- Material 3 Saved & Offline Routes Modal -->
+  <SavedRoutesModal
+    isOpen={isSavedRoutesOpen}
+    onClose={() => (isSavedRoutesOpen = false)}
+  />
+
+  <!-- Progressive Web App Install Banner -->
+  <PwaInstallPrompt />
 </main>
 
 <style>

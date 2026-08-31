@@ -3,6 +3,7 @@
   import L from 'leaflet';
   import { currentRoute, telemetry, getDeviceGpsLocation } from '../stores/spatialStore';
   import { appTheme } from '../stores/themeStore';
+  import { t } from '../stores/localeStore';
 
   let mapContainer: HTMLDivElement;
   let map: L.Map | null = null;
@@ -64,7 +65,7 @@
           transition: transform 0.1s linear;
         ">
           <svg viewBox="0 0 24 24" width="16" height="16" fill="#ffffff">
-            <polygon points="12 2 19 21 12 17 5 21 12 2"></polygon>
+            <polygon points="12,2 22,22 12,17 2,22" />
           </svg>
         </div>
       `,
@@ -73,159 +74,147 @@
     });
   }
 
-  function updateTileLayer(theme: string) {
-    if (!map) return;
-    if (tileLayer) {
-      map.removeLayer(tileLayer);
-    }
-    tileLayer = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
-      maxZoom: 19,
-      minZoom: 2,
-      className: theme === 'light' ? 'osm-light-tiles' : 'osm-dark-tiles'
-    }).addTo(map);
-  }
-
   function initMap() {
-    if (!mapContainer || map || !hasGpsLoaded) return;
-
-    const loc = $telemetry.currentLocation || $currentRoute?.origin;
-    if (!loc) return;
+    if (!mapContainer || map) return;
 
     map = L.map(mapContainer, {
-      center: [loc.lat, loc.lng],
-      zoom: 16,
-      minZoom: 3,
-      maxZoom: 19,
-      zoomControl: true,
+      zoomControl: false,
       attributionControl: false
     });
 
-    updateTileLayer($appTheme);
+    const isLight = $appTheme === 'light';
+    const tileUrl = isLight
+      ? 'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png'
+      : 'https://{s}.basemaps.cartocdn.com/rastertiles/dark_all/{z}/{x}/{y}{r}.png';
 
-    map.on('dragstart', () => {
-      isFollowVehicle = false;
-    });
+    tileLayer = L.tileLayer(tileUrl, {
+      maxZoom: 19,
+      subdomains: 'abcd'
+    }).addTo(map);
 
-    if ($currentRoute) {
-      updateMapLayers();
-    }
-    updateVehicleMarker();
+    L.control.zoom({ position: 'bottomright' }).addTo(map);
 
-    setTimeout(() => {
-      if (map) {
-        map.invalidateSize();
-        if ($currentRoute && $currentRoute.points.length > 0) {
-          fitRoute();
-        } else if ($telemetry.currentLocation) {
-          map.setView([$telemetry.currentLocation.lat, $telemetry.currentLocation.lng], 16);
-        }
-      }
-    }, 150);
+    updateMapLayers();
+  }
+
+  function updateMapTheme() {
+    if (!map || !tileLayer) return;
+    map.removeLayer(tileLayer);
+    const isLight = $appTheme === 'light';
+    const tileUrl = isLight
+      ? 'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png'
+      : 'https://{s}.basemaps.cartocdn.com/rastertiles/dark_all/{z}/{x}/{y}{r}.png';
+
+    tileLayer = L.tileLayer(tileUrl, {
+      maxZoom: 19,
+      subdomains: 'abcd'
+    }).addTo(map);
   }
 
   function updateMapLayers() {
     if (!map) return;
 
-    const route = $currentRoute;
-    if (!route || !route.points || route.points.length === 0) {
-      if (casingPolyline && map.hasLayer(casingPolyline)) map.removeLayer(casingPolyline);
-      if (routePolyline && map.hasLayer(routePolyline)) map.removeLayer(routePolyline);
-      if (originMarker && map.hasLayer(originMarker)) map.removeLayer(originMarker);
-      if (destMarker && map.hasLayer(destMarker)) map.removeLayer(destMarker);
-      return;
+    // Clear old route polylines
+    if (routePolyline) {
+      map.removeLayer(routePolyline);
+      routePolyline = null;
+    }
+    if (casingPolyline) {
+      map.removeLayer(casingPolyline);
+      casingPolyline = null;
+    }
+    if (originMarker) {
+      map.removeLayer(originMarker);
+      originMarker = null;
+    }
+    if (destMarker) {
+      map.removeLayer(destMarker);
+      destMarker = null;
     }
 
-    const latLngs: [number, number][] = route.points.map((p) => [p.lat, p.lng]);
+    if ($currentRoute && $currentRoute.points.length > 0) {
+      const latLngs = $currentRoute.points.map((n) => [n.lat, n.lng] as [number, number]);
 
-    // Clear old layers
-    if (casingPolyline && map.hasLayer(casingPolyline)) map.removeLayer(casingPolyline);
-    if (routePolyline && map.hasLayer(routePolyline)) map.removeLayer(routePolyline);
-    if (originMarker && map.hasLayer(originMarker)) map.removeLayer(originMarker);
-    if (destMarker && map.hasLayer(destMarker)) map.removeLayer(destMarker);
+      // Outer Glow / Casing Polyline
+      casingPolyline = L.polyline(latLngs, {
+        color: '#1a73e8',
+        weight: 8,
+        opacity: 0.35,
+        lineCap: 'round',
+        lineJoin: 'round'
+      }).addTo(map);
 
-    // Casing (Charcoal / Slate outline for crisp contrast)
-    casingPolyline = L.polyline(latLngs, {
-      color: $appTheme === 'light' ? '#334155' : '#0f172a',
-      weight: 7,
-      opacity: 0.8,
-      lineCap: 'round',
-      lineJoin: 'round'
-    }).addTo(map);
+      // Core Active Route Line
+      routePolyline = L.polyline(latLngs, {
+        color: '#00e5ff',
+        weight: 4.5,
+        opacity: 0.95,
+        lineCap: 'round',
+        lineJoin: 'round'
+      }).addTo(map);
 
-    // Core vector polyline: Pure White #ffffff
-    routePolyline = L.polyline(latLngs, {
-      color: '#ffffff',
-      weight: 4.5,
-      opacity: 1.0,
-      lineCap: 'round',
-      lineJoin: 'round'
-    }).addTo(map);
+      // Origin Pin (A)
+      const originNode = $currentRoute.points[0];
+      originMarker = L.marker([originNode.lat, originNode.lng], {
+        icon: createCustomIcon('#10b981', 'A')
+      })
+        .addTo(map)
+        .bindPopup(`<strong>Origin</strong><br/>${$currentRoute.originName || 'Starting Point'}`);
 
-    // Origin Pin - Google Blue
-    originMarker = L.marker([route.origin.lat, route.origin.lng], {
-      icon: createCustomIcon('#1a73e8', 'A')
-    })
-      .addTo(map)
-      .bindPopup(`<b>Start</b><br>${route.originName || 'Origin'}`);
+      // Destination Pin (B)
+      const destNode = $currentRoute.points[$currentRoute.points.length - 1];
+      destMarker = L.marker([destNode.lat, destNode.lng], {
+        icon: createCustomIcon('#ea4335', 'B')
+      })
+        .addTo(map)
+        .bindPopup(`<strong>Destination</strong><br/>${$currentRoute.destinationName || 'End Point'}`);
 
-    // Destination Pin - Google Red
-    destMarker = L.marker([route.destination.lat, route.destination.lng], {
-      icon: createCustomIcon('#ea4335', 'B')
-    })
-      .addTo(map)
-      .bindPopup(`<b>Finish</b><br>${route.destinationName || 'Destination'}`);
-
-    if (latLngs.length > 0) {
-      const bounds = L.latLngBounds(latLngs);
-      if (bounds.isValid()) {
-        map.fitBounds(bounds, { padding: [30, 30] });
+      // Fit bounds nicely with padding
+      if (!isFollowVehicle || !$telemetry.currentLocation) {
+        map.fitBounds(routePolyline.getBounds(), {
+          padding: [35, 35],
+          maxZoom: 16
+        });
       }
+    } else if ($telemetry.currentLocation) {
+      map.setView([$telemetry.currentLocation.lat, $telemetry.currentLocation.lng], 16);
     }
-
-    updateVehicleMarker();
   }
 
   function updateVehicleMarker() {
-    if (!map) return;
-    const loc = $telemetry.currentLocation;
-    if (!loc || isNaN(loc.lat) || isNaN(loc.lng)) return;
+    if (!map || !$telemetry.currentLocation) return;
+
+    const { lat, lng } = $telemetry.currentLocation;
+    const heading = $telemetry.heading || 0;
 
     if (!vehicleMarker) {
-      vehicleMarker = L.marker([loc.lat, loc.lng], {
-        icon: createVehicleIcon($telemetry.heading),
+      vehicleMarker = L.marker([lat, lng], {
+        icon: createVehicleIcon(heading),
         zIndexOffset: 1000
       }).addTo(map);
     } else {
-      vehicleMarker.setLatLng([loc.lat, loc.lng]);
-      vehicleMarker.setIcon(createVehicleIcon($telemetry.heading));
+      vehicleMarker.setLatLng([lat, lng]);
+      vehicleMarker.setIcon(createVehicleIcon(heading));
     }
 
-    if (isFollowVehicle && typeof map.getZoom() === 'number') {
-      if (map.getZoom() < 12 && !$currentRoute) {
-        map.setView([loc.lat, loc.lng], 16, { animate: true });
-      } else {
-        map.panTo([loc.lat, loc.lng], { animate: true, duration: 0.2 });
-      }
+    if (isFollowVehicle && map) {
+      map.panTo([lat, lng], { animate: true, duration: 0.25 });
     }
   }
 
-  export function fitRoute() {
+  function fitRoute() {
     if (!map) return;
-    if ($currentRoute && $currentRoute.points.length > 0) {
-      const latLngs: [number, number][] = $currentRoute.points.map((p) => [p.lat, p.lng]);
-      const bounds = L.latLngBounds(latLngs);
-      if (bounds.isValid()) {
-        map.fitBounds(bounds, { padding: [30, 30] });
-      }
+    if (routePolyline) {
+      map.fitBounds(routePolyline.getBounds(), { padding: [40, 40] });
     } else if ($telemetry.currentLocation) {
-      map.setView([$telemetry.currentLocation.lat, $telemetry.currentLocation.lng], 16, { animate: true });
+      map.setView([$telemetry.currentLocation.lat, $telemetry.currentLocation.lng], 16);
     }
   }
 
-  export function toggleFollow() {
+  function toggleFollow() {
     isFollowVehicle = !isFollowVehicle;
     if (isFollowVehicle && $telemetry.currentLocation && map) {
-      map.setView([$telemetry.currentLocation.lat, $telemetry.currentLocation.lng], 16, { animate: true });
+      map.panTo([$telemetry.currentLocation.lat, $telemetry.currentLocation.lng], { animate: true });
     }
   }
 
@@ -233,8 +222,8 @@
     isQueryingGps = true;
     try {
       await getDeviceGpsLocation();
-    } catch (e) {
-      console.warn('GPS query failed:', e);
+    } catch (err) {
+      console.warn('GPS location request failed:', err);
     } finally {
       isQueryingGps = false;
     }
@@ -246,14 +235,12 @@
     }
   });
 
-  // Automatically initialize map once GPS location or route is loaded
-  $: if (mapContainer && hasGpsLoaded && !map) {
+  $: if (hasGpsLoaded && mapContainer && !map) {
     initMap();
   }
 
   $: if (map && $appTheme) {
-    updateTileLayer($appTheme);
-    if ($currentRoute) updateMapLayers();
+    updateMapTheme();
   }
 
   $: if (map && $currentRoute) {
@@ -276,11 +263,11 @@
   <div class="embed-map-header">
     <div class="header-left">
       <span class="material-symbols-outlined map-icon">map</span>
-      <span class="m3-card-title">Full Route Live Overview</span>
+      <span class="m3-card-title">{$t.map.titleOverview}</span>
       {#if $telemetry.isSimulating}
-        <span class="sim-pulse-badge">SIM LIVE</span>
+        <span class="sim-pulse-badge">{$t.map.simLive}</span>
       {:else if !hasGpsLoaded}
-        <span class="gps-waiting-badge">WAITING GPS</span>
+        <span class="gps-waiting-badge">{$t.map.waitingGps}</span>
       {/if}
     </div>
 
@@ -313,7 +300,7 @@
       {#if !$currentRoute}
         <div class="map-overlay-placeholder">
           <span class="material-symbols-outlined placeholder-icon">near_me</span>
-          <span>Enter a destination or select a preset to compute route from your GPS position</span>
+          <span>{$t.app.searchPlaceholder}</span>
         </div>
       {/if}
     {:else}
@@ -321,7 +308,7 @@
         <div class="gps-radar-pulse">
           <span class="material-symbols-outlined radar-icon">satellite_alt</span>
         </div>
-        <div class="gps-loading-title">Acquiring Device GPS Signal</div>
+        <div class="gps-loading-title">{$t.map.acquiringGps}</div>
         <div class="gps-loading-desc">
           Live overview map will load automatically as soon as your device GPS location is acquired.
         </div>
@@ -329,7 +316,7 @@
           <span class="material-symbols-outlined btn-icon">
             {isQueryingGps ? 'sync' : 'my_location'}
           </span>
-          <span>{isQueryingGps ? 'Querying GPS Signal...' : 'Acquire GPS Location'}</span>
+          <span>{isQueryingGps ? $t.telemetry.acquiringGps : $t.map.acquireBtn}</span>
         </button>
       </div>
     {/if}

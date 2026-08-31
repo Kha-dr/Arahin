@@ -57,16 +57,42 @@ sw.addEventListener('fetch', (event) => {
     return;
   }
 
+  // Check if request is for map tiles (CartoDB or OpenStreetMap)
+  const isMapTile =
+    url.hostname.includes('cartocdn.com') ||
+    url.hostname.includes('openstreetmap.org');
+
+  if (isMapTile) {
+    const TILE_CACHE = 'arahin-tiles-v1';
+    event.respondWith(
+      caches.open(TILE_CACHE).then(async (cache) => {
+        const cached = await cache.match(event.request);
+        if (cached) return cached;
+        try {
+          const fresh = await fetch(event.request);
+          if (fresh.ok) {
+            cache.put(event.request, fresh.clone());
+          }
+          return fresh;
+        } catch {
+          // Return transparent 1x1 png if offline and tile not cached
+          return cached || new Response('', { status: 200, headers: { 'Content-Type': 'image/png' } });
+        }
+      })
+    );
+    return;
+  }
+
   // Only handle same-origin or external assets (fonts / leaflet)
   const isInternal = url.origin === sw.location.origin;
   const isStaticAsset = ASSETS.includes(url.pathname);
 
-  if (!isInternal && !url.hostname.includes('fonts.gstatic.com') && !url.hostname.includes('unpkg.com')) {
+  if (!isInternal && !url.hostname.includes('fonts.gstatic.com') && !url.hostname.includes('fonts.googleapis.com') && !url.hostname.includes('unpkg.com')) {
     return;
   }
 
   // Strategy for static files & build chunks: Cache First
-  if (isStaticAsset) {
+  if (isStaticAsset || url.hostname.includes('fonts.gstatic.com') || url.hostname.includes('fonts.googleapis.com')) {
     event.respondWith(
       caches.match(event.request).then((cached) => {
         if (cached) return cached;

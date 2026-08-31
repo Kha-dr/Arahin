@@ -1,0 +1,661 @@
+import { writable, derived } from 'svelte/store';
+
+export type SupportedLocale = 'id' | 'en';
+
+export interface TranslationDictionary {
+  app: {
+    title: string;
+    subtitle: string;
+    searchPlaceholder: string;
+    paste: string;
+    route: string;
+    loadingRoute: string;
+    clear: string;
+  };
+  nav: {
+    sideBySide: string;
+    hudFocus: string;
+    fullMap: string;
+    liveNavDisplay: string;
+    settings: string;
+    theme: string;
+  };
+  ble: {
+    kilas: string;
+    connect: string;
+    connected: string;
+    pairing: string;
+    reconnecting: string;
+    unsupported: string;
+    disconnected: string;
+    scanConnect: string;
+    disconnect: string;
+    searching: string;
+    liveMetrics: string;
+    packetsSent: string;
+    dataTransferred: string;
+    dispatchMode: string;
+    compression: string;
+    quickGuide: string;
+    guideTurnOn: string;
+    guideScan: string;
+    guideAndroid: string;
+    guideIos: string;
+    modalTitle: string;
+  };
+  hud: {
+    vectorPreview: string;
+    opticsPreview: string;
+    crossroads: string;
+    demoCrossroads: string;
+    intersectionsOn: string;
+    shapeCircle: string;
+    shapeCube: string;
+    pxMeter: string;
+    arrow: string;
+    crossStreets: string;
+  };
+  map: {
+    titleOverview: string;
+    simLive: string;
+    waitingGps: string;
+    acquiringGps: string;
+    acquireBtn: string;
+    origin: string;
+    destination: string;
+    distance: string;
+    estTime: string;
+    totalNodes: string;
+    fullRouteModal: string;
+  };
+  telemetry: {
+    heading: string;
+    speed: string;
+    remaining: string;
+    gpsActive: string;
+    acquiringGps: string;
+    noRoute: string;
+  };
+  settings: {
+    title: string;
+    opticsTab: string;
+    navTab: string;
+    bleTab: string;
+    appTheme: string;
+    darkTheme: string;
+    lightTheme: string;
+    language: string;
+    langId: string;
+    langEn: string;
+    colorPalette: string;
+    colorPaletteHelper: string;
+    boundaryGeo: string;
+    boundaryHelper: string;
+    circularHud: string;
+    cubeHud: string;
+    canvasRes: string;
+    diameter: string;
+    width: string;
+    height: string;
+    scaleFactor: string;
+    scaleHelper: string;
+    roadWidth: string;
+    roadWidthHelper: string;
+    arrowSize: string;
+    arrowHelper: string;
+    routingEngine: string;
+    routingHelper: string;
+    travelMode: string;
+    travelModeHelper: string;
+    modeMotorcycle: string;
+    modeCar: string;
+    modeBicycle: string;
+    tbtToggle: string;
+    tbtToggleHelper: string;
+    tbtHeight: string;
+    tbtHeightHelper: string;
+    tbtFont: string;
+    tbtFontHelper: string;
+    tbtOpacity: string;
+    tbtOpacityHelper: string;
+    intersectionsToggle: string;
+    intersectionsHelper: string;
+    kilasConn: string;
+    kilasConnConnected: string;
+    kilasPairing: string;
+    kilasReconnecting: string;
+    kilasUnsupported: string;
+    kilasDisconnected: string;
+    kilasBrightness: string;
+    kilasBrightnessHelper: string;
+    bleArch: string;
+    bleArchHelper: string;
+    ble3x: string;
+    ble1x: string;
+    ultraComp: string;
+    ultraCompHelper: string;
+    deadband: string;
+    deadbandHelper: string;
+    hardwareLockedTitle: string;
+    hardwareLockedDesc: string;
+    done: string;
+  };
+  sim: {
+    title: string;
+    demoRoutes: string;
+    startSim: string;
+    pauseSim: string;
+    resumeSim: string;
+    speed: string;
+    bleInspector: string;
+    rawBinary: string;
+    copy: string;
+    copied: string;
+  };
+  tbt: {
+    turnLeft: string;
+    turnRight: string;
+    slightLeft: string;
+    slightRight: string;
+    sharpLeft: string;
+    sharpRight: string;
+    uTurn: string;
+    straight: string;
+    roundabout: string;
+    destination: string;
+    proceed: string;
+  };
+  offline: {
+    title: string;
+    offlineBadge: string;
+    onlineBadge: string;
+    noCachedRoutes: string;
+    cachedRoutesDesc: string;
+    loadRoute: string;
+    delete: string;
+    favorite: string;
+    unfavorite: string;
+    cachedAt: string;
+    savedRoutesCount: string;
+    clearAll: string;
+  };
+  flasher: {
+    title: string;
+    subtitle: string;
+    settingsLinkTitle: string;
+    settingsLinkDesc: string;
+    openFlasherBtn: string;
+    selectDisplay: string;
+    displayPreset: string;
+    baudRate: string;
+    connectFlash: string;
+    eraseFlash: string;
+    flashing: string;
+    flashSuccess: string;
+    flashError: string;
+    instructionsTitle: string;
+    step1: string;
+    step2: string;
+    step3: string;
+    customBin: string;
+    backToNav: string;
+  };
+  pwa: {
+    bannerTitle: string;
+    bannerDesc: string;
+    installBtn: string;
+    laterBtn: string;
+    iosTitle: string;
+    iosStep1: string;
+    iosStep2: string;
+  };
+}
+
+export const translations: Record<SupportedLocale, TranslationDictionary> = {
+  id: {
+    app: {
+      title: 'Arahin',
+      subtitle: 'Mesin Navigasi HUD Motor Real-Time',
+      searchPlaceholder: 'Tempel link Google Maps, koordinat (lat, lng), atau nama tempat...',
+      paste: 'TEMPEL',
+      route: 'RUTE',
+      loadingRoute: 'MEMUAT...',
+      clear: 'HAPUS'
+    },
+    nav: {
+      sideBySide: 'BERDAMPINGAN',
+      hudFocus: 'HUD',
+      fullMap: 'PETA LENGKAP',
+      liveNavDisplay: 'TAMPILAN NAVIGASI LANGSUNG',
+      settings: 'Pengaturan',
+      theme: 'Tema'
+    },
+    ble: {
+      kilas: 'KILAS',
+      connect: 'Sambungkan',
+      connected: 'Tersambung',
+      pairing: 'Menyandingkan...',
+      reconnecting: 'Menyambung Ulang...',
+      unsupported: 'Web Bluetooth Tidak Didukung',
+      disconnected: 'Terputus',
+      scanConnect: 'Pindai & Sambungkan Kilas',
+      disconnect: 'Putuskan',
+      searching: 'Mencari...',
+      liveMetrics: 'Metrik Transmisi Langsung',
+      packetsSent: 'Paket Terkirim',
+      dataTransferred: 'Data Ditransfer',
+      dispatchMode: 'Mode Pengiriman',
+      compression: 'Kompresi',
+      quickGuide: 'Panduan Singkat Bluetooth',
+      guideTurnOn: 'Nyalakan display Arahin Kilas Anda (iklan sebagai Arahin Kilas).',
+      guideScan: 'Klik Pindai & Sambungkan Kilas dan pilih perangkat dari popup browser.',
+      guideAndroid: 'Android & PC: Didukung langsung di Google Chrome & Edge melalui HTTPS.',
+      guideIos: 'iPhone / iOS: Web Bluetooth membutuhkan browser gratis Bluefy.',
+      modalTitle: 'Display Arahin Kilas'
+    },
+    hud: {
+      vectorPreview: 'Pratinjau Vektor HUD',
+      opticsPreview: 'Pratinjau Optik HUD',
+      crossroads: 'PERSIMPANGAN',
+      demoCrossroads: '2 PERSIMPANGAN DEMO',
+      intersectionsOn: 'PERSIMPANGAN AKTIF',
+      shapeCircle: 'BULAT',
+      shapeCube: 'KOTAK',
+      pxMeter: 'px/m',
+      arrow: 'panah',
+      crossStreets: 'jalan simpang'
+    },
+    map: {
+      titleOverview: 'Ringkasan Rute Lengkap',
+      simLive: 'SIM AKTIF',
+      waitingGps: 'MENUNGGU GPS',
+      acquiringGps: 'Mencari Sinyal GPS',
+      acquireBtn: 'Dapatkan Lokasi GPS',
+      origin: 'ASAL',
+      destination: 'TUJUAN',
+      distance: 'JARAK TOTAL',
+      estTime: 'EST. WAKTU TEMPUH',
+      totalNodes: 'TOTAL TITIK',
+      fullRouteModal: 'PETA RUTE LENGKAP'
+    },
+    telemetry: {
+      heading: 'ARAH',
+      speed: 'KECEPATAN',
+      remaining: 'SISA JARAK',
+      gpsActive: 'GPS AKTIF',
+      acquiringGps: 'MENCARI GPS...',
+      noRoute: 'TIDAK ADA RUTE'
+    },
+    settings: {
+      title: 'Pengaturan Tampilan & Optik',
+      opticsTab: 'Optik & Kanvas',
+      navTab: 'Panduan & TBT',
+      bleTab: 'BLE & Perangkat Keras',
+      appTheme: 'Tema Aplikasi',
+      darkTheme: 'Tema Gelap',
+      lightTheme: 'Tema Terang',
+      language: 'Bahasa (Language)',
+      langId: 'Bahasa Indonesia 🇮🇩',
+      langEn: 'English 🇬🇧',
+      colorPalette: 'Palet Warna HUD',
+      colorPaletteHelper: 'Pilih tema optik HUD dengan kontras tinggi (tersinkronisasi langsung ke Arahin Kilas via Bluetooth).',
+      boundaryGeo: 'Geometri Batas HUD',
+      boundaryHelper: 'Pilih bentuk pembatas tampilan vektor.',
+      circularHud: 'HUD Bulat',
+      cubeHud: 'Kotak / Persegi',
+      canvasRes: 'Resolusi Kanvas (px)',
+      diameter: 'Diameter',
+      width: 'Lebar',
+      height: 'Tinggi',
+      scaleFactor: 'Faktor Skala (Zoom)',
+      scaleHelper: 'Piksel layar per meter nyata. Skala zoom dan jalan menyesuaikan secara proporsional.',
+      roadWidth: 'Lebar Jalan Fisik (m)',
+      roadWidthHelper: 'Lebar jalur jalan fisik yang dirender pada kanvas HUD.',
+      arrowSize: 'Ukuran Indikator Pengendara',
+      arrowHelper: 'Ukuran ikon chevron segitiga pengendara di titik pusat HUD.',
+      routingEngine: 'Penyedia Mesin Rute',
+      routingHelper: 'Pilih mesin rute navigasi.',
+      travelMode: 'Moda Kendaraan Rute',
+      travelModeHelper: 'Pilih jenis kendaraan untuk kalkulasi jalur optimal (motor memilih gang & menghindari tol mobil).',
+      modeMotorcycle: 'Sepeda Motor 🏍️',
+      modeCar: 'Mobil 🚗',
+      modeBicycle: 'Sepeda 🚲',
+      tbtToggle: 'Panduan Belokan & Jalur (TBT)',
+      tbtToggleHelper: 'Menampilkan kartu instruksi belokan dan navigasi lajur di bagian bawah HUD.',
+      tbtHeight: 'Tinggi Wadah TBT (%)',
+      tbtHeightHelper: 'Proporsi vertikal layar bawah HUD untuk kartu manuver belokan.',
+      tbtFont: 'Ukuran Font Nama Jalan',
+      tbtFontHelper: 'Ukuran teks label nama jalan 2-baris di dalam wadah bawah HUD.',
+      tbtOpacity: 'Opasitas Latar Belakang TBT',
+      tbtOpacityHelper: 'Kegelapan latar belakang penutup tanda kompas bawah.',
+      intersectionsToggle: 'Persimpangan Jalan Nyata (Crossroads)',
+      intersectionsHelper: 'Merender cabang jalan samping dan persimpangan nyata dari data OpenStreetMap.',
+      kilasConn: 'Koneksi Arahin Kilas',
+      kilasConnConnected: 'Tersambung ke',
+      kilasPairing: 'Menyandingkan dengan Arahin Kilas...',
+      kilasReconnecting: 'Menyambung ulang ke Kilas...',
+      kilasUnsupported: 'Web Bluetooth tidak didukung pada browser ini',
+      kilasDisconnected: 'Tidak ada perangkat Arahin Kilas tersambung',
+      kilasBrightness: 'Kecerahan Lampu Latar Kilas',
+      kilasBrightnessHelper: 'Mengatur PWM kecerahan layar Arahin Kilas secara real-time via Bluetooth.',
+      bleArch: 'Arsitektur Transmisi BLE',
+      bleArchHelper: 'Pilih model pengiriman BLE: 3 karakteristik GATT terpisah (universal tanpa fragmentasi) vs 1 frame gabungan.',
+      ble3x: '3x GATT Chars',
+      ble1x: '1x Frame Gabungan',
+      ultraComp: 'Kompresi Biner Ultra',
+      ultraCompHelper: 'Mengaktifkan koordinat nibble 4-bit (hemat 50% data), jarak adaptif 1-byte, dan tokenisasi nama jalan.',
+      deadband: 'Throttling Deadband Spasial',
+      deadbandHelper: 'Mencegah transmisi radio berulang saat kendaraan berhenti di lampu merah untuk menghemat baterai.',
+      hardwareLockedTitle: 'Terkunci ke Layar Fisik Kilas',
+      hardwareLockedDesc: 'Bentuk dan resolusi kanvas dikunci otomatis sesuai spesifikasi hardware display yang tersambung.',
+      done: 'Selesai'
+    },
+    sim: {
+      title: 'Lab Uji: Preset & Simulasi',
+      demoRoutes: 'Rute Demo Siap Pakai',
+      startSim: 'MULAI SIM',
+      pauseSim: 'JEDA SIM',
+      resumeSim: 'LANJUT SIM',
+      speed: 'Kecepatan',
+      bleInspector: 'Inspektor Paket BLE',
+      rawBinary: 'Biner Mentah',
+      copy: 'SALIN',
+      copied: 'TERSALIN'
+    },
+    tbt: {
+      turnLeft: '↰ Belok Kiri',
+      turnRight: '↱ Belok Kanan',
+      slightLeft: '↖ Agak ke Kiri',
+      slightRight: '↗ Agak ke Kanan',
+      sharpLeft: '⮢ Belok Tajam ke Kiri',
+      sharpRight: '⮣ Belok Tajam ke Kanan',
+      uTurn: '⮌ Putar Balik',
+      straight: '↑ Lurus Terus',
+      roundabout: '⭮ Bundaran',
+      destination: '📍 Sampai di Tujuan',
+      proceed: '↑ Terus Maju'
+    },
+    offline: {
+      title: 'Rute Tersimpan & Offline',
+      offlineBadge: 'OFFLINE',
+      onlineBadge: 'ONLINE',
+      noCachedRoutes: 'Belum ada rute offline tersimpan',
+      cachedRoutesDesc: 'Rute yang pernah dimuat tersimpan secara otomatis untuk navigasi tanpa koneksi internet/sinyal seluler.',
+      loadRoute: 'Gunakan Rute',
+      delete: 'Hapus',
+      favorite: 'Favorit',
+      unfavorite: 'Hapus Favorit',
+      cachedAt: 'Tersimpan',
+      savedRoutesCount: 'Rute Tersimpan',
+      clearAll: 'Hapus Semua'
+    },
+    flasher: {
+      title: 'Flasher Firmware Arahin Kilas',
+      subtitle: 'Flash atau perbarui firmware board ESP32 langsung dari browser via USB (Web Serial).',
+      settingsLinkTitle: 'Flasher & Pembaruan Firmware',
+      settingsLinkDesc: 'Flash board ESP32 Anda dalam 1-klik langsung via kabel USB browser.',
+      openFlasherBtn: 'Buka Web Flasher',
+      selectDisplay: 'Pilih Tipe Display Hardware',
+      displayPreset: 'Preset Display',
+      baudRate: 'Kecepatan Baud',
+      connectFlash: 'Sambungkan & Flash Board',
+      eraseFlash: 'Hapus Flash Sebelum Menulis',
+      flashing: 'Mem-flash Firmware...',
+      flashSuccess: 'Firmware Berhasil Di-flash!',
+      flashError: 'Gagal Mem-flash Firmware',
+      instructionsTitle: 'Panduan Flashing Cepat',
+      step1: '1. Hubungkan board ESP32 ke laptop/PC menggunakan kabel data USB.',
+      step2: '2. Klik tombol "Sambungkan & Flash Board" dan pilih port COM board Anda.',
+      step3: '3. Tunggu proses transfer firmware selesai (~15 detik) hingga layar Kilas menyala.',
+      customBin: 'Unggah File .bin Kustom',
+      backToNav: 'Kembali ke Navigasi'
+    },
+    pwa: {
+      bannerTitle: 'Pasang Aplikasi Arahin Kilas',
+      bannerDesc: 'Pasang aplikasi di layar utama untuk navigasi layar penuh yang lebih cepat dan lancar di jalan.',
+      installBtn: 'Pasang Sekarang',
+      laterBtn: 'Nanti',
+      iosTitle: 'Pasang di iPhone / iPad',
+      iosStep1: '1. Ketuk tombol Bagikan (Share) di menu bawah Safari.',
+      iosStep2: '2. Gulir ke bawah lalu pilih "Tambah ke Layar Utama" (Add to Home Screen).'
+    }
+  },
+  en: {
+    app: {
+      title: 'Arahin',
+      subtitle: 'Real-Time Motorcycle HUD Navigation Engine',
+      searchPlaceholder: 'Paste Google Maps link, coordinates (lat, lng), or place name...',
+      paste: 'PASTE',
+      route: 'ROUTE',
+      loadingRoute: 'LOADING...',
+      clear: 'CLEAR'
+    },
+    nav: {
+      sideBySide: 'SIDE-BY-SIDE',
+      hudFocus: 'HUD',
+      fullMap: 'FULL MAP',
+      liveNavDisplay: 'LIVE NAVIGATION DISPLAY',
+      settings: 'Settings',
+      theme: 'Theme'
+    },
+    ble: {
+      kilas: 'KILAS',
+      connect: 'Connect',
+      connected: 'Connected',
+      pairing: 'Pairing...',
+      reconnecting: 'Reconnecting...',
+      unsupported: 'Web Bluetooth Unsupported',
+      disconnected: 'Disconnected',
+      scanConnect: 'Scan & Connect Kilas',
+      disconnect: 'Disconnect',
+      searching: 'Searching...',
+      liveMetrics: 'Live Transmission Metrics',
+      packetsSent: 'Packets Sent',
+      dataTransferred: 'Data Transferred',
+      dispatchMode: 'Dispatch Mode',
+      compression: 'Compression',
+      quickGuide: 'Bluetooth Quick Guide',
+      guideTurnOn: 'Turn on your Arahin Kilas display (advertising as Arahin Kilas).',
+      guideScan: 'Click Scan & Connect Kilas and select your device from the browser popup.',
+      guideAndroid: 'Android & PC: Supported natively in Google Chrome & Edge over HTTPS.',
+      guideIos: 'iPhone / iOS: Web Bluetooth requires the free Bluefy browser.',
+      modalTitle: 'Arahin Kilas Display'
+    },
+    hud: {
+      vectorPreview: 'HUD Vector Preview',
+      opticsPreview: 'HUD Optics Live Preview',
+      crossroads: 'CROSSROADS',
+      demoCrossroads: '2 DEMO CROSSROADS',
+      intersectionsOn: 'INTERSECTIONS ON',
+      shapeCircle: 'CIRCLE',
+      shapeCube: 'CUBE',
+      pxMeter: 'px/m',
+      arrow: 'arrow',
+      crossStreets: 'cross streets'
+    },
+    map: {
+      titleOverview: 'Full Route Live Overview',
+      simLive: 'SIM LIVE',
+      waitingGps: 'WAITING GPS',
+      acquiringGps: 'Acquiring Device GPS Signal',
+      acquireBtn: 'Acquire GPS Location',
+      origin: 'ORIGIN',
+      destination: 'DESTINATION',
+      distance: 'TOTAL DISTANCE',
+      estTime: 'EST. TRAVEL TIME',
+      totalNodes: 'TOTAL NODES',
+      fullRouteModal: 'FULL ROUTE MAP'
+    },
+    telemetry: {
+      heading: 'HEADING',
+      speed: 'SPEED',
+      remaining: 'REMAINING',
+      gpsActive: 'GPS ACTIVE',
+      acquiringGps: 'ACQUIRING GPS...',
+      noRoute: 'NO ROUTE'
+    },
+    settings: {
+      title: 'Display & Optics Settings',
+      opticsTab: 'Optics & Canvas',
+      navTab: 'Guidance & TBT',
+      bleTab: 'BLE & Hardware',
+      appTheme: 'App Theme',
+      darkTheme: 'Dark Theme',
+      lightTheme: 'Light Theme',
+      language: 'Language',
+      langId: 'Bahasa Indonesia 🇮🇩',
+      langEn: 'English 🇬🇧',
+      colorPalette: 'HUD Color Palette',
+      colorPaletteHelper: 'Select high-visibility HUD optical theme (synced live to Arahin Kilas over Bluetooth).',
+      boundaryGeo: 'HUD Boundary Geometry',
+      boundaryHelper: 'Select vector clipping boundary shape.',
+      circularHud: 'Circular HUD',
+      cubeHud: 'Cube / Rectangular',
+      canvasRes: 'Canvas Resolution (px)',
+      diameter: 'Diameter',
+      width: 'Width',
+      height: 'Height',
+      scaleFactor: 'Scale Factor (Zoom)',
+      scaleHelper: 'Screen pixels per real meter. Viewport zoom and road geometry scale proportionally.',
+      roadWidth: 'Physical Road Width (m)',
+      roadWidthHelper: 'Real-world physical road lane width rendered on the HUD canvas.',
+      arrowSize: 'Rider Chevron Size',
+      arrowHelper: 'Center indicator size for vehicle orientation.',
+      routingEngine: 'Routing Engine Provider',
+      routingHelper: 'Select navigation routing engine.',
+      travelMode: 'Vehicle Travel Mode',
+      travelModeHelper: 'Select vehicle mode for optimal navigation (motorcycles take alleys & bypass car tolls).',
+      modeMotorcycle: 'Motorcycle 🏍️',
+      modeCar: 'Car 🚗',
+      modeBicycle: 'Bicycle 🚲',
+      tbtToggle: 'Turn-by-Turn & Lane Guidance',
+      tbtToggleHelper: 'Displays turn instruction card and lane arrows docked at the bottom of the HUD.',
+      tbtHeight: 'TBT Container Height (%)',
+      tbtHeightHelper: 'Vertical proportion of the HUD bottom display reserved for the turn maneuver card.',
+      tbtFont: 'Road Name Font Size',
+      tbtFontHelper: 'Text size for the 2-line street name label inside the HUD bottom container.',
+      tbtOpacity: 'TBT Backdrop Opacity',
+      tbtOpacityHelper: 'Backdrop darkness covering the lower compass ticks and range rings.',
+      intersectionsToggle: 'Real Road Intersections (Crossroads)',
+      intersectionsHelper: 'Renders actual intersecting cross streets and side roads from OpenStreetMap topology.',
+      kilasConn: 'Arahin Kilas Connection',
+      kilasConnConnected: 'Connected to',
+      kilasPairing: 'Pairing with Arahin Kilas...',
+      kilasReconnecting: 'Reconnecting to Kilas...',
+      kilasUnsupported: 'Web Bluetooth not supported on this browser',
+      kilasDisconnected: 'No Arahin Kilas hardware connected',
+      kilasBrightness: 'Arahin Kilas Backlight Brightness',
+      kilasBrightnessHelper: 'Adjusts Arahin Kilas display backlight PWM in real-time over Bluetooth.',
+      bleArch: 'BLE Transmission Architecture',
+      bleArchHelper: 'Select Bluetooth Low Energy dispatch model: 3 separate GATT characteristics vs 1 unified combined frame.',
+      ble3x: '3x GATT Chars',
+      ble1x: '1x Unified Frame',
+      ultraComp: 'Ultra Binary Compression',
+      ultraCompHelper: 'Enables 4-bit nibble relative vector coordinates (50% data reduction), 1-byte adaptive turn distance, and dictionary prefix tokenization.',
+      deadband: 'Spatial Deadband Throttling',
+      deadbandHelper: 'Suppresses redundant continuous radio transmissions when vehicle is stationary at red lights to maximize battery life.',
+      hardwareLockedTitle: 'Locked to Kilas Display Hardware',
+      hardwareLockedDesc: 'Canvas shape and dimensions are automatically locked to the physical connected screen specifications.',
+      done: 'Done'
+    },
+    sim: {
+      title: 'Test Lab: Presets & Simulation',
+      demoRoutes: 'Demo Preset Routes',
+      startSim: 'START SIM',
+      pauseSim: 'PAUSE SIM',
+      resumeSim: 'RESUME SIM',
+      speed: 'Speed',
+      bleInspector: 'BLE Packet Inspector',
+      rawBinary: 'Raw Binary',
+      copy: 'COPY',
+      copied: 'COPIED'
+    },
+    tbt: {
+      turnLeft: '↰ Turn Left',
+      turnRight: '↱ Turn Right',
+      slightLeft: '↖ Slight Left',
+      slightRight: '↗ Slight Right',
+      sharpLeft: '⮢ Sharp Left',
+      sharpRight: '⮣ Sharp Right',
+      uTurn: '⮌ U-Turn',
+      straight: '↑ Continue Straight',
+      roundabout: '⭮ Roundabout',
+      destination: '📍 Arrive at Destination',
+      proceed: '↑ Proceed'
+    },
+    offline: {
+      title: 'Saved & Offline Routes',
+      offlineBadge: 'OFFLINE',
+      onlineBadge: 'ONLINE',
+      noCachedRoutes: 'No offline routes cached yet',
+      cachedRoutesDesc: 'Previously calculated routes are cached automatically for signal-free navigation.',
+      loadRoute: 'Use Route',
+      delete: 'Delete',
+      favorite: 'Favorite',
+      unfavorite: 'Unfavorite',
+      cachedAt: 'Saved',
+      savedRoutesCount: 'Saved Routes',
+      clearAll: 'Clear All'
+    },
+    flasher: {
+      title: 'Arahin Kilas Firmware Flasher',
+      subtitle: 'Flash or update your ESP32 board firmware directly in the browser over USB (Web Serial).',
+      settingsLinkTitle: 'Firmware Flasher & Updates',
+      settingsLinkDesc: 'Flash your ESP32 board in 1-click directly via browser USB cable.',
+      openFlasherBtn: 'Open Web Flasher',
+      selectDisplay: 'Select Hardware Display Type',
+      displayPreset: 'Display Preset',
+      baudRate: 'Baud Rate',
+      connectFlash: 'Connect & Flash Board',
+      eraseFlash: 'Erase Flash Before Writing',
+      flashing: 'Flashing Firmware...',
+      flashSuccess: 'Firmware Flashed Successfully!',
+      flashError: 'Failed to Flash Firmware',
+      instructionsTitle: 'Quick Flashing Guide',
+      step1: '1. Connect your ESP32 board to your PC/laptop using a USB data cable.',
+      step2: '2. Click "Connect & Flash Board" and select your board\'s COM port.',
+      step3: '3. Wait for the flashing progress to finish (~15 seconds) until Kilas display turns on.',
+      customBin: 'Upload Custom .bin File',
+      backToNav: 'Back to Navigation'
+    },
+    pwa: {
+      bannerTitle: 'Install Arahin Kilas App',
+      bannerDesc: 'Install on your home screen for faster, fullscreen, distraction-free motorcycle navigation.',
+      installBtn: 'Install Now',
+      laterBtn: 'Later',
+      iosTitle: 'Install on iPhone / iPad',
+      iosStep1: '1. Tap the Share button in the bottom Safari menu.',
+      iosStep2: '2. Scroll down and tap "Add to Home Screen".'
+    }
+  }
+};
+
+function getInitialLocale(): SupportedLocale {
+  if (typeof window !== 'undefined') {
+    const saved = localStorage.getItem('arahin_locale');
+    if (saved === 'id' || saved === 'en') {
+      return saved as SupportedLocale;
+    }
+    if (navigator.language && navigator.language.toLowerCase().startsWith('id')) {
+      return 'id';
+    }
+  }
+  return 'id'; // Default to Indonesian
+}
+
+export const locale = writable<SupportedLocale>(getInitialLocale());
+
+locale.subscribe((loc) => {
+  if (typeof window !== 'undefined') {
+    localStorage.setItem('arahin_locale', loc);
+    document.documentElement.lang = loc;
+  }
+});
+
+export const t = derived(locale, ($loc) => {
+  return translations[$loc] || translations.id;
+});
+
+export function setLocale(newLocale: SupportedLocale) {
+  locale.set(newLocale);
+}
