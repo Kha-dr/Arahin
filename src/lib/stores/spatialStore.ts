@@ -7,6 +7,8 @@ import { UrlResolver } from '../engine/UrlResolver';
 import { AutoRerouteEngine } from '../engine/AutoRerouteEngine';
 import { wakeLockService } from '../services/WakeLockService';
 import { guidanceEngine } from '../engine/NavigationGuidanceEngine';
+import { NAVIGATION_CONFIG } from '../config/navigationConfig';
+import { BlePacketProtocol } from '../engine/BlePacketProtocol';
 
 // Engine singletons
 export const mathEngine = new SpatialTransformationEngine();
@@ -15,7 +17,7 @@ export const routesService = new RoutesService();
 export const urlResolver = new UrlResolver();
 export const autoRerouteEngine = new AutoRerouteEngine();
 export const isRerouting = writable<boolean>(false);
-export { wakeLockService, guidanceEngine };
+export { wakeLockService, guidanceEngine, NAVIGATION_CONFIG, BlePacketProtocol };
 
 // Default HUD Configuration
 const defaultHudConfig: HudConfig = {
@@ -114,9 +116,21 @@ export const spatialResult = derived(
 
 // Derived Turn-by-Turn & Lane Guidance State
 export const activeTbtGuidance = derived(
-  [telemetry, currentRoute],
-  ([$telemetry, $currentRoute]): TbtGuidanceState => {
-    return guidanceEngine.calculateGuidance($telemetry.currentLocation, $currentRoute);
+  [telemetry, currentRoute, spatialResult],
+  ([$telemetry, $currentRoute, $spatialResult]): TbtGuidanceState => {
+    return guidanceEngine.calculateGuidance(
+      $telemetry.currentLocation,
+      $currentRoute,
+      $spatialResult.nearestNodeIndex
+    );
+  }
+);
+
+// Derived Minimal BLE Turn-by-Turn Packet (5 to 29 bytes for ultra-low latency hardware transmission)
+export const bleTbtPacket = derived(
+  [activeTbtGuidance],
+  ([$activeTbtGuidance]): Uint8Array => {
+    return BlePacketProtocol.encodeTbtPacket($activeTbtGuidance);
   }
 );
 

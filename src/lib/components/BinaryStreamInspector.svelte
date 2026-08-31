@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { spatialResult } from '../stores/spatialStore';
+  import { spatialResult, bleTbtPacket, activeTbtGuidance } from '../stores/spatialStore';
 
   let viewMode: 'hex' | 'dec' = 'hex';
   let isExpanded = false;
@@ -26,8 +26,13 @@
   }
 
   async function copyBinary() {
-    const bytes = $spatialResult.binaryData;
-    const text = viewMode === 'hex' ? toHexString(bytes) : toDecString(bytes);
+    const vectorBytes = $spatialResult.binaryData;
+    const tbtBytes = $bleTbtPacket;
+    const combined = new Uint8Array(vectorBytes.length + tbtBytes.length);
+    combined.set(vectorBytes, 0);
+    combined.set(tbtBytes, vectorBytes.length);
+
+    const text = viewMode === 'hex' ? toHexString(combined) : toDecString(combined);
     try {
       await navigator.clipboard.writeText(text);
       copied = true;
@@ -36,14 +41,16 @@
       // fallback
     }
   }
+
+  $: totalBytes = $spatialResult.binaryData.length + $bleTbtPacket.length;
 </script>
 
 <div class="m3-card inspector-card">
   <div class="inspector-header">
     <div class="header-left">
-      <span class="material-symbols-outlined inspector-icon">data_array</span>
-      <span class="m3-card-title">HUD Binary Byte Stream</span>
-      <span class="byte-badge">{$spatialResult.binaryData.length} B</span>
+      <span class="material-symbols-outlined inspector-icon">bluetooth</span>
+      <span class="m3-card-title">HUD BLE Binary Stream</span>
+      <span class="byte-badge">{totalBytes} B</span>
     </div>
 
     <div class="header-actions">
@@ -63,7 +70,7 @@
         </button>
       </div>
 
-      <button class="m3-tonal-chip" on:click={copyBinary} title="Copy byte stream">
+      <button class="m3-tonal-chip" on:click={copyBinary} title="Copy combined BLE byte stream">
         <span class="material-symbols-outlined chip-icon">
           {copied ? 'check' : 'content_copy'}
         </span>
@@ -80,22 +87,51 @@
 
   {#if isExpanded}
     <div class="inspector-body">
-      {#if $spatialResult.binaryData.length === 0}
-        <div class="empty-state">No route nodes inside current HUD viewport.</div>
-      {:else}
-        <div class="code-surface">
+      <!-- 1. Route Vector Stream -->
+      <div class="stream-section">
+        <div class="section-title-row">
+          <span class="section-label">1. VECTOR ROAD STREAM</span>
+          <span class="section-badge">{$spatialResult.binaryData.length} Bytes</span>
+        </div>
+        {#if $spatialResult.binaryData.length === 0}
+          <div class="empty-state">No route nodes inside current HUD viewport.</div>
+        {:else}
+          <div class="code-surface">
+            {#if viewMode === 'hex'}
+              <code>{toHexString($spatialResult.binaryData)}</code>
+            {:else}
+              <code>{toDecString($spatialResult.binaryData)}</code>
+            {/if}
+          </div>
+        {/if}
+      </div>
+
+      <!-- 2. Turn-by-Turn & Lane Minimal BLE Packet -->
+      <div class="stream-section">
+        <div class="section-title-row">
+          <span class="section-label">2. TBT & LANE GUIDANCE PACKET</span>
+          <span class="section-badge">{$bleTbtPacket.length} Bytes</span>
+        </div>
+        <div class="code-surface tbt-surface">
           {#if viewMode === 'hex'}
-            <code>{toHexString($spatialResult.binaryData)}</code>
+            <code>{toHexString($bleTbtPacket)}</code>
           {:else}
-            <code>{toDecString($spatialResult.binaryData)}</code>
+            <code>{Array.from($bleTbtPacket).join(', ')}</code>
           {/if}
         </div>
-      {/if}
+        {#if $activeTbtGuidance.currentStep}
+          <div class="tbt-meta">
+            <span>Opcode: <code>0x{$bleTbtPacket[0]?.toString(16).padStart(2, '0').toUpperCase()}</code> ({$activeTbtGuidance.currentStep.maneuver})</span>
+            <span>Dist: <code>{$activeTbtGuidance.distanceToManeuverMeters}m</code></span>
+            <span>Lanes: <code>0b{$bleTbtPacket[3]?.toString(2).padStart(8, '0')}</code></span>
+          </div>
+        {/if}
+      </div>
 
       <div class="legend-row">
-        <span>Packet: <code>[X1, Y1, X2, Y2, ...]</code></span>
-        <span>Format: <code>Uint8Array</code></span>
-        <span>HUD Center: <code>(120, 120)</code></span>
+        <span>Vector: <code>[X1, Y1, X2, Y2, ...]</code></span>
+        <span>TBT: <code>[Opcode, DistHigh, DistLow, LaneMask, Len, RoadName]</code></span>
+        <span>BLE MTU: <code>&lt; 32B (Single Packet)</code></span>
       </div>
     </div>
   {/if}
@@ -220,17 +256,44 @@
   .inspector-body {
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: 10px;
     padding-top: 8px;
     border-top: 1px solid var(--md-sys-color-outline-variant);
+  }
+
+  .stream-section {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .section-title-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .section-label {
+    font-family: var(--md-sys-typescale-font-mono);
+    font-size: 9px;
+    font-weight: 700;
+    color: var(--md-sys-color-on-surface-variant);
+    letter-spacing: 0.5px;
+  }
+
+  .section-badge {
+    font-family: var(--md-sys-typescale-font-mono);
+    font-size: 9px;
+    color: var(--hud-telemetry-blue, #38bdf8);
+    font-weight: 600;
   }
 
   .code-surface {
     background: var(--md-sys-color-surface-container-lowest);
     border: 1px solid var(--md-sys-color-outline-variant);
     border-radius: var(--md-shape-corner-medium);
-    padding: 10px 12px;
-    max-height: 120px;
+    padding: 8px 10px;
+    max-height: 100px;
     overflow-y: auto;
   }
 
@@ -240,6 +303,23 @@
     color: var(--md-sys-color-primary);
     word-break: break-all;
     line-height: 1.6;
+  }
+
+  .tbt-surface code {
+    color: var(--hud-compass-cyan, #00e676);
+  }
+
+  .tbt-meta {
+    display: flex;
+    gap: 10px;
+    font-family: var(--md-sys-typescale-font-mono);
+    font-size: 9px;
+    color: var(--md-sys-color-outline);
+  }
+
+  .tbt-meta code {
+    font-size: 9px;
+    color: var(--md-sys-color-on-surface);
   }
 
   .empty-state {
@@ -257,6 +337,8 @@
     font-family: var(--md-sys-typescale-font-mono);
     font-size: 9px;
     color: var(--md-sys-color-outline);
+    padding-top: 4px;
+    border-top: 1px dashed var(--md-sys-color-outline-variant);
   }
 
   .legend-row code {

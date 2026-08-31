@@ -57,7 +57,7 @@ export interface HudConfig {
   roadWidthMeters: number; // Real-world road width in meters (default 5.0m)
   arrowSize: number; // Vehicle chevron indicator size in pixels (default 14)
   showGhostRoads: boolean; // Show intersecting crossroads
-  showTurnByTurn: boolean; // Show Turn-by-Turn & Lane Guidance below HUD
+  showTurnByTurn?: boolean; // Show Turn-by-Turn & Lane Guidance below HUD
 }
 
 export interface TelemetryData {

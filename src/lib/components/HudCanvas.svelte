@@ -1,6 +1,8 @@
 <script lang="ts">
   import { onMount, afterUpdate, onDestroy } from 'svelte';
-  import { spatialResult, hudConfig, telemetry, currentRoute } from '../stores/spatialStore';
+  import { spatialResult, hudConfig, telemetry, currentRoute, activeTbtGuidance } from '../stores/spatialStore';
+  import { NAVIGATION_CONFIG } from '../config/navigationConfig';
+  import type { ManeuverType } from '../engine/types';
 
   // ============================================================================
   // HUD DISPLAY & POLYLINE VISUAL CONSTANTS (EASILY CUSTOMIZABLE)
@@ -38,9 +40,67 @@
     VEHICLE_STROKE_COLOR: '#000000'
   };
 
+  function getManeuverIcon(maneuver: ManeuverType | undefined): string {
+    if (!maneuver) return 'straight';
+    switch (maneuver) {
+      case 'TURN_LEFT': return 'turn_left';
+      case 'TURN_RIGHT': return 'turn_right';
+      case 'TURN_SLIGHT_LEFT': return 'turn_slight_left';
+      case 'TURN_SLIGHT_RIGHT': return 'turn_slight_right';
+      case 'TURN_SHARP_LEFT': return 'turn_sharp_left';
+      case 'TURN_SHARP_RIGHT': return 'turn_sharp_right';
+      case 'UTURN_LEFT': return 'u_turn_left';
+      case 'UTURN_RIGHT': return 'u_turn_right';
+      case 'RAMP_LEFT': return 'ramp_left';
+      case 'RAMP_RIGHT': return 'ramp_right';
+      case 'FORK_LEFT': return 'fork_left';
+      case 'FORK_RIGHT': return 'fork_right';
+      case 'ROUNDABOUT': return 'roundabout_right';
+      case 'MERGE': return 'merge';
+      case 'DEPART': return 'navigation';
+      case 'DESTINATION': return 'pin_drop';
+      case 'STRAIGHT':
+      default:
+        return 'straight';
+    }
+  }
+
+  function getLaneIcon(dir: string): string {
+    switch (dir) {
+      case 'LEFT': return 'turn_left';
+      case 'RIGHT': return 'turn_right';
+      case 'SLIGHT_LEFT': return 'turn_slight_left';
+      case 'SLIGHT_RIGHT': return 'turn_slight_right';
+      case 'UTURN': return 'u_turn_left';
+      case 'STRAIGHT':
+      default:
+        return 'straight';
+    }
+  }
+
+  function formatTbtDistance(meters: number): string {
+    if (meters <= NAVIGATION_CONFIG.TBT_MANEUVER_TRIGGER_METERS) {
+      return 'NOW';
+    }
+    if (meters >= 1000) {
+      return `${(meters / 1000).toFixed(1)}km`;
+    }
+    return `${meters}m`;
+  }
+
+  function getCleanRoadName(streetName: string | undefined): string {
+    if (!streetName || streetName === 'Unnamed Road') return '';
+    return streetName
+      .replace(/^(Head|Turn left onto|Turn right onto|Belok kiri|Belok kanan|Continue onto|Take the ramp onto|Arrive at destination|Head towards destination)\s*/i, '')
+      .trim();
+  }
+
   let canvasEl: HTMLCanvasElement;
   let containerEl: HTMLDivElement;
   let animFrameId: number | null = null;
+
+  $: tbtStep = $activeTbtGuidance.currentStep;
+  $: isTurnNow = $activeTbtGuidance.distanceToManeuverMeters <= NAVIGATION_CONFIG.TBT_MANEUVER_TRIGGER_METERS;
 
   function renderHud() {
     if (!canvasEl) return;
@@ -320,6 +380,39 @@
 
   <div class="canvas-frame {$hudConfig.shape === 'circle' ? 'circle-frame' : 'cube-frame'}">
     <canvas bind:this={canvasEl}></canvas>
+
+    <!-- Minimal HUD Turn-by-Turn & Lane Guidance Overlay (Positioned at bottom) -->
+    {#if ($hudConfig.showTurnByTurn ?? true) && $currentRoute && tbtStep}
+      <div class="hud-tbt-overlay" class:turn-now={isTurnNow}>
+        {#if getCleanRoadName(tbtStep.streetName)}
+          <span class="hud-tbt-road">
+            {getCleanRoadName(tbtStep.streetName)}
+          </span>
+        {/if}
+
+        <div class="hud-tbt-pill">
+          <span class="material-symbols-outlined hud-tbt-icon">
+            {getManeuverIcon(tbtStep.maneuver)}
+          </span>
+          <span class="hud-tbt-dist">
+            {formatTbtDistance($activeTbtGuidance.distanceToManeuverMeters)}
+          </span>
+        </div>
+
+        {#if tbtStep.lanes && tbtStep.lanes.length > 1 && $activeTbtGuidance.showLanes}
+          <div class="hud-tbt-lanes">
+            {#each tbtStep.lanes as lane}
+              <span
+                class="material-symbols-outlined mini-lane-icon"
+                class:recommended={lane.isRecommended}
+              >
+                {getLaneIcon(lane.directions[0] || 'STRAIGHT')}
+              </span>
+            {/each}
+          </div>
+        {/if}
+      </div>
+    {/if}
   </div>
 
   <div class="m3-chip-row">
@@ -411,6 +504,7 @@
     position: relative;
     padding: 6px;
     background: #000000;
+    overflow: hidden;
   }
 
   .circle-frame {
@@ -425,6 +519,102 @@
 
   canvas {
     display: block;
+  }
+
+  /* Minimal Integrated HUD Turn-by-Turn & Lane Guidance Overlay (Positioned below vehicle) */
+  .hud-tbt-overlay {
+    position: absolute;
+    bottom: 14px;
+    left: 50%;
+    transform: translateX(-50%);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 3px;
+    pointer-events: none;
+    z-index: 10;
+    user-select: none;
+  }
+
+  .hud-tbt-pill {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    background: rgba(10, 15, 26, 0.85);
+    border: 1px solid rgba(255, 255, 255, 0.2);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    padding: 3px 10px;
+    border-radius: 16px;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.6);
+    transition: all 0.2s ease;
+  }
+
+  .hud-tbt-icon {
+    font-size: 18px;
+    color: #38bdf8;
+    font-variation-settings: 'FILL' 1, 'wght' 700;
+  }
+
+  .hud-tbt-dist {
+    font-family: var(--md-sys-typescale-font-mono, monospace);
+    font-size: 13px;
+    font-weight: 800;
+    color: #ffffff;
+    letter-spacing: -0.02em;
+  }
+
+  .hud-tbt-overlay.turn-now .hud-tbt-pill {
+    background: rgba(0, 230, 118, 0.25);
+    border-color: #00e676;
+    animation: hudTurnPulse 1s infinite alternate;
+  }
+
+  .hud-tbt-overlay.turn-now .hud-tbt-icon,
+  .hud-tbt-overlay.turn-now .hud-tbt-dist {
+    color: #00e676;
+  }
+
+  @keyframes hudTurnPulse {
+    0% { transform: scale(1); }
+    100% { transform: scale(1.08); }
+  }
+
+  .hud-tbt-road {
+    font-family: var(--md-sys-typescale-font-brand, sans-serif);
+    font-size: 9px;
+    font-weight: 600;
+    color: rgba(255, 255, 255, 0.8);
+    max-width: 140px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    letter-spacing: 0.2px;
+    background: rgba(0, 0, 0, 0.55);
+    padding: 1px 6px;
+    border-radius: 4px;
+  }
+
+  .hud-tbt-lanes {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    margin-top: 1px;
+    background: rgba(0, 0, 0, 0.65);
+    padding: 2px 6px;
+    border-radius: 8px;
+    border: 1px solid rgba(255, 255, 255, 0.1);
+  }
+
+  .mini-lane-icon {
+    font-size: 13px;
+    color: #475569;
+    font-variation-settings: 'wght' 700;
+  }
+
+  .mini-lane-icon.recommended {
+    color: #00e676;
+    text-shadow: 0 0 6px rgba(0, 230, 118, 0.8);
   }
 
   .m3-chip-row {

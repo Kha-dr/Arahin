@@ -1,9 +1,10 @@
 import type { LatLng, RouteInfo } from './types';
+import { NAVIGATION_CONFIG } from '../config/navigationConfig';
 
 export interface AutoRerouteOptions {
-  offRouteThresholdMeters?: number; // Distance in meters to consider vehicle off-route (default: 45)
-  consecutiveTicksRequired?: number; // Number of consecutive off-route ticks before triggering (default: 3)
-  cooldownMs?: number; // Minimum cooldown between recalculations in ms (default: 6000)
+  offRouteThresholdMeters?: number; // Distance in meters to consider vehicle off-route (default: NAVIGATION_CONFIG.OFF_ROUTE_THRESHOLD_METERS)
+  consecutiveTicksRequired?: number; // Number of consecutive off-route ticks before triggering (default: NAVIGATION_CONFIG.OFF_ROUTE_CONSECUTIVE_TICKS)
+  cooldownMs?: number; // Minimum cooldown between recalculations in ms (default: NAVIGATION_CONFIG.REROUTE_COOLDOWN_MS)
 }
 
 export type RerouteCallback = (
@@ -13,18 +14,18 @@ export type RerouteCallback = (
 ) => Promise<boolean>;
 
 export class AutoRerouteEngine {
-  private offRouteThresholdMeters: number;
-  private consecutiveTicksRequired: number;
-  private cooldownMs: number;
+  public offRouteThresholdMeters: number;
+  public consecutiveTicksRequired: number;
+  public cooldownMs: number;
 
   private consecutiveOffRouteTicks = 0;
   private lastRerouteTimestamp = 0;
   private isRecalculating = false;
 
   constructor(options?: AutoRerouteOptions) {
-    this.offRouteThresholdMeters = options?.offRouteThresholdMeters ?? 45;
-    this.consecutiveTicksRequired = options?.consecutiveTicksRequired ?? 3;
-    this.cooldownMs = options?.cooldownMs ?? 6000;
+    this.offRouteThresholdMeters = options?.offRouteThresholdMeters ?? NAVIGATION_CONFIG.OFF_ROUTE_THRESHOLD_METERS;
+    this.consecutiveTicksRequired = options?.consecutiveTicksRequired ?? NAVIGATION_CONFIG.OFF_ROUTE_CONSECUTIVE_TICKS;
+    this.cooldownMs = options?.cooldownMs ?? NAVIGATION_CONFIG.REROUTE_COOLDOWN_MS;
   }
 
   /**

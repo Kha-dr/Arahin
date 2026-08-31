@@ -68,12 +68,11 @@
     <!-- M3 Search Bar & Share Target Handler -->
     <DestinationSearch />
 
-    <!-- Route Overview & Origin/Destination Names -->
-    <RouteSummaryCard onOpenFullMap={() => (isFullMapOpen = true)} />
-
     <!-- Side-by-Side Dual Visualizer: HUD Preview & Full Route Map -->
     <DualVisualizerContainer />
 
+    <!-- Route Overview & Origin/Destination Names -->
+    <RouteSummaryCard onOpenFullMap={() => (isFullMapOpen = true)} />
     <!-- Real GPS Telemetry Bar -->
     <TelemetryBar />
 

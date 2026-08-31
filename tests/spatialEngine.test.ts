@@ -16,7 +16,8 @@ describe('SpatialTransformationEngine Tests', () => {
     scaleFactor: 2.0,
     roadWidthMeters: 5.0,
     arrowSize: 14,
-    showGhostRoads: true
+    showGhostRoads: true,
+    showTurnByTurn: true
   };
 
   it('testTransformationCenter - should map origin node to (120, 120)', () => {

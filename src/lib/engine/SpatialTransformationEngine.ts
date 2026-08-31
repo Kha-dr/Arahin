@@ -9,6 +9,7 @@ import type {
 } from "./types";
 import { GeoMath } from "./GeoMath";
 import { GhostRoadEngine } from "./GhostRoadEngine";
+import { NAVIGATION_CONFIG } from "../config/navigationConfig";
 
 export class SpatialTransformationEngine {
   static readonly DEFAULT_SCALE_FACTOR = 2.0;
@@ -176,7 +177,7 @@ export class SpatialTransformationEngine {
     }
 
     const crossTrackDistanceMeters = Number.isFinite(minDistance) ? Math.round(minDistance) : 0;
-    const isOffRoute = crossTrackDistanceMeters > 45;
+    const isOffRoute = crossTrackDistanceMeters > NAVIGATION_CONFIG.OFF_ROUTE_THRESHOLD_METERS;
 
     return {
       binaryData: new Uint8Array(coords),

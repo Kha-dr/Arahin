@@ -157,6 +157,25 @@
 
         <div class="m3-divider"></div>
 
+        <!-- Turn-by-Turn & Lane Guidance Toggle -->
+        <div class="m3-form-group">
+          <div class="group-header">
+            <span class="group-title">Turn-by-Turn & Lane Guidance</span>
+            <label class="m3-switch">
+              <input
+                type="checkbox"
+                bind:checked={$hudConfig.showTurnByTurn}
+              />
+              <span class="switch-slider"></span>
+            </label>
+          </div>
+          <p class="group-helper">
+            Displays upcoming turn maneuvers, countdown distance, and lane guidance arrows below the HUD.
+          </p>
+        </div>
+
+        <div class="m3-divider"></div>
+
         <!-- HUD Shape Segmented Button -->
         <div class="m3-form-group">
           <span class="group-title">HUD Boundary Geometry</span>
