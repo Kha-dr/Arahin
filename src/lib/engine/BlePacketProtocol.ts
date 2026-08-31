@@ -434,3 +434,13 @@ export class BlePacketProtocol {
     return frame;
   }
 }
+
+export const BLE_GATT_UUIDS = {
+  SERVICE: '19b10000-e8f2-537e-4f6c-d104768a1214',
+  COMBINED_CHAR: '19b10001-e8f2-537e-4f6c-d104768a1214',
+  VECTOR_CHAR: '19b10002-e8f2-537e-4f6c-d104768a1214',
+  INTERSECTION_CHAR: '19b10003-e8f2-537e-4f6c-d104768a1214',
+  TBT_CHAR: '19b10004-e8f2-537e-4f6c-d104768a1214',
+  CONTROL_CHAR: '19b10005-e8f2-537e-4f6c-d104768a1214',
+} as const;
+

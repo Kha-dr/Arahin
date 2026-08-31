@@ -7,12 +7,17 @@
   import RouteSummaryCard from '$lib/components/RouteSummaryCard.svelte';
   import DisplaySettingsModal from '$lib/components/DisplaySettingsModal.svelte';
   import FullRouteMapModal from '$lib/components/FullRouteMapModal.svelte';
+  import BleConnectionModal from '$lib/components/BleConnectionModal.svelte';
   import DemoAndSimulationSection from '$lib/components/DemoAndSimulationSection.svelte';
   import { currentRoute, telemetryService } from '$lib/stores/spatialStore';
+  import { bleService } from '$lib/services/BleService';
   import { appTheme, toggleTheme } from '$lib/stores/themeStore';
 
   let isSettingsOpen = false;
   let isFullMapOpen = false;
+  let isBleOpen = false;
+
+  const bleMetrics = bleService.metrics;
 
   onMount(() => {
     // Prompt for browser location permission and start GPS on launch
@@ -38,6 +43,33 @@
     </div>
 
     <div class="m3-app-bar-trailing">
+      <!-- Bluetooth HUD Button -->
+      <button
+        class="m3-ble-chip status-{$bleMetrics.status}"
+        on:click={() => (isBleOpen = true)}
+        title={$bleMetrics.status === 'connected' ? `Connected: ${$bleMetrics.device?.name}` : 'Connect Bluetooth HUD'}
+        aria-label="Bluetooth HUD Connection"
+      >
+        <span class="material-symbols-outlined ble-icon">
+          {#if $bleMetrics.status === 'connected'}
+            bluetooth_connected
+          {:else if $bleMetrics.status === 'connecting' || $bleMetrics.status === 'reconnecting'}
+            bluetooth_searching
+          {:else}
+            bluetooth
+          {/if}
+        </span>
+        <span class="ble-label">
+          {#if $bleMetrics.status === 'connected'}
+            HUD
+          {:else if $bleMetrics.status === 'connecting'}
+            Pairing...
+          {:else}
+            HUD
+          {/if}
+        </span>
+      </button>
+
       <!-- Theme Toggle Button -->
       <button
         class="m3-icon-button"
@@ -97,9 +129,65 @@
     isOpen={isSettingsOpen}
     onClose={() => (isSettingsOpen = false)}
   />
+
+  <!-- Material 3 Bluetooth Connection Modal -->
+  <BleConnectionModal
+    isOpen={isBleOpen}
+    onClose={() => (isBleOpen = false)}
+  />
 </main>
 
 <style>
+  /* Bluetooth Chip Button */
+  .m3-ble-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 36px;
+    padding: 0 12px;
+    border-radius: 9999px;
+    font-size: 0.8rem;
+    font-weight: 600;
+    cursor: pointer;
+    border: 1px solid var(--md-sys-color-outline-variant);
+    background: var(--md-sys-color-surface-container-high);
+    color: var(--md-sys-color-on-surface-variant);
+    transition: all 0.2s cubic-bezier(0.2, 0, 0, 1);
+  }
+
+  .m3-ble-chip:hover {
+    background: var(--md-sys-color-surface-container-highest);
+    color: var(--md-sys-color-on-surface);
+  }
+
+  .m3-ble-chip.status-connected {
+    background: rgba(16, 185, 129, 0.15);
+    border-color: rgba(16, 185, 129, 0.5);
+    color: #10b981;
+  }
+
+  .m3-ble-chip.status-connecting,
+  .m3-ble-chip.status-reconnecting {
+    background: rgba(245, 158, 11, 0.15);
+    border-color: rgba(245, 158, 11, 0.5);
+    color: #f59e0b;
+  }
+
+  .m3-ble-chip.status-unsupported,
+  .m3-ble-chip.status-error {
+    background: rgba(239, 68, 68, 0.12);
+    border-color: rgba(239, 68, 68, 0.35);
+    color: #ef4444;
+  }
+
+  .ble-icon {
+    font-size: 18px;
+  }
+
+  .ble-label {
+    line-height: 1;
+  }
+
   .m3-app {
     min-height: 100vh;
     display: flex;

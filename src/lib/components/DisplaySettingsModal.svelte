@@ -1,6 +1,7 @@
 <script lang="ts">
   import { hudConfig } from '../stores/spatialStore';
   import { appTheme } from '../stores/themeStore';
+  import { bleService } from '../services/BleService';
   import HudCanvas from './HudCanvas.svelte';
   import type { HudShape } from '../engine/types';
 
@@ -8,6 +9,7 @@
   export let onClose = () => {};
 
   let activeTab: 'display' | 'nav' | 'ble' = 'display';
+  const bleMetrics = bleService.metrics;
 
   function setShape(shape: HudShape) {
     hudConfig.update((c) => ({ ...c, shape }));
@@ -434,6 +436,52 @@
           <!-- ========================================================================= -->
           {#if activeTab === 'ble'}
             <div class="tab-section">
+              <!-- BLE Device Connection Status & Pair Button -->
+              <div class="m3-form-group">
+                <div class="group-header">
+                  <div>
+                    <span class="group-title">ESP32 HUD Connection</span>
+                    <p class="group-helper" style="margin: 0;">
+                      {#if $bleMetrics.status === 'connected'}
+                        Connected to <strong>{$bleMetrics.device?.name}</strong> ({$bleMetrics.packetsSent} pkts sent)
+                      {:else if $bleMetrics.status === 'connecting'}
+                        Pairing with ESP32...
+                      {:else if $bleMetrics.status === 'reconnecting'}
+                        Reconnecting...
+                      {:else if $bleMetrics.status === 'unsupported'}
+                        Web Bluetooth not supported on this browser
+                      {:else}
+                        No physical HUD display connected
+                      {/if}
+                    </p>
+                  </div>
+
+                  {#if $bleMetrics.status === 'connected'}
+                    <button
+                      type="button"
+                      class="m3-button m3-button-tonal"
+                      style="padding: 6px 14px; font-size: 0.8rem; gap: 4px;"
+                      on:click={() => bleService.disconnect()}
+                    >
+                      <span class="material-symbols-outlined" style="font-size: 16px;">bluetooth_disabled</span>
+                      <span>Disconnect</span>
+                    </button>
+                  {:else if $bleMetrics.status !== 'unsupported'}
+                    <button
+                      type="button"
+                      class="m3-button m3-button-filled"
+                      style="padding: 6px 14px; font-size: 0.8rem; gap: 4px;"
+                      on:click={() => bleService.connect()}
+                    >
+                      <span class="material-symbols-outlined" style="font-size: 16px;">bluetooth_searching</span>
+                      <span>Connect HUD</span>
+                    </button>
+                  {/if}
+                </div>
+              </div>
+
+              <div class="m3-divider"></div>
+
               <!-- BLE Transmission Architecture (Separate vs Combined) -->
               <div class="m3-form-group">
                 <span class="group-title">BLE Transmission Architecture</span>

@@ -216,6 +216,27 @@ export const bleCombinedFrame = derived(
   }
 );
 
+import { bleService } from '../services/BleService';
+export { bleService };
+
+// Auto-dispatch BLE packets to connected ESP32 HUD
+if (typeof window !== 'undefined') {
+  bleCombinedFrame.subscribe(($frame) => {
+    const config = get(hudConfig);
+    if (config.bleMode === 'combined' && $frame && $frame.length > 3) {
+      bleService.sendCombinedFrame($frame).catch(() => {});
+    }
+  });
+
+  derived([bleVectorPacket, bleIntersectionPacket, bleTbtPacket, hudConfig], (vals) => vals).subscribe(
+    ([$vector, $intersections, $tbt, $config]) => {
+      if ($config.bleMode !== 'combined') {
+        bleService.sendSeparatePackets($vector, $intersections, $tbt).catch(() => {});
+      }
+    }
+  );
+}
+
 /**
  * Acquire current real device GPS location with high precision.
  */
