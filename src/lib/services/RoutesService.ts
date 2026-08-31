@@ -256,9 +256,11 @@ export class RoutesService {
     origin: LatLng,
     destination: LatLng,
     originNameHint?: string,
-    destNameHint?: string
+    destNameHint?: string,
+    travelMode?: 'TWO_WHEELER' | 'DRIVE' | 'BICYCLE'
   ): Promise<RouteInfo> {
-    const url = `https://router.project-osrm.org/route/v1/driving/${origin.lng},${origin.lat};${destination.lng},${destination.lat}?overview=full&geometries=polyline&steps=true`;
+    const profile = travelMode === 'BICYCLE' ? 'bicycle' : 'driving';
+    const url = `https://router.project-osrm.org/route/v1/${profile}/${origin.lng},${origin.lat};${destination.lng},${destination.lat}?overview=full&geometries=polyline&steps=true`;
 
     const response = await fetch(url);
     if (!response.ok) {
@@ -332,14 +334,15 @@ export class RoutesService {
     originNameHint?: string,
     destNameHint?: string,
     heading?: number,
-    provider?: 'google' | 'osrm'
+    provider?: 'google' | 'osrm',
+    travelMode?: 'TWO_WHEELER' | 'DRIVE' | 'BICYCLE'
   ): Promise<RouteInfo> {
     // 1. Primary: SvelteKit server endpoint (/api/route) with .env protection
     try {
       const serverRes = await fetch('/api/route', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ origin, destination, originNameHint, destNameHint, heading, provider })
+        body: JSON.stringify({ origin, destination, originNameHint, destNameHint, heading, provider, travelMode })
       });
       if (serverRes.ok) {
         const routeData = (await serverRes.json()) as RouteInfo;
@@ -356,7 +359,7 @@ export class RoutesService {
       throw new Error('Google Place ID resolution requires server /api/route endpoint.');
     }
 
-    return await this.fetchOsrmRoute(origin, destination, originNameHint, destNameHint);
+    return await this.fetchOsrmRoute(origin, destination, originNameHint, destNameHint, travelMode);
   }
 
   /**

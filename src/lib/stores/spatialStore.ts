@@ -248,7 +248,8 @@ export async function loadRoute(
 
   try {
     const provider = get(hudConfig).routingProvider || 'google';
-    const route = await routesService.getRoute(origin, destination, originNameHint, destNameHint, heading, provider);
+    const travelMode = get(hudConfig).travelMode || 'TWO_WHEELER';
+    const route = await routesService.getRoute(origin, destination, originNameHint, destNameHint, heading, provider, travelMode);
     currentRoute.set(route);
     autoRerouteEngine.reset();
 
@@ -318,7 +319,9 @@ export async function resolveAndLoadRoute(
         throw new Error(`Could not find coordinates for: "${resolved.query}"`);
       }
     } else if (resolved.type === 'placeId') {
-      const route = await routesService.getRoute(effectiveOrigin, resolved.placeId, undefined, undefined, heading);
+      const provider = get(hudConfig).routingProvider || 'google';
+      const travelMode = get(hudConfig).travelMode || 'TWO_WHEELER';
+      const route = await routesService.getRoute(effectiveOrigin, resolved.placeId, undefined, undefined, heading, provider, travelMode);
       currentRoute.set(route);
       isLoadingRoute.set(false);
       return true;

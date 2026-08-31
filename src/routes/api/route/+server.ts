@@ -300,7 +300,8 @@ async function fetchGoogleRoute(
   destination: LatLng | string,
   heading?: number,
   originNameHint?: string,
-  destNameHint?: string
+  destNameHint?: string,
+  travelMode?: string
 ): Promise<RouteInfo> {
   const destPayload =
     typeof destination === 'string'
@@ -326,12 +327,15 @@ async function fetchGoogleRoute(
     originLocation.heading = Math.round(((heading % 360) + 360) % 360);
   }
 
+  const effectiveTravelMode =
+    travelMode === 'DRIVE' ? 'DRIVE' : travelMode === 'BICYCLE' ? 'BICYCLE' : 'TWO_WHEELER';
+
   const requestBody = {
     origin: {
       location: originLocation
     },
     destination: destPayload,
-    travelMode: 'TWO_WHEELER',
+    travelMode: effectiveTravelMode,
     routingPreference: 'TRAFFIC_UNAWARE'
   };
 
@@ -409,13 +413,16 @@ async function fetchOsrmRoute(
   destination: LatLng,
   heading?: number,
   originNameHint?: string,
-  destNameHint?: string
+  destNameHint?: string,
+  travelMode?: string
 ): Promise<RouteInfo> {
   const hasHeading = heading !== undefined && heading !== null && !isNaN(heading);
   const safeHeading = hasHeading ? Math.round(((heading % 360) + 360) % 360) : null;
 
+  const profile = travelMode === 'BICYCLE' ? 'bicycle' : 'driving';
+
   // 1. Try with vehicle heading constraint (forces forward routing, prevents 180-deg U-turns on one-ways)
-  let url = `https://router.project-osrm.org/route/v1/driving/${origin.lng},${origin.lat};${destination.lng},${destination.lat}?overview=full&geometries=polyline&steps=true`;
+  let url = `https://router.project-osrm.org/route/v1/${profile}/${origin.lng},${origin.lat};${destination.lng},${destination.lat}?overview=full&geometries=polyline&steps=true`;
   if (safeHeading !== null) {
     url += `&bearings=${safeHeading},60;`;
   }
@@ -425,7 +432,7 @@ async function fetchOsrmRoute(
 
   // 2. Fallback to unconstrained route if strict bearing yielded NoRoute (e.g. at dead-end cul-de-sac)
   if ((!data || data.code !== 'Ok' || !data.routes || data.routes.length === 0) && safeHeading !== null) {
-    const unconstrainedUrl = `https://router.project-osrm.org/route/v1/driving/${origin.lng},${origin.lat};${destination.lng},${destination.lat}?overview=full&geometries=polyline&steps=true`;
+    const unconstrainedUrl = `https://router.project-osrm.org/route/v1/${profile}/${origin.lng},${origin.lat};${destination.lng},${destination.lat}?overview=full&geometries=polyline&steps=true`;
     response = await fetch(unconstrainedUrl);
     if (response.ok) {
       data = (await response.json()) as any;
@@ -511,7 +518,7 @@ async function fetchOsrmRoute(
 export const POST: RequestHandler = async ({ request }) => {
   try {
     const payload = await request.json();
-    const { origin, destination, heading, originNameHint, destNameHint, provider } = payload;
+    const { origin, destination, heading, originNameHint, destNameHint, provider, travelMode } = payload;
 
     if (!origin || !destination) {
       return json({ error: 'Origin and Destination are required' }, { status: 400 });
@@ -520,7 +527,7 @@ export const POST: RequestHandler = async ({ request }) => {
     // If Google is preferred and API key is available, use Google Routes API
     if (provider !== 'osrm' && SERVER_GOOGLE_API_KEY && SERVER_GOOGLE_API_KEY.length > 10) {
       try {
-        const googleResult = await fetchGoogleRoute(origin, destination, heading, originNameHint, destNameHint);
+        const googleResult = await fetchGoogleRoute(origin, destination, heading, originNameHint, destNameHint, travelMode);
         return json(googleResult);
       } catch (err: any) {
         console.warn(`[SvelteKit Server] Google Routes API error: ${err.message}. Falling back to OSRM.`);
@@ -543,7 +550,7 @@ export const POST: RequestHandler = async ({ request }) => {
       return json({ error: 'Valid destination coordinates are required.' }, { status: 400 });
     }
 
-    const osrmResult = await fetchOsrmRoute(origin, effectiveDestination, heading, originNameHint, destNameHint);
+    const osrmResult = await fetchOsrmRoute(origin, effectiveDestination, heading, originNameHint, destNameHint, travelMode);
     return json(osrmResult);
   } catch (err: any) {
     return json({ error: err.message || 'Routing failed' }, { status: 500 });

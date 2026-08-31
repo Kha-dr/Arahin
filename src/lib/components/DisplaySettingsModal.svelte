@@ -289,6 +289,38 @@
                 </div>
               </div>
 
+              <!-- Vehicle Travel Mode -->
+              <div class="m3-form-group">
+                <span class="group-title">Vehicle Travel Mode</span>
+                <p class="group-helper">Optimizes route calculation for vehicle type (shortcuts vs highways).</p>
+                <div class="m3-segmented-buttons">
+                  <button
+                    type="button"
+                    class="m3-segment-item {($hudConfig.travelMode ?? 'TWO_WHEELER') === 'TWO_WHEELER' ? 'selected' : ''}"
+                    on:click={() => hudConfig.update((c) => ({ ...c, travelMode: 'TWO_WHEELER' }))}
+                  >
+                    <span class="material-symbols-outlined segment-icon">two_wheeler</span>
+                    <span>Motorcycle</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="m3-segment-item {$hudConfig.travelMode === 'DRIVE' ? 'selected' : ''}"
+                    on:click={() => hudConfig.update((c) => ({ ...c, travelMode: 'DRIVE' }))}
+                  >
+                    <span class="material-symbols-outlined segment-icon">directions_car</span>
+                    <span>Car (Drive)</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="m3-segment-item {$hudConfig.travelMode === 'BICYCLE' ? 'selected' : ''}"
+                    on:click={() => hudConfig.update((c) => ({ ...c, travelMode: 'BICYCLE' }))}
+                  >
+                    <span class="material-symbols-outlined segment-icon">pedal_bike</span>
+                    <span>Bicycle</span>
+                  </button>
+                </div>
+              </div>
+
               <div class="m3-divider"></div>
 
               <!-- Turn-by-Turn & Lane Guidance Toggle -->
