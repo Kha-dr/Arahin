@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, afterUpdate, onDestroy } from 'svelte';
-  import { spatialResult, hudConfig, telemetry, currentRoute, activeTbtGuidance } from '../stores/spatialStore';
+  import { spatialResult, hudConfig, telemetry, currentRoute, activeTbtGuidance, lookAheadOffset, stepLookAhead, resetLookAhead } from '../stores/spatialStore';
   import { NAVIGATION_CONFIG } from '../config/navigationConfig';
   import { HUD_COLOR_PALETTES, type HudColorTheme, type ManeuverType, type RouteStep } from '../engine/types';
   import { t } from '../stores/localeStore';
@@ -496,8 +496,22 @@
     <span class="material-symbols-outlined live-icon">visibility</span>
   </div>
 
-  <div class="canvas-frame {$hudConfig.shape === 'circle' ? 'circle-frame' : 'cube-frame'}">
+  <!-- svelte-ignore a11y-no-static-element-interactions -->
+  <div
+    class="canvas-frame {$hudConfig.shape === 'circle' ? 'circle-frame' : 'cube-frame'}"
+    on:dblclick={resetLookAhead}
+    on:wheel={(e) => { e.preventDefault(); stepLookAhead(e.deltaY < 0); }}
+  >
     <canvas bind:this={canvasEl}></canvas>
+
+    <!-- Look-Ahead Preview Status Pill Badge -->
+    {#if $lookAheadOffset > 0}
+      <button class="look-ahead-badge" on:click={resetLookAhead} title="Double-Tap to Re-center">
+        <span class="material-symbols-outlined" style="font-size: 13px;">visibility</span>
+        <span>LOOK AHEAD +{$lookAheadOffset}m</span>
+        <span class="recenter-hint">(Tap to Re-center)</span>
+      </button>
+    {/if}
 
     <!-- Unified Single Parent Container [roadname \n arrow] taking ~20% of bottom HUD -->
     {#if showTbt && effectiveTbtStep}
@@ -637,6 +651,39 @@
   .cube-frame {
     border-radius: var(--md-shape-corner-medium);
     border: 1.5px solid var(--md-sys-color-outline-variant);
+  }
+
+  .look-ahead-badge {
+    position: absolute;
+    top: 10px;
+    left: 50%;
+    transform: translateX(-50%);
+    background: rgba(15, 23, 42, 0.90);
+    border: 1px solid var(--hud-accent, #38bdf8);
+    border-radius: var(--md-shape-corner-full);
+    padding: 3px 10px;
+    color: var(--hud-accent, #38bdf8);
+    font-size: 10px;
+    font-weight: 800;
+    font-family: var(--md-sys-typescale-font-mono, monospace);
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    cursor: pointer;
+    z-index: 20;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.7);
+    animation: pulseLookAhead 1.5s infinite alternate;
+  }
+
+  .recenter-hint {
+    font-size: 8px;
+    color: #94a3b8;
+    margin-left: 2px;
+  }
+
+  @keyframes pulseLookAhead {
+    from { border-color: rgba(56, 189, 248, 0.4); }
+    to { border-color: rgba(56, 189, 248, 1.0); }
   }
 
   canvas {

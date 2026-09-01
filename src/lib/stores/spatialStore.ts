@@ -9,6 +9,7 @@ import { wakeLockService } from '../services/WakeLockService';
 import { guidanceEngine } from '../engine/NavigationGuidanceEngine';
 import { NAVIGATION_CONFIG } from '../config/navigationConfig';
 import { BlePacketProtocol } from '../engine/BlePacketProtocol';
+import { GeoMath } from '../engine/GeoMath';
 import { offlineStorageService } from '../services/OfflineStorageService';
 
 // Engine singletons
@@ -96,10 +97,32 @@ export const currentRoute = writable<RouteInfo | null>(null);
 export const isLoadingRoute = writable<boolean>(false);
 export const routeError = writable<string | null>(null);
 
-// Derived Spatial Result: Automatically recalculates when location, heading, route, or HUD config changes
+// Look-Ahead Route Preview State (Scrub forward +150m..+1500m on swipe up, pan back on swipe down, re-center on double tap)
+export const lookAheadOffset = writable<number>(0);
+let lookAheadTimeout: any = null;
+
+export function stepLookAhead(forward: boolean) {
+  lookAheadOffset.update((curr) => {
+    const next = forward ? Math.min(1500, curr + 150) : Math.max(0, curr - 150);
+    if (lookAheadTimeout) clearTimeout(lookAheadTimeout);
+    if (next > 0) {
+      lookAheadTimeout = setTimeout(() => {
+        lookAheadOffset.set(0);
+      }, 5000);
+    }
+    return next;
+  });
+}
+
+export function resetLookAhead() {
+  if (lookAheadTimeout) clearTimeout(lookAheadTimeout);
+  lookAheadOffset.set(0);
+}
+
+// Derived Spatial Result: Automatically recalculates when location, heading, route, HUD config, or look-ahead changes
 export const spatialResult = derived(
-  [telemetry, currentRoute, hudConfig],
-  ([$telemetry, $currentRoute, $hudConfig]): SpatialResult => {
+  [telemetry, currentRoute, hudConfig, lookAheadOffset],
+  ([$telemetry, $currentRoute, $hudConfig, $lookAheadOffset]): SpatialResult => {
     if (!$telemetry.currentLocation || !$currentRoute || $currentRoute.points.length === 0) {
       return {
         binaryData: new Uint8Array(0),
@@ -114,10 +137,31 @@ export const spatialResult = derived(
       };
     }
 
+    let effectiveLocation = $telemetry.currentLocation;
+    let effectiveHeading = $telemetry.heading;
+
+    if ($lookAheadOffset > 0) {
+      let nearestIdx = 0;
+      let minD = Infinity;
+      for (let i = 0; i < $currentRoute.points.length; i++) {
+        const d = GeoMath.calculateDistance($telemetry.currentLocation, $currentRoute.points[i]);
+        if (d < minD) {
+          minD = d;
+          nearestIdx = i;
+        }
+      }
+
+      const lookAhead = GeoMath.findLookAheadPosition($currentRoute.points, nearestIdx, $lookAheadOffset);
+      if (lookAhead) {
+        effectiveLocation = lookAhead.location;
+        effectiveHeading = lookAhead.bearing;
+      }
+    }
+
     return mathEngine.transform(
-      $telemetry.currentLocation,
+      effectiveLocation,
       $currentRoute.points,
-      $telemetry.heading,
+      effectiveHeading,
       $hudConfig,
       $currentRoute.intersections
     );
@@ -477,6 +521,19 @@ if (typeof window !== 'undefined') {
           }
         );
       }
+    }
+  });
+
+  // Touchscreen Gesture Dispatch Listener from Physical Display
+  bleService.setOnTouchGesture((gesture) => {
+    if (gesture === 0x01) { // SINGLE_TAP: Toggle TBT / Lane card
+      hudConfig.update((c) => ({ ...c, showTurnByTurn: !(c.showTurnByTurn ?? true) }));
+    } else if (gesture === 0x02) { // DOUBLE_TAP: Instant Re-Center to live GPS
+      resetLookAhead();
+    } else if (gesture === 0x05) { // SWIPE_UP: Look Ahead Forward (+150m)
+      stepLookAhead(true);
+    } else if (gesture === 0x06) { // SWIPE_DOWN: Pan Back (-150m)
+      stepLookAhead(false);
     }
   });
 }

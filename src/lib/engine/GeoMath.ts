@@ -111,4 +111,42 @@ export class GeoMath {
 
     return dense;
   }
+
+  /**
+   * Finds the interpolated coordinate and road bearing along a route at a given distance ahead.
+   */
+  static findLookAheadPosition(
+    points: LatLng[],
+    startIndex: number,
+    offsetMeters: number
+  ): { location: LatLng; bearing: number } | null {
+    if (!points || points.length === 0 || offsetMeters <= 0) return null;
+
+    let accumulated = 0;
+    let currIdx = Math.max(0, Math.min(points.length - 1, startIndex));
+
+    for (let i = currIdx; i < points.length - 1; i++) {
+      const p1 = points[i];
+      const p2 = points[i + 1];
+      const segDist = this.calculateDistance(p1, p2);
+
+      if (accumulated + segDist >= offsetMeters) {
+        const remaining = offsetMeters - accumulated;
+        const fraction = segDist > 0 ? remaining / segDist : 0;
+        const location = this.interpolate(p1, p2, fraction);
+        const bearing = this.calculateBearing(p1, p2);
+        return { location, bearing };
+      }
+
+      accumulated += segDist;
+    }
+
+    // If offset exceeds remaining route, return last node
+    const last = points[points.length - 1];
+    const prev = points.length > 1 ? points[points.length - 2] : last;
+    return {
+      location: last,
+      bearing: this.calculateBearing(prev, last)
+    };
+  }
 }

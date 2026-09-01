@@ -24,6 +24,15 @@
       icon: 'radio_button_unchecked'
     },
     {
+      id: 'gc9a01_touch',
+      name: '1.28" Circular GC9A01 + CST816S Touch',
+      description: 'SPI 240×240 Round Display with Capacitive Touch (Look-Ahead Scrubbing, TBT Toggle & Double-Tap Re-center).',
+      shape: 'circle',
+      resolution: '240×240',
+      driver: 'GC9A01 (SPI) + CST816S (I2C)',
+      icon: 'touch_app'
+    },
+    {
       id: 'ssd1306_oled',
       name: '0.96" / 1.3" SSD1306 / SH1106 OLED',
       description: 'I2C 128×64 Ultra-Low Power Monochrome Display (Compact micro-HUD).',

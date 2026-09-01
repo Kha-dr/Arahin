@@ -511,21 +511,78 @@ export class BlePacketProtocol {
         width,
         height,
         diameter: Math.min(width, height),
-        displayName: `Custom Display (${width}×${height})`
+        displayName: `Custom Display (${width}×${height})`,
+        hasTouch: false
       };
     }
 
     return null;
   }
+
+  /**
+   * Decodes a Touch Event packet from the ESP32 (Opcode 0xBB).
+   * Packet Format: [0xBB, GestureCode (1B), X_H (1B), X_L (1B), Y_H (1B), Y_L (1B)]
+   */
+  static decodeTouchEvent(data: Uint8Array): TouchEventPacket | null {
+    if (data.length < 2 || data[0] !== 0xBB) {
+      return null;
+    }
+
+    const gesture: TouchGestureCode = data[1];
+    let x = 0;
+    let y = 0;
+
+    if (data.length >= 6) {
+      x = (data[2] << 8) | data[3];
+      y = (data[4] << 8) | data[5];
+    } else if (data.length >= 4) {
+      x = data[2];
+      y = data[3];
+    }
+
+    return { gesture, x, y };
+  }
+
+  /**
+   * Encodes a Touch Event packet for simulation or test verification (Opcode 0xBB).
+   */
+  static encodeTouchEvent(gesture: TouchGestureCode, x: number = 0, y: number = 0): Uint8Array {
+    const packet = new Uint8Array(6);
+    packet[0] = 0xBB;
+    packet[1] = gesture;
+    packet[2] = (x >> 8) & 0xFF;
+    packet[3] = x & 0xFF;
+    packet[4] = (y >> 8) & 0xFF;
+    packet[5] = y & 0xFF;
+    return packet;
+  }
+}
+
+export enum TouchGestureCode {
+  NONE = 0x00,
+  SINGLE_TAP = 0x01,  // Toggle TBT / Lane card
+  DOUBLE_TAP = 0x02,  // Re-center to live GPS
+  SWIPE_LEFT = 0x03,  // Disabled
+  SWIPE_RIGHT = 0x04, // Disabled
+  SWIPE_UP = 0x05,    // Look Ahead / Scrubber Forward (+150m)
+  SWIPE_DOWN = 0x06,  // Look Ahead / Pan Back (-150m)
+  LONG_PRESS = 0x07
+}
+
+export interface TouchEventPacket {
+  gesture: TouchGestureCode;
+  x: number;
+  y: number;
 }
 
 export interface HardwareDisplayDescriptor {
-  displayType: 'GC9A01_ROUND' | 'SSD1306_OLED' | 'ST7789_RECT' | 'CUSTOM';
+  displayType: 'GC9A01_ROUND' | 'GC9A01_TOUCH' | 'SSD1306_OLED' | 'ST7789_RECT' | 'CUSTOM';
   shape: 'circle' | 'cube';
   width: number;
   height: number;
   diameter: number;
   displayName: string;
+  hasTouch?: boolean;
 }
 
 export const HARDWARE_DISPLAY_TYPES: Record<number, HardwareDisplayDescriptor> = {
@@ -535,7 +592,8 @@ export const HARDWARE_DISPLAY_TYPES: Record<number, HardwareDisplayDescriptor> =
     width: 240,
     height: 240,
     diameter: 240,
-    displayName: '1.28" Circular GC9A01 (240×240)'
+    displayName: '1.28" Circular GC9A01 (240×240)',
+    hasTouch: false
   },
   0x01: {
     displayType: 'SSD1306_OLED',
@@ -543,7 +601,8 @@ export const HARDWARE_DISPLAY_TYPES: Record<number, HardwareDisplayDescriptor> =
     width: 128,
     height: 64,
     diameter: 128,
-    displayName: '0.96" Monochrome SSD1306 (128×64)'
+    displayName: '0.96" Monochrome SSD1306 (128×64)',
+    hasTouch: false
   },
   0x02: {
     displayType: 'ST7789_RECT',
@@ -551,7 +610,17 @@ export const HARDWARE_DISPLAY_TYPES: Record<number, HardwareDisplayDescriptor> =
     width: 240,
     height: 240,
     diameter: 240,
-    displayName: '1.3" Rectangular ST7789 (240×240)'
+    displayName: '1.3" Rectangular ST7789 (240×240)',
+    hasTouch: false
+  },
+  0x03: {
+    displayType: 'GC9A01_TOUCH',
+    shape: 'circle',
+    width: 240,
+    height: 240,
+    diameter: 240,
+    displayName: '1.28" Circular GC9A01 + CST816S Touch (240×240)',
+    hasTouch: true
   }
 };
 

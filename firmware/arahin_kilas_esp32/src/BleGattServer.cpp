@@ -122,9 +122,21 @@ void BleGattServer::init() {
   pAdvertising->setMaxPreferred(0x12); // 22.5ms interval
   NimBLEDevice::startAdvertising();
 
-  Serial.println("[BLE] Advertising started as: Arahin Kilas");
-}
-
 bool BleGattServer::isConnected() {
   return deviceConnected;
+}
+
+void BleGattServer::notifyTouchEvent(uint8_t gesture, uint16_t x, uint16_t y) {
+  if (!deviceConnected || !pControlChar) return;
+
+  uint8_t packet[6];
+  packet[0] = 0xBB;
+  packet[1] = gesture;
+  packet[2] = (x >> 8) & 0xFF;
+  packet[3] = x & 0xFF;
+  packet[4] = (y >> 8) & 0xFF;
+  packet[5] = y & 0xFF;
+
+  pControlChar->setValue(packet, sizeof(packet));
+  pControlChar->notify();
 }

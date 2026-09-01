@@ -216,6 +216,21 @@ export class BleService {
             hardwareDesc = decoded;
           }
         }
+
+        if (this.controlChar && (this.controlChar as any).startNotifications) {
+          try {
+            await (this.controlChar as any).startNotifications();
+            (this.controlChar as any).addEventListener('characteristicvaluechanged', (event: any) => {
+              const value = event.target?.value;
+              if (value) {
+                const bytes = new Uint8Array(value.buffer || value);
+                this.handleControlNotification(bytes);
+              }
+            });
+          } catch (notifErr) {
+            console.warn('[BLE] Could not start control notifications:', notifErr);
+          }
+        }
       } catch {
         this.controlChar = null;
       }
@@ -417,6 +432,39 @@ export class BleService {
       return false;
     }
     return await this.writeCharacteristicFast(this.controlChar, command);
+  }
+
+  /**
+   * Registers a callback for incoming touch gesture events from physical hardware.
+   */
+  setOnTouchGesture(handler: (gesture: number, x: number, y: number) => void): void {
+    this.onTouchGesture = handler;
+  }
+
+  private onTouchGesture: ((gesture: number, x: number, y: number) => void) | null = null;
+
+  private handleControlNotification(bytes: Uint8Array): void {
+    if (bytes.length === 0) return;
+
+    // 0xAA: Hardware Display Descriptor
+    if (bytes[0] === 0xAA) {
+      const decoded = BlePacketProtocol.decodeHardwareDescriptor(bytes);
+      if (decoded) {
+        this.metrics.update((m) => ({
+          ...m,
+          device: m.device
+            ? { ...m.device, hardware: decoded }
+            : { id: 'kilas_hw', name: 'Arahin Kilas', hardware: decoded }
+        }));
+      }
+    }
+    // 0xBB: Touch Event Packet
+    else if (bytes[0] === 0xBB) {
+      const touch = BlePacketProtocol.decodeTouchEvent(bytes);
+      if (touch && this.onTouchGesture) {
+        this.onTouchGesture(touch.gesture, touch.x, touch.y);
+      }
+    }
   }
 
   private recordTransmissionMetrics(bytes: number): void {

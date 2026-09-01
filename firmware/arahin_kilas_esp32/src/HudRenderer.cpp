@@ -1,5 +1,6 @@
 #include "HudRenderer.h"
 #include "BleGattServer.h"
+#include "TouchDriver.h"
 
 TFT_eSPI HudRenderer::tft = TFT_eSPI();
 TFT_eSprite HudRenderer::sprite = TFT_eSprite(&tft);
@@ -213,6 +214,18 @@ void HudRenderer::renderFrame() {
   // 7. Docked Turn-by-Turn Maneuver Card
   drawTbtCard(pal, w, h);
 
-  // 8. DMA Push Framebuffer to LCD
+  // 8. Look-Ahead Route Scrubber Indicator (Top Pill Badge)
+  TouchDriver::updateLookAheadTimeout();
+  if (TouchDriver::lookAheadOffsetMeters > 0) {
+    char previewBuf[32];
+    snprintf(previewBuf, sizeof(previewBuf), "+%dm AHEAD", TouchDriver::lookAheadOffsetMeters);
+    sprite.setTextDatum(TC_DATUM);
+    sprite.fillRoundRect(cx - 45, 14, 90, 16, 8, pal.bg);
+    sprite.drawRoundRect(cx - 45, 14, 90, 16, 8, pal.accent);
+    sprite.setTextColor(pal.accent, pal.bg);
+    sprite.drawString(previewBuf, cx, 18, 1);
+  }
+
+  // 9. DMA Push Framebuffer to LCD
   sprite.pushSprite(0, 0);
 }

@@ -19,6 +19,7 @@
 #include "src/BleGattServer.h"
 #include "src/PacketParser.h"
 #include "src/HudRenderer.h"
+#include "src/TouchDriver.h"
 
 void setup() {
   Serial.begin(115200);
@@ -32,13 +33,21 @@ void setup() {
   // 1. Initialize Display & Double-Buffered Framebuffer
   HudRenderer::init();
 
-  // 2. Initialize NimBLE Bluetooth GATT Server
+  // 2. Initialize Capacitive Touch Driver (CST816S / FT6236)
+  TouchDriver::init();
+
+  // 3. Initialize NimBLE Bluetooth GATT Server
   BleGattServer::init();
 
   Serial.println("[System] Ready. Waiting for Arahin Web App pairing...");
 }
 
 void loop() {
+  // Poll touchscreen gestures (Single-Tap: TBT Toggle, Double-Tap: Re-center, Swipe Up/Down: Look-Ahead)
+  uint8_t gesture = 0;
+  uint16_t touchX = 0, touchY = 0;
+  TouchDriver::poll(gesture, touchX, touchY);
+
   // Render active HUD frame or standby pairing animation
   HudRenderer::renderFrame();
 

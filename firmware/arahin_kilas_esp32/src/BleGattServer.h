@@ -9,6 +9,7 @@ class BleGattServer {
 public:
   static void init();
   static bool isConnected();
+  static void notifyTouchEvent(uint8_t gesture, uint16_t x, uint16_t y);
 
 private:
   static bool deviceConnected;
