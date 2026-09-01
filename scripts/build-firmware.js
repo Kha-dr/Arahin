@@ -57,6 +57,9 @@ async function main() {
         }
       } catch (err) {
         console.error(`❌ Failed to compile ${target.env}:`, err.message);
+        if (process.env.CI) {
+          throw new Error(`Firmware compilation failed for ${target.env}`);
+        }
       }
     }
   } else {

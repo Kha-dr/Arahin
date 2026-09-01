@@ -1,0 +1,75 @@
+{
+  "configVersion": "v2",
+  "app": {
+    "appId": 1098765,
+    "appName": "Kilas Arahin",
+    "appType": "app",
+    "version": {
+      "code": 1,
+      "name": "1.0.0"
+    },
+    "icon": "assets/icon.png",
+    "vender": "Arahin Team",
+    "description": "Kilas Arahin Motorcycle HUD & Navigation Display for Amazfit Smartwatches"
+  },
+  "permissions": [
+    "device:os.ble",
+    "device:os.screen",
+    "device:os.system"
+  ],
+  "targets": {
+    "round-390x390": {
+      "module": {
+        "page": {
+          "pages": [
+            "page/index"
+          ]
+        }
+      },
+      "designWidth": 390
+    },
+    "round-466x466": {
+      "module": {
+        "page": {
+          "pages": [
+            "page/index"
+          ]
+        }
+      },
+      "designWidth": 466
+    },
+    "round-454x454": {
+      "module": {
+        "page": {
+          "pages": [
+            "page/index"
+          ]
+        }
+      },
+      "designWidth": 454
+    },
+    "square-390x450": {
+      "module": {
+        "page": {
+          "pages": [
+            "page/index"
+          ]
+        }
+      },
+      "designWidth": 390
+    },
+    "square-336x384": {
+      "module": {
+        "page": {
+          "pages": [
+            "page/index"
+          ]
+        }
+      },
+      "designWidth": 336
+    }
+  },
+  "packageInfo": {
+    "mode": "production"
+  }
+}

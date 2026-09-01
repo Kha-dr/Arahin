@@ -89,3 +89,21 @@
 #define PWM_LEDC_CHANNEL       0
 #define PWM_LEDC_FREQ          5000
 #define PWM_LEDC_RES           8  // 8-bit resolution (0..255)
+
+// ============================================================================
+// CONFIGURABLE NAVIGATION & LOOK-AHEAD CONSTANTS
+// ============================================================================
+#define KILAS_LOOK_AHEAD_STEP_METERS     50    // Distance increment per encoder click / gesture (m)
+#define KILAS_MAX_LOOK_AHEAD_METERS      2500  // Maximum allowable look-ahead pan distance (m)
+#define KILAS_INACTIVITY_TIMEOUT_MS      5000  // Auto-recenter to GPS location after 5s idle
+
+// ============================================================================
+// CONFIGURABLE PHYSICAL INPUT PINS & TIMINGS
+// ============================================================================
+#define BUTTON_PIN_1                     32    // Single Click -> Toggle TBT Maneuver Card
+#define BUTTON_PIN_2                     33    // Single Click -> Recenter GPS / Long Click -> Theme
+#define ENCODER_PIN_A                    25    // Rotary Encoder Channel A (Look-Ahead Scrub)
+#define ENCODER_PIN_B                    26    // Rotary Encoder Channel B
+#define BUTTON_DEBOUNCE_MS               50    // Button contact debounce filter duration
+#define DOUBLE_TAP_WINDOW_MS             300   // Max interval between 2 taps for recenter
+#define LONG_PRESS_DURATION_MS           1000  // Duration to trigger secondary function (1s)

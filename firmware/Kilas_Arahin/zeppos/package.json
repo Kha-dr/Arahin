@@ -1,0 +1,24 @@
+{
+  "name": "kilas-arahin-zeppos",
+  "version": "1.0.0",
+  "description": "Kilas Arahin Motorcycle HUD Display Mini-App for Amazfit Smartwatches (Zepp OS)",
+  "main": "app.js",
+  "scripts": {
+    "dev": "zeus dev",
+    "build": "zeus build",
+    "preview": "zeus preview"
+  },
+  "keywords": [
+    "zeppos",
+    "amazfit",
+    "hud",
+    "navigation",
+    "motorcycle",
+    "kilas-arahin"
+  ],
+  "author": "Arahin Team",
+  "license": "MIT",
+  "devDependencies": {
+    "@zeppos/zeus-cli": "^1.4.0"
+  }
+}

@@ -1,5 +1,6 @@
 import type { LatLng, ManeuverType, TbtGuidanceState } from './types';
 import { GeoMath } from './GeoMath';
+import { NAVIGATION_CONFIG } from '../config/navigationConfig';
 
 export const MANEUVER_OPCODES: Record<ManeuverType, number> = {
   STRAIGHT: 0x01,
@@ -191,8 +192,8 @@ export class BlePacketProtocol {
     newLoc: LatLng | null,
     prevHeading: number,
     newHeading: number,
-    minDistMeters: number = 1.5,
-    minHeadingDeg: number = 2.0
+    minDistMeters: number = NAVIGATION_CONFIG.DEADBAND_POSITION_METERS,
+    minHeadingDeg: number = NAVIGATION_CONFIG.DEADBAND_HEADING_DEGREES
   ): boolean {
     if (!prevLoc || !newLoc) return false;
     const dist = GeoMath.calculateDistance(prevLoc, newLoc);
@@ -507,9 +508,14 @@ export class BlePacketProtocol {
       firmwareVersion = `${bytes[7]}.${bytes[8]}.${bytes[9]}`;
     }
 
+    const transmittedWidth = bytes.length >= 6 ? ((bytes[2] << 8) | bytes[3]) : 0;
+    const transmittedHeight = bytes.length >= 6 ? ((bytes[4] << 8) | bytes[5]) : 0;
+
     if (known) {
       return {
         ...known,
+        width: transmittedWidth > 0 ? transmittedWidth : known.width,
+        height: transmittedHeight > 0 ? transmittedHeight : known.height,
         protocolVersion,
         firmwareVersion,
         isCompatible: true

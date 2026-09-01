@@ -1,10 +1,8 @@
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import type { LatLng, RoadIntersection, RouteInfo, RouteStep, ManeuverType, LaneIndicator } from '$lib/engine/types';
-import { env } from '$env/dynamic/private';
-
 // Server-side protected Google Routes API Key (from .env)
-const SERVER_GOOGLE_API_KEY = (env.GOOGLE_ROUTES_API_KEY || process.env.GOOGLE_ROUTES_API_KEY || '').trim();
+const SERVER_GOOGLE_API_KEY = (process.env.GOOGLE_ROUTES_API_KEY || '').trim();
 
 // Polyline Decoder
 function decodePolyline(encoded: string): LatLng[] {

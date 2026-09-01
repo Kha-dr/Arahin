@@ -38,6 +38,27 @@ export const NAVIGATION_CONFIG = {
    * Default: 25 meters
    */
   TBT_MANEUVER_TRIGGER_METERS: 25,
+
+  /**
+   * Spatial Deadband Thresholds (to suppress redundant BLE transmission frames when stationary)
+   */
+  DEADBAND_POSITION_METERS: 1.5,
+  DEADBAND_HEADING_DEGREES: 2.0,
+
+  /**
+   * Scale-Aware Look-Ahead Route Scrubbing Configuration
+   */
+  LOOK_AHEAD_DEFAULT_STEP_METERS: 50,
+  LOOK_AHEAD_MIN_STEP_METERS: 25,
+  LOOK_AHEAD_MAX_STEP_METERS: 150,
+  LOOK_AHEAD_MAX_TOTAL_METERS: 2500,
+  LOOK_AHEAD_INACTIVITY_TIMEOUT_MS: 5000,
+
+  /**
+   * Geolocation Watch Position Tuning Parameters
+   */
+  GPS_HIGH_ACCURACY_TIMEOUT_MS: 10000,
+  GPS_MAXIMUM_AGE_MS: 1000
 } as const;
 
 export type NavigationConfig = typeof NAVIGATION_CONFIG;
