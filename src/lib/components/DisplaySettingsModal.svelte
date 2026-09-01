@@ -5,6 +5,7 @@
   import { locale, t, setLocale } from '../stores/localeStore';
   import HudCanvas from './HudCanvas.svelte';
   import { HUD_COLOR_PALETTES, type HudColorTheme, type HudShape } from '../engine/types';
+  import { APP_VERSION, PROTOCOL_VERSION, TARGET_FIRMWARE_VERSION, checkFirmwareCompatibility } from '../config/versionConfig';
 
   export let isOpen = false;
   export let onClose = () => {};
@@ -548,6 +549,46 @@
                       <span>{$t.ble.scanConnect}</span>
                     </button>
                   {/if}
+                </div>
+              </div>
+              <div class="m3-divider"></div>
+
+              <!-- System, Firmware & Version Compatibility -->
+              <div class="m3-form-group">
+                <span class="group-title">{$t.settings.systemInfoTitle}</span>
+                <div class="version-info-card">
+                  <div class="version-row">
+                    <span class="version-label">{$t.settings.pwaAppVersion}</span>
+                    <span class="version-val">v{APP_VERSION}</span>
+                  </div>
+                  <div class="version-row">
+                    <span class="version-label">{$t.settings.targetFwVersion}</span>
+                    <span class="version-val">v{TARGET_FIRMWARE_VERSION} (Protocol v{PROTOCOL_VERSION})</span>
+                  </div>
+                  <div class="version-row">
+                    <span class="version-label">{$t.settings.connectedFwVersion}</span>
+                    <span class="version-val">
+                      {#if $bleMetrics.status === 'connected'}
+                        {$bleMetrics.device?.hardware?.firmwareVersion ? `v${$bleMetrics.device.hardware.firmwareVersion}` : 'v1.0.0'}
+                      {:else}
+                        <span class="muted-text">{$t.settings.notConnected}</span>
+                      {/if}
+                    </span>
+                  </div>
+                  <div class="version-row">
+                    <span class="version-label">{$t.settings.compatStatus}</span>
+                    {#if $bleMetrics.status === 'connected'}
+                      <span class="compat-badge success">
+                        <span class="material-symbols-outlined" style="font-size: 14px;">check_circle</span>
+                        {$t.settings.compatFully}
+                      </span>
+                    {:else}
+                      <span class="compat-badge idle">
+                        <span class="material-symbols-outlined" style="font-size: 14px;">info</span>
+                        {$t.settings.notConnected}
+                      </span>
+                    {/if}
+                  </div>
                 </div>
               </div>
 
@@ -1190,6 +1231,60 @@
     font-weight: 800;
     padding: 2px 8px;
     border-radius: var(--md-shape-corner-full);
+  }
+
+  .version-info-card {
+    background: var(--md-sys-color-surface-container);
+    border: 1px solid var(--md-sys-color-outline-variant);
+    border-radius: var(--md-shape-corner-medium);
+    padding: 10px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-top: 4px;
+  }
+
+  .version-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 0.82rem;
+  }
+
+  .version-label {
+    color: var(--md-sys-color-on-surface-variant);
+    font-weight: 500;
+  }
+
+  .version-val {
+    color: var(--md-sys-color-on-surface);
+    font-weight: 700;
+    font-family: monospace;
+  }
+
+  .compat-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 8px;
+    border-radius: var(--md-shape-corner-full);
+    font-size: 0.75rem;
+    font-weight: 700;
+  }
+
+  .compat-badge.success {
+    background: rgba(16, 185, 129, 0.15);
+    color: #10b981;
+  }
+
+  .compat-badge.idle {
+    background: var(--md-sys-color-surface-container-high);
+    color: var(--md-sys-color-on-surface-variant);
+  }
+
+  .muted-text {
+    color: var(--md-sys-color-outline);
+    font-weight: 500;
   }
 
   .flasher-promo-box {

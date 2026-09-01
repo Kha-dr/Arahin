@@ -2,6 +2,7 @@ import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { BlePacketProtocol, HARDWARE_DISPLAY_TYPES } from '../src/lib/engine/BlePacketProtocol';
 import { translations } from '../src/lib/stores/localeStore';
+import { checkFirmwareCompatibility } from '../src/lib/config/versionConfig';
 
 describe('Flasher, Geometry Sync & Hardware Descriptor Tests', () => {
   test('should encode Screen Geometry packet with Opcode 0x04 for circular display', () => {
@@ -66,9 +67,41 @@ describe('Flasher, Geometry Sync & Hardware Descriptor Tests', () => {
     assert.equal(BlePacketProtocol.decodeHardwareDescriptor(new Uint8Array([])), null);
   });
 
+  test('should decode 10-byte Hardware Descriptor with Protocol and Firmware Version bytes', () => {
+    // Opcode 0xAA, Type 0x00 (GC9A01_ROUND), 240x240, Protocol 0x01, FW 1.0.0 (1, 0, 0)
+    const rawPacket = new Uint8Array([0xAA, 0x00, 0x00, 0xF0, 0x00, 0xF0, 0x01, 0x01, 0x00, 0x00]);
+    const descriptor = BlePacketProtocol.decodeHardwareDescriptor(rawPacket);
+    assert.ok(descriptor);
+    assert.equal(descriptor.displayType, 'GC9A01_ROUND');
+    assert.equal(descriptor.protocolVersion, '1.0');
+    assert.equal(descriptor.firmwareVersion, '1.0.0');
+    assert.equal(descriptor.isCompatible, true);
+  });
+
+  test('should verify checkFirmwareCompatibility logic', () => {
+    // Connected with compatible firmware
+    const compatResult = checkFirmwareCompatibility('1.0.0', '1.0');
+    assert.equal(compatResult.isCompatible, true);
+    assert.equal(compatResult.status, 'compatible');
+
+    // Not connected
+    const disconnectedResult = checkFirmwareCompatibility(undefined, undefined);
+    assert.equal(disconnectedResult.isCompatible, true);
+    assert.equal(disconnectedResult.status, 'not_connected');
+
+    // Incompatible old protocol
+    const incompatibleResult = checkFirmwareCompatibility('0.8.0', '0.5');
+    assert.equal(incompatibleResult.isCompatible, false);
+    assert.equal(incompatibleResult.status, 'outdated');
+  });
+
   test('should have complete flasher and pwa translations in both Indonesian and English', () => {
     assert.ok(translations.id.flasher.title.length > 0);
     assert.ok(translations.en.flasher.title.length > 0);
+    assert.ok(translations.id.flasher.compatMatrixTitle.length > 0);
+    assert.ok(translations.en.flasher.compatMatrixTitle.length > 0);
+    assert.ok(translations.id.settings.systemInfoTitle.length > 0);
+    assert.ok(translations.en.settings.systemInfoTitle.length > 0);
     assert.ok(translations.id.pwa.bannerTitle.length > 0);
     assert.ok(translations.en.pwa.bannerTitle.length > 0);
     assert.ok(translations.id.settings.hardwareLockedTitle.length > 0);

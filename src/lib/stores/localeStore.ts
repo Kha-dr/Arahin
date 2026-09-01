@@ -138,6 +138,15 @@ export interface TranslationDictionary {
     deadbandHelper: string;
     hardwareLockedTitle: string;
     hardwareLockedDesc: string;
+    systemInfoTitle: string;
+    pwaAppVersion: string;
+    connectedFwVersion: string;
+    targetFwVersion: string;
+    protocolVersion: string;
+    compatStatus: string;
+    compatFully: string;
+    compatUpdateNeeded: string;
+    notConnected: string;
     done: string;
   };
   sim: {
@@ -182,6 +191,13 @@ export interface TranslationDictionary {
   flasher: {
     title: string;
     subtitle: string;
+    compatMatrixTitle: string;
+    pwaVersionLabel: string;
+    firmwareReleaseLabel: string;
+    protocolVersionLabel: string;
+    supportedBoardsLabel: string;
+    supportedBoardsDesc: string;
+    releaseChangelog: string;
     settingsLinkTitle: string;
     settingsLinkDesc: string;
     openFlasherBtn: string;
@@ -348,6 +364,15 @@ export const translations: Record<SupportedLocale, TranslationDictionary> = {
       deadbandHelper: 'Mencegah transmisi radio berulang saat kendaraan berhenti di lampu merah untuk menghemat baterai.',
       hardwareLockedTitle: 'Terkunci ke Layar Fisik Kilas',
       hardwareLockedDesc: 'Bentuk dan resolusi kanvas dikunci otomatis sesuai spesifikasi hardware display yang tersambung.',
+      systemInfoTitle: 'Informasi Versi & Kompatibilitas',
+      pwaAppVersion: 'Versi Web App',
+      connectedFwVersion: 'Versi Firmware Alat',
+      targetFwVersion: 'Target Firmware',
+      protocolVersion: 'Protokol BLE',
+      compatStatus: 'Status Kompatibilitas',
+      compatFully: 'Kompatibel Penuh',
+      compatUpdateNeeded: 'Pembaruan Disarankan',
+      notConnected: 'Belum Tersambung',
       done: 'Selesai'
     },
     sim: {
@@ -392,6 +417,13 @@ export const translations: Record<SupportedLocale, TranslationDictionary> = {
     flasher: {
       title: 'Flasher Firmware Kilas Arahin',
       subtitle: 'Flash atau perbarui firmware board ESP32 langsung dari browser via USB (Web Serial).',
+      compatMatrixTitle: 'Matriks Versi & Kompatibilitas',
+      pwaVersionLabel: 'Versi Web App (PWA)',
+      firmwareReleaseLabel: 'Rilis Firmware Kilas',
+      protocolVersionLabel: 'Versi Protokol GATT',
+      supportedBoardsLabel: 'Board MCU Didukung',
+      supportedBoardsDesc: 'ESP32 (WROOM/WROVER), ESP32-S3, ESP32-C3',
+      releaseChangelog: 'Fitur & Catatan Rilis',
       settingsLinkTitle: 'Flasher & Pembaruan Firmware',
       settingsLinkDesc: 'Flash board ESP32 Anda dalam 1-klik langsung via kabel USB browser.',
       openFlasherBtn: 'Buka Web Flasher',
@@ -556,6 +588,15 @@ export const translations: Record<SupportedLocale, TranslationDictionary> = {
       deadbandHelper: 'Suppresses redundant continuous radio transmissions when vehicle is stationary at red lights to maximize battery life.',
       hardwareLockedTitle: 'Locked to Kilas Display Hardware',
       hardwareLockedDesc: 'Canvas shape and dimensions are automatically locked to the physical connected screen specifications.',
+      systemInfoTitle: 'System & Version Compatibility',
+      pwaAppVersion: 'PWA Web App Version',
+      connectedFwVersion: 'Connected Hardware Firmware',
+      targetFwVersion: 'Target Firmware',
+      protocolVersion: 'BLE Protocol',
+      compatStatus: 'Compatibility Status',
+      compatFully: 'Fully Compatible',
+      compatUpdateNeeded: 'Update Recommended',
+      notConnected: 'Not Connected',
       done: 'Done'
     },
     sim: {
@@ -600,6 +641,13 @@ export const translations: Record<SupportedLocale, TranslationDictionary> = {
     flasher: {
       title: 'Kilas Arahin Firmware Flasher',
       subtitle: 'Flash or update your ESP32 board firmware directly in the browser over USB (Web Serial).',
+      compatMatrixTitle: 'Version & Compatibility Matrix',
+      pwaVersionLabel: 'Web App Version (PWA)',
+      firmwareReleaseLabel: 'Kilas Firmware Release',
+      protocolVersionLabel: 'GATT Protocol Version',
+      supportedBoardsLabel: 'Supported MCU Boards',
+      supportedBoardsDesc: 'ESP32 (WROOM/WROVER), ESP32-S3, ESP32-C3',
+      releaseChangelog: 'Features & Release Notes',
       settingsLinkTitle: 'Firmware Flasher & Updates',
       settingsLinkDesc: 'Flash your ESP32 board in 1-click directly via browser USB cable.',
       openFlasherBtn: 'Open Web Flasher',

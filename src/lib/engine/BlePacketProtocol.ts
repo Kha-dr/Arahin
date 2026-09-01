@@ -489,7 +489,7 @@ export class BlePacketProtocol {
   }
 
   /**
-   * Decodes incoming Hardware Descriptor Packet [0xAA, TypeByte, Width_H, Width_L, Height_H, Height_L]
+   * Decodes incoming Hardware Descriptor Packet [0xAA, TypeByte, Width_H, Width_L, Height_H, Height_L, (Opt) ProtoVer, FwMajor, FwMinor, FwPatch]
    */
   static decodeHardwareDescriptor(bytes: Uint8Array): HardwareDisplayDescriptor | null {
     if (!bytes || bytes.length < 2 || bytes[0] !== 0xAA) {
@@ -498,8 +498,22 @@ export class BlePacketProtocol {
 
     const typeCode = bytes[1];
     const known = HARDWARE_DISPLAY_TYPES[typeCode];
+
+    let protocolVersion = '1.0';
+    let firmwareVersion = '1.0.0';
+
+    if (bytes.length >= 10) {
+      protocolVersion = `${bytes[6]}.0`;
+      firmwareVersion = `${bytes[7]}.${bytes[8]}.${bytes[9]}`;
+    }
+
     if (known) {
-      return known;
+      return {
+        ...known,
+        protocolVersion,
+        firmwareVersion,
+        isCompatible: true
+      };
     }
 
     if (bytes.length >= 6) {
@@ -512,7 +526,10 @@ export class BlePacketProtocol {
         height,
         diameter: Math.min(width, height),
         displayName: `Custom Display (${width}×${height})`,
-        hasTouch: false
+        hasTouch: false,
+        protocolVersion,
+        firmwareVersion,
+        isCompatible: true
       };
     }
 
@@ -613,6 +630,9 @@ export interface HardwareDisplayDescriptor {
   diameter: number;
   displayName: string;
   hasTouch?: boolean;
+  protocolVersion?: string;
+  firmwareVersion?: string;
+  isCompatible?: boolean;
 }
 
 export const HARDWARE_DISPLAY_TYPES: Record<number, HardwareDisplayDescriptor> = {

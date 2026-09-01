@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import { t } from '$lib/stores/localeStore';
   import { appTheme, toggleTheme } from '$lib/stores/themeStore';
+  import { APP_VERSION, PROTOCOL_VERSION, TARGET_FIRMWARE_VERSION, FIRMWARE_RELEASE_INFO } from '$lib/config/versionConfig';
 
   interface DisplayPreset {
     id: string;
@@ -207,7 +208,10 @@
               <div class="preset-info">
                 <div class="preset-header-row">
                   <span class="preset-name">{preset.name}</span>
-                  <span class="res-tag">{preset.resolution}</span>
+                  <div class="preset-tags">
+                    <span class="version-tag">v{TARGET_FIRMWARE_VERSION}</span>
+                    <span class="res-tag">{preset.resolution}</span>
+                  </div>
                 </div>
                 <span class="preset-desc">{preset.description}</span>
               </div>
@@ -274,8 +278,43 @@
       </div>
     </div>
 
-    <!-- Right Column: Terminal Logs & Quick Guide -->
+    <!-- Right Column: Version Matrix, Terminal Logs & Quick Guide -->
     <div class="flasher-sidebar">
+      <!-- Version & Compatibility Matrix Card -->
+      <div class="matrix-card">
+        <div class="matrix-header">
+          <span class="material-symbols-outlined matrix-icon">verified</span>
+          <h3 class="matrix-title">{$t.flasher.compatMatrixTitle}</h3>
+        </div>
+        <div class="matrix-grid">
+          <div class="matrix-item">
+            <span class="m-label">{$t.flasher.pwaVersionLabel}</span>
+            <span class="m-val">v{APP_VERSION}</span>
+          </div>
+          <div class="matrix-item">
+            <span class="m-label">{$t.flasher.firmwareReleaseLabel}</span>
+            <span class="m-val highlight">v{TARGET_FIRMWARE_VERSION}</span>
+          </div>
+          <div class="matrix-item">
+            <span class="m-label">{$t.flasher.protocolVersionLabel}</span>
+            <span class="m-val">v{PROTOCOL_VERSION}</span>
+          </div>
+          <div class="matrix-item">
+            <span class="m-label">{$t.flasher.supportedBoardsLabel}</span>
+            <span class="m-val boards">{FIRMWARE_RELEASE_INFO.targetBoards.join(', ')}</span>
+          </div>
+        </div>
+        
+        <div class="matrix-features">
+          <span class="features-title">{$t.flasher.releaseChangelog} (v{TARGET_FIRMWARE_VERSION}):</span>
+          <ul class="features-list">
+            {#each FIRMWARE_RELEASE_INFO.features as feat}
+              <li>{feat}</li>
+            {/each}
+          </ul>
+        </div>
+      </div>
+
       <!-- Live Web Serial Terminal -->
       <div class="terminal-card">
         <div class="terminal-header">
@@ -460,8 +499,24 @@
     font-weight: 700;
   }
 
+  .preset-tags {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .version-tag {
+    font-size: 0.70rem;
+    font-weight: 800;
+    padding: 1px 6px;
+    background: rgba(0, 229, 255, 0.12);
+    border-radius: 4px;
+    color: var(--md-sys-color-primary);
+    font-family: monospace;
+  }
+
   .res-tag {
-    font-size: 0.72rem;
+    font-size: 0.70rem;
     font-weight: 800;
     padding: 1px 6px;
     background: var(--md-sys-color-surface-container-highest);
@@ -582,6 +637,93 @@
     display: flex;
     flex-direction: column;
     gap: 16px;
+  }
+
+  .matrix-card {
+    background: var(--md-sys-color-surface-container);
+    border: 1px solid var(--md-sys-color-primary);
+    border-radius: var(--md-shape-corner-extra-large);
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .matrix-header {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--md-sys-color-primary);
+  }
+
+  .matrix-icon {
+    font-size: 20px;
+  }
+
+  .matrix-title {
+    font-size: 0.92rem;
+    font-weight: 700;
+    margin: 0;
+  }
+
+  .matrix-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+    background: var(--md-sys-color-surface-container-highest);
+    border-radius: var(--md-shape-corner-medium);
+    padding: 10px 12px;
+  }
+
+  .matrix-item {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .m-label {
+    font-size: 0.70rem;
+    color: var(--md-sys-color-on-surface-variant);
+    font-weight: 500;
+  }
+
+  .m-val {
+    font-size: 0.82rem;
+    font-weight: 700;
+    font-family: monospace;
+    color: var(--md-sys-color-on-surface);
+  }
+
+  .m-val.highlight {
+    color: var(--md-sys-color-primary);
+  }
+
+  .m-val.boards {
+    grid-column: span 2;
+    font-size: 0.74rem;
+    font-family: inherit;
+    color: var(--md-sys-color-on-surface-variant);
+  }
+
+  .matrix-features {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 0.76rem;
+  }
+
+  .features-title {
+    font-weight: 700;
+    color: var(--md-sys-color-on-surface);
+  }
+
+  .features-list {
+    margin: 0;
+    padding-left: 16px;
+    color: var(--md-sys-color-on-surface-variant);
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
   }
 
   .terminal-card {

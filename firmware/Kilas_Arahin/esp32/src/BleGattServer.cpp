@@ -9,15 +9,20 @@ class ServerCallbacks : public NimBLEServerCallbacks {
     BleGattServer::deviceConnected = true;
     Serial.println("[BLE] Client Connected!");
 
-    // Publish Hardware Descriptor on connection
+    // Publish Hardware & Firmware Descriptor on connection (Opcode 0xAA)
+    // [0xAA, DisplayTarget, Width_H, Width_L, Height_H, Height_L, ProtocolVer, FwMajor, FwMinor, FwPatch]
     if (BleGattServer::pControlChar) {
-      uint8_t desc[6];
+      uint8_t desc[10];
       desc[0] = 0xAA;
-      desc[1] = ACTIVE_DISPLAY_TARGET; // 0=GC9A01_ROUND, 1=SSD1306_OLED, 2=ST7789_RECT
+      desc[1] = ACTIVE_DISPLAY_TARGET;
       desc[2] = (SCREEN_DEFAULT_WIDTH >> 8) & 0xFF;
       desc[3] = SCREEN_DEFAULT_WIDTH & 0xFF;
       desc[4] = (SCREEN_DEFAULT_HEIGHT >> 8) & 0xFF;
       desc[5] = SCREEN_DEFAULT_HEIGHT & 0xFF;
+      desc[6] = KILAS_PROTOCOL_VERSION;
+      desc[7] = KILAS_FW_VERSION_MAJOR;
+      desc[8] = KILAS_FW_VERSION_MINOR;
+      desc[9] = KILAS_FW_VERSION_PATCH;
       BleGattServer::pControlChar->setValue(desc, sizeof(desc));
       BleGattServer::pControlChar->notify();
     }

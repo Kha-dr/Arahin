@@ -3,6 +3,15 @@
 #include <Arduino.h>
 
 // ============================================================================
+// FIRMWARE & PROTOCOL SEMANTIC VERSIONING
+// ============================================================================
+#define KILAS_FIRMWARE_VERSION_STR     "1.0.0"
+#define KILAS_PROTOCOL_VERSION         0x01  // Protocol v1.0
+#define KILAS_FW_VERSION_MAJOR         1
+#define KILAS_FW_VERSION_MINOR         0
+#define KILAS_FW_VERSION_PATCH         0
+
+// ============================================================================
 // HARDWARE DISPLAY TARGET SELECTION
 // ============================================================================
 // Uncomment ONE display target below:
