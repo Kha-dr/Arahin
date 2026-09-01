@@ -1,0 +1,6 @@
+[submodule "hardware/esp32"]
+	path = hardware/esp32
+	url = https://github.com/khad1r/arahin-esp32.git
+[submodule "hardware/zeppos"]
+	path = hardware/zeppos
+	url = https://github.com/khad1r/arahin-zeppos.git
