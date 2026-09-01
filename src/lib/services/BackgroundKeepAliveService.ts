@@ -18,6 +18,20 @@ export class BackgroundKeepAliveService {
   private static readonly SILENT_WAV_BASE64 =
     'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBAAAAABAAEARKwAAIhYAQACABAAZGF0YQQAAAAAAP8A/w==';
 
+  private static readonly MANEUVER_SYMBOLS: Record<string, string> = {
+    TURN_LEFT: '↰ Turn Left',
+    TURN_RIGHT: '↱ Turn Right',
+    TURN_SLIGHT_LEFT: '↖ Slight Left',
+    TURN_SLIGHT_RIGHT: '↗ Slight Right',
+    TURN_SHARP_LEFT: '⮢ Sharp Left',
+    TURN_SHARP_RIGHT: '⮣ Sharp Right',
+    UTURN_LEFT: '⮌ U-Turn',
+    UTURN_RIGHT: '⮍ U-Turn',
+    STRAIGHT: '↑ Straight',
+    ROUNDABOUT: '⭮ Roundabout',
+    DESTINATION: '📍 Arrive at Destination'
+  };
+
   /**
    * Starts the background audio keep-alive session and sets up MediaSession metadata.
    */
@@ -81,9 +95,9 @@ export class BackgroundKeepAliveService {
 
     if (!currentStep) {
       navigator.mediaSession.metadata = new MediaMetadata({
-        title: 'Arahin Kilas Navigation',
+        title: 'Kilas Arahin Navigation',
         artist: 'Kilas Connected & Streaming',
-        album: 'Arahin Kilas HUD'
+        album: 'Kilas Arahin HUD'
       });
       return;
     }
@@ -93,26 +107,12 @@ export class BackgroundKeepAliveService {
       ? currentStep.streetName.replace(/^(Head|Turn left onto|Turn right onto|Belok kiri ke|Belok kanan ke|Belok kiri|Belok kanan|Belok sedikit ke kiri|Belok sedikit ke kanan|Putar balik|Masuk ke|Ambil jalur ke|Tiba di|Continue onto|Take the ramp onto|Arrive at destination|Head towards destination|ke arah|menuju ke|menuju|ke|Ke)\s+/i, '').trim()
       : 'Continue along route';
 
-    const maneuverSymbols: Record<string, string> = {
-      TURN_LEFT: '↰ Turn Left',
-      TURN_RIGHT: '↱ Turn Right',
-      TURN_SLIGHT_LEFT: '↖ Slight Left',
-      TURN_SLIGHT_RIGHT: '↗ Slight Right',
-      TURN_SHARP_LEFT: '⮢ Sharp Left',
-      TURN_SHARP_RIGHT: '⮣ Sharp Right',
-      UTURN_LEFT: '⮌ U-Turn',
-      UTURN_RIGHT: '⮍ U-Turn',
-      STRAIGHT: '↑ Straight',
-      ROUNDABOUT: '⭮ Roundabout',
-      DESTINATION: '📍 Arrive at Destination'
-    };
-
-    const symbol = maneuverSymbols[currentStep.maneuver] || '↑ Proceed';
+    const symbol = BackgroundKeepAliveService.MANEUVER_SYMBOLS[currentStep.maneuver] || '↑ Proceed';
 
     navigator.mediaSession.metadata = new MediaMetadata({
       title: `[ ${distStr} ] ${cleanStreet}`,
-      artist: `${symbol} • Arahin Kilas Active`,
-      album: 'Arahin Kilas BLE Connected'
+      artist: `${symbol} • Kilas Arahin Active`,
+      album: 'Kilas Arahin BLE Connected'
     });
   }
 
@@ -122,19 +122,17 @@ export class BackgroundKeepAliveService {
     }
 
     navigator.mediaSession.metadata = new MediaMetadata({
-      title: 'Arahin Kilas Navigation',
+      title: 'Kilas Arahin Navigation',
       artist: 'Kilas Active & Streaming',
       album: 'Transmitting in background'
     });
 
-    // Provide dummy media action handlers to keep media controls responsive
+    // Provide media action handlers to keep media controls responsive
     try {
       navigator.mediaSession.setActionHandler('play', () => {
         if (this.audioElement) this.audioElement.play().catch(() => {});
       });
-      navigator.mediaSession.setActionHandler('pause', () => {
-        // Prevent accidental pause from notification to keep GPS alive
-      });
+      navigator.mediaSession.setActionHandler('pause', () => {});
     } catch {
       // Some browsers don't support all media actions
     }

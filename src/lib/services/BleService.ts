@@ -133,9 +133,10 @@ export class BleService {
     this.updateMetrics({ status: 'connecting', lastError: null });
 
     try {
-      // Filter for Arahin Kilas HUD devices or accept all devices with Arahin Service UUID
+      // Filter for Kilas Arahin HUD devices or accept all devices with Arahin Service UUID
       const device = await this.navBluetooth.requestDevice({
         filters: [
+          { namePrefix: 'Kilas Arahin' },
           { namePrefix: 'Arahin Kilas' },
           { namePrefix: 'Kilas' },
           { namePrefix: 'Arahin' },
@@ -240,7 +241,7 @@ export class BleService {
         status: 'connected',
         device: {
           id: this.device.id,
-          name: this.device.name || 'Arahin Kilas',
+          name: this.device.name || 'Kilas Arahin',
           hardware: hardwareDesc
         },
         lastError: null
@@ -435,13 +436,20 @@ export class BleService {
   }
 
   /**
-   * Registers a callback for incoming touch gesture events from physical hardware.
+   * Registers a callback for incoming hardware input signal events (Handlebar Buttons, Dials, Touch).
    */
-  setOnTouchGesture(handler: (gesture: number, x: number, y: number) => void): void {
-    this.onTouchGesture = handler;
+  setOnSignal(handler: (signal: number, param1: number, param2: number) => void): void {
+    this.onSignalHandler = handler;
   }
 
-  private onTouchGesture: ((gesture: number, x: number, y: number) => void) | null = null;
+  /**
+   * Compatibility alias for touch gesture events.
+   */
+  setOnTouchGesture(handler: (signal: number, param1: number, param2: number) => void): void {
+    this.setOnSignal(handler);
+  }
+
+  private onSignalHandler: ((signal: number, param1: number, param2: number) => void) | null = null;
 
   private handleControlNotification(bytes: Uint8Array): void {
     if (bytes.length === 0) return;
@@ -454,15 +462,15 @@ export class BleService {
           ...m,
           device: m.device
             ? { ...m.device, hardware: decoded }
-            : { id: 'kilas_hw', name: 'Arahin Kilas', hardware: decoded }
+            : { id: 'kilas_hw', name: 'Kilas Arahin', hardware: decoded }
         }));
       }
     }
-    // 0xBB: Touch Event Packet
+    // 0xBB: Input Signal / Touch Event Packet
     else if (bytes[0] === 0xBB) {
-      const touch = BlePacketProtocol.decodeTouchEvent(bytes);
-      if (touch && this.onTouchGesture) {
-        this.onTouchGesture(touch.gesture, touch.x, touch.y);
+      const packet = BlePacketProtocol.decodeSignalPacket(bytes);
+      if (packet && this.onSignalHandler) {
+        this.onSignalHandler(packet.signal, packet.param1, packet.param2);
       }
     }
   }

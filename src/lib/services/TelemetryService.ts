@@ -1,13 +1,12 @@
+import { writable } from 'svelte/store';
 import type { LatLng, TelemetryData } from '../engine/types';
 import { GeoMath } from '../engine/GeoMath';
 import { wakeLockService } from './WakeLockService';
 import { backgroundKeepAliveService } from './BackgroundKeepAliveService';
 
-type TelemetryListener = (data: TelemetryData) => void;
-
 export class TelemetryService {
   private data: TelemetryData = {
-    currentLocation: null, // Clean state: Acquired from hardware GPS
+    currentLocation: null,
     heading: 0,
     speed: null,
     accuracy: null,
@@ -17,26 +16,21 @@ export class TelemetryService {
     simulationProgress: 0
   };
 
-  private listeners: Set<TelemetryListener> = new Set();
+  private store = writable<TelemetryData>(this.data);
+  public subscribe = this.store.subscribe;
+
   private watchId: number | null = null;
   private orientationHandler: ((event: Event) => void) | null = null;
   private simulationTimer: number | null = null;
 
   constructor() {
-    // Automatically query real device GPS on startup if available in browser
     if (typeof window !== 'undefined' && navigator.geolocation) {
       this.getCurrentGpsLocation().catch(() => {});
     }
   }
 
-  subscribe(listener: TelemetryListener): () => void {
-    this.listeners.add(listener);
-    listener(this.data);
-    return () => this.listeners.delete(listener);
-  }
-
   private notify() {
-    this.listeners.forEach((listener) => listener({ ...this.data }));
+    this.store.set({ ...this.data });
   }
 
   /**
@@ -96,11 +90,8 @@ export class TelemetryService {
     this.data.isTracking = true;
     this.notify();
 
-    // Prevent device screen from sleeping & prevent Chrome from throttling memory
     wakeLockService.request().catch(() => {});
     backgroundKeepAliveService.start().catch(() => {});
-
-    // Query immediate position first
     this.getCurrentGpsLocation().catch(() => {});
 
     this.watchId = navigator.geolocation.watchPosition(
@@ -184,10 +175,8 @@ export class TelemetryService {
     this.data.simulationSpeed = speedKmh;
     this.data.speed = speedKmh;
 
-    // Prevent device screen from sleeping & prevent Chrome from throttling memory
     wakeLockService.request().catch(() => {});
 
-    // Calculate cumulative segment distances
     const distances: number[] = [0];
     let totalDistance = 0;
     for (let i = 0; i < routePoints.length - 1; i++) {
@@ -206,24 +195,22 @@ export class TelemetryService {
     this.notify();
 
     let lastTime = Date.now();
-    const TICK_INTERVAL_MS = 25; // 40 FPS for ultra-smooth fluid simulation
+    const TICK_INTERVAL_MS = 25; // 40 FPS
 
     this.simulationTimer = window.setInterval(() => {
       const now = Date.now();
       const dt = Math.min(0.1, (now - lastTime) / 1000);
       lastTime = now;
 
-      // Speed in meters per second
       const speedMs = (this.data.simulationSpeed * 1000) / 3600;
       currentDistance += speedMs * dt;
 
       if (currentDistance >= totalDistance) {
-        currentDistance = 0; // Loop simulation
+        currentDistance = 0;
       }
 
       this.data.simulationProgress = currentDistance / totalDistance;
 
-      // Find current active segment
       let segIdx = 0;
       while (segIdx < distances.length - 2 && distances[segIdx + 1] < currentDistance) {
         segIdx++;
@@ -234,14 +221,12 @@ export class TelemetryService {
       const segLength = segEndDist - segStartDist;
       const frac = segLength > 0 ? (currentDistance - segStartDist) / segLength : 0;
 
-      // Continuous position interpolation along active road segment
       this.data.currentLocation = GeoMath.interpolate(
         routePoints[segIdx],
         routePoints[segIdx + 1],
         Math.min(1.0, Math.max(0.0, frac))
       );
 
-      // Current road segment tangent bearing
       const currentSegmentBearing = GeoMath.calculateBearing(
         routePoints[segIdx],
         routePoints[segIdx + 1]
@@ -249,7 +234,6 @@ export class TelemetryService {
 
       let targetHeading = currentSegmentBearing;
 
-      // Only blend when within the immediate 2.5m turn transition zone of the corner vertex
       const distToSegmentEnd = segEndDist - currentDistance;
       if (distToSegmentEnd < 2.5 && segIdx < routePoints.length - 2) {
         const nextSegmentBearing = GeoMath.calculateBearing(
@@ -260,7 +244,6 @@ export class TelemetryService {
         targetHeading = GeoMath.lerpAngle(currentSegmentBearing, nextSegmentBearing, blendFactor);
       }
 
-      // Smooth realistic vehicle angular damping (turning follows the road without premature turning)
       currentHeading = GeoMath.lerpAngle(currentHeading, targetHeading, dt * 8.0);
       this.data.heading = Math.round(currentHeading);
 

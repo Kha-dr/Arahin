@@ -18,37 +18,23 @@ HardwareControlState PacketParser::control = {
 
 void PacketParser::detokenizeStreetName(const uint8_t* bytes, size_t len, char* outStr, size_t maxLen) {
   if (len == 0 || maxLen == 0) {
-    outStr[0] = '\0';
+    if (maxLen > 0) outStr[0] = '\0';
     return;
   }
 
-  uint8_t first = bytes[0];
-  const char* prefix = nullptr;
+  static const char* const PREFIXES[] = {
+    "Jl. ", "Jalan ", "St ", "Ave ", "Rd ", "Gg. ", "Blvd ", "Tol "
+  };
 
-  switch (first) {
-    case 0xE0: prefix = "Jl. "; break;
-    case 0xE1: prefix = "Jalan "; break;
-    case 0xE2: prefix = "St "; break;
-    case 0xE3: prefix = "Ave "; break;
-    case 0xE4: prefix = "Rd "; break;
-    case 0xE5: prefix = "Gg. "; break;
-    case 0xE6: prefix = "Blvd "; break;
-    case 0xE7: prefix = "Tol "; break;
-    default: prefix = nullptr; break;
+  const char* prefix = "";
+  size_t startOffset = 0;
+
+  if (bytes[0] >= 0xE0 && bytes[0] <= 0xE7) {
+    prefix = PREFIXES[bytes[0] - 0xE0];
+    startOffset = 1;
   }
 
-  if (prefix != nullptr) {
-    size_t pLen = strlen(prefix);
-    strncpy(outStr, prefix, maxLen - 1);
-    size_t rem = len - 1;
-    size_t copyBytes = (rem < (maxLen - 1 - pLen)) ? rem : (maxLen - 1 - pLen);
-    memcpy(outStr + pLen, bytes + 1, copyBytes);
-    outStr[pLen + copyBytes] = '\0';
-  } else {
-    size_t copyBytes = (len < maxLen - 1) ? len : maxLen - 1;
-    memcpy(outStr, bytes, copyBytes);
-    outStr[copyBytes] = '\0';
-  }
+  snprintf(outStr, maxLen, "%s%.*s", prefix, (int)(len - startOffset), (const char*)(bytes + startOffset));
 }
 
 void PacketParser::parseVectorPacket(const uint8_t* data, size_t length) {

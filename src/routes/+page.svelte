@@ -60,12 +60,12 @@
         </span>
       </button>
 
-      <!-- Bluetooth Arahin Kilas Button -->
+      <!-- Bluetooth Kilas Arahin Button -->
       <button
         class="m3-ble-chip status-{$bleMetrics.status}"
         on:click={() => (isBleOpen = true)}
         title={$bleMetrics.status === 'connected' ? `${$t.ble.connected}: ${$bleMetrics.device?.name}` : $t.ble.scanConnect}
-        aria-label="Arahin Kilas Bluetooth Connection"
+        aria-label="Kilas Arahin Bluetooth Connection"
       >
         <span class="material-symbols-outlined ble-icon">
           {#if $bleMetrics.status === 'connected'}

@@ -247,11 +247,11 @@ export const translations: Record<SupportedLocale, TranslationDictionary> = {
       dispatchMode: 'Mode Pengiriman',
       compression: 'Kompresi',
       quickGuide: 'Panduan Singkat Bluetooth',
-      guideTurnOn: 'Nyalakan display Arahin Kilas Anda (iklan sebagai Arahin Kilas).',
+      guideTurnOn: 'Nyalakan display Kilas Arahin Anda (iklan sebagai Kilas Arahin).',
       guideScan: 'Klik Pindai & Sambungkan Kilas dan pilih perangkat dari popup browser.',
       guideAndroid: 'Android & PC: Didukung langsung di Google Chrome & Edge melalui HTTPS.',
       guideIos: 'iPhone / iOS: Web Bluetooth membutuhkan browser gratis Bluefy.',
-      modalTitle: 'Display Arahin Kilas'
+      modalTitle: 'Display Kilas Arahin'
     },
     hud: {
       vectorPreview: 'Pratinjau Vektor HUD',
@@ -298,7 +298,7 @@ export const translations: Record<SupportedLocale, TranslationDictionary> = {
       langId: 'Bahasa Indonesia 🇮🇩',
       langEn: 'English 🇬🇧',
       colorPalette: 'Palet Warna HUD',
-      colorPaletteHelper: 'Pilih tema optik HUD dengan kontras tinggi (tersinkronisasi langsung ke Arahin Kilas via Bluetooth).',
+      colorPaletteHelper: 'Pilih tema optik HUD dengan kontras tinggi (tersinkronisasi langsung ke Kilas Arahin via Bluetooth).',
       boundaryGeo: 'Geometri Batas HUD',
       boundaryHelper: 'Pilih bentuk pembatas tampilan vektor.',
       circularHud: 'HUD Bulat',
@@ -330,14 +330,14 @@ export const translations: Record<SupportedLocale, TranslationDictionary> = {
       tbtOpacityHelper: 'Kegelapan latar belakang penutup tanda kompas bawah.',
       intersectionsToggle: 'Persimpangan Jalan Nyata (Crossroads)',
       intersectionsHelper: 'Merender cabang jalan samping dan persimpangan nyata dari data OpenStreetMap.',
-      kilasConn: 'Koneksi Arahin Kilas',
+      kilasConn: 'Koneksi Kilas Arahin',
       kilasConnConnected: 'Tersambung ke',
-      kilasPairing: 'Menyandingkan dengan Arahin Kilas...',
+      kilasPairing: 'Menyandingkan dengan Kilas Arahin...',
       kilasReconnecting: 'Menyambung ulang ke Kilas...',
       kilasUnsupported: 'Web Bluetooth tidak didukung pada browser ini',
-      kilasDisconnected: 'Tidak ada perangkat Arahin Kilas tersambung',
+      kilasDisconnected: 'Tidak ada perangkat Kilas Arahin tersambung',
       kilasBrightness: 'Kecerahan Lampu Latar Kilas',
-      kilasBrightnessHelper: 'Mengatur PWM kecerahan layar Arahin Kilas secara real-time via Bluetooth.',
+      kilasBrightnessHelper: 'Mengatur PWM kecerahan layar Kilas Arahin secara real-time via Bluetooth.',
       bleArch: 'Arsitektur Transmisi BLE',
       bleArchHelper: 'Pilih model pengiriman BLE: 3 karakteristik GATT terpisah (universal tanpa fragmentasi) vs 1 frame gabungan.',
       ble3x: '3x GATT Chars',
@@ -390,7 +390,7 @@ export const translations: Record<SupportedLocale, TranslationDictionary> = {
       clearAll: 'Hapus Semua'
     },
     flasher: {
-      title: 'Flasher Firmware Arahin Kilas',
+      title: 'Flasher Firmware Kilas Arahin',
       subtitle: 'Flash atau perbarui firmware board ESP32 langsung dari browser via USB (Web Serial).',
       settingsLinkTitle: 'Flasher & Pembaruan Firmware',
       settingsLinkDesc: 'Flash board ESP32 Anda dalam 1-klik langsung via kabel USB browser.',
@@ -411,7 +411,7 @@ export const translations: Record<SupportedLocale, TranslationDictionary> = {
       backToNav: 'Kembali ke Navigasi'
     },
     pwa: {
-      bannerTitle: 'Pasang Aplikasi Arahin Kilas',
+      bannerTitle: 'Pasang Aplikasi Kilas Arahin',
       bannerDesc: 'Pasang aplikasi di layar utama untuk navigasi layar penuh yang lebih cepat dan lancar di jalan.',
       installBtn: 'Pasang Sekarang',
       laterBtn: 'Nanti',
@@ -455,11 +455,11 @@ export const translations: Record<SupportedLocale, TranslationDictionary> = {
       dispatchMode: 'Dispatch Mode',
       compression: 'Compression',
       quickGuide: 'Bluetooth Quick Guide',
-      guideTurnOn: 'Turn on your Arahin Kilas display (advertising as Arahin Kilas).',
+      guideTurnOn: 'Turn on your Kilas Arahin display (advertising as Kilas Arahin).',
       guideScan: 'Click Scan & Connect Kilas and select your device from the browser popup.',
       guideAndroid: 'Android & PC: Supported natively in Google Chrome & Edge over HTTPS.',
       guideIos: 'iPhone / iOS: Web Bluetooth requires the free Bluefy browser.',
-      modalTitle: 'Arahin Kilas Display'
+      modalTitle: 'Kilas Arahin Display'
     },
     hud: {
       vectorPreview: 'HUD Vector Preview',
@@ -506,7 +506,7 @@ export const translations: Record<SupportedLocale, TranslationDictionary> = {
       langId: 'Bahasa Indonesia 🇮🇩',
       langEn: 'English 🇬🇧',
       colorPalette: 'HUD Color Palette',
-      colorPaletteHelper: 'Select high-visibility HUD optical theme (synced live to Arahin Kilas over Bluetooth).',
+      colorPaletteHelper: 'Select high-visibility HUD optical theme (synced live to Kilas Arahin over Bluetooth).',
       boundaryGeo: 'HUD Boundary Geometry',
       boundaryHelper: 'Select vector clipping boundary shape.',
       circularHud: 'Circular HUD',
@@ -538,14 +538,14 @@ export const translations: Record<SupportedLocale, TranslationDictionary> = {
       tbtOpacityHelper: 'Backdrop darkness covering the lower compass ticks and range rings.',
       intersectionsToggle: 'Real Road Intersections (Crossroads)',
       intersectionsHelper: 'Renders actual intersecting cross streets and side roads from OpenStreetMap topology.',
-      kilasConn: 'Arahin Kilas Connection',
+      kilasConn: 'Kilas Arahin Connection',
       kilasConnConnected: 'Connected to',
-      kilasPairing: 'Pairing with Arahin Kilas...',
+      kilasPairing: 'Pairing with Kilas Arahin...',
       kilasReconnecting: 'Reconnecting to Kilas...',
       kilasUnsupported: 'Web Bluetooth not supported on this browser',
-      kilasDisconnected: 'No Arahin Kilas hardware connected',
-      kilasBrightness: 'Arahin Kilas Backlight Brightness',
-      kilasBrightnessHelper: 'Adjusts Arahin Kilas display backlight PWM in real-time over Bluetooth.',
+      kilasDisconnected: 'No Kilas Arahin hardware connected',
+      kilasBrightness: 'Kilas Arahin Backlight Brightness',
+      kilasBrightnessHelper: 'Adjusts Kilas Arahin display backlight PWM in real-time over Bluetooth.',
       bleArch: 'BLE Transmission Architecture',
       bleArchHelper: 'Select Bluetooth Low Energy dispatch model: 3 separate GATT characteristics vs 1 unified combined frame.',
       ble3x: '3x GATT Chars',
@@ -598,7 +598,7 @@ export const translations: Record<SupportedLocale, TranslationDictionary> = {
       clearAll: 'Clear All'
     },
     flasher: {
-      title: 'Arahin Kilas Firmware Flasher',
+      title: 'Kilas Arahin Firmware Flasher',
       subtitle: 'Flash or update your ESP32 board firmware directly in the browser over USB (Web Serial).',
       settingsLinkTitle: 'Firmware Flasher & Updates',
       settingsLinkDesc: 'Flash your ESP32 board in 1-click directly via browser USB cable.',
@@ -619,7 +619,7 @@ export const translations: Record<SupportedLocale, TranslationDictionary> = {
       backToNav: 'Back to Navigation'
     },
     pwa: {
-      bannerTitle: 'Install Arahin Kilas App',
+      bannerTitle: 'Install Kilas Arahin App',
       bannerDesc: 'Install on your home screen for faster, fullscreen, distraction-free motorcycle navigation.',
       installBtn: 'Install Now',
       laterBtn: 'Later',

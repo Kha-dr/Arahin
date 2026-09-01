@@ -97,13 +97,19 @@ export const currentRoute = writable<RouteInfo | null>(null);
 export const isLoadingRoute = writable<boolean>(false);
 export const routeError = writable<string | null>(null);
 
-// Look-Ahead Route Preview State (Scrub forward +150m..+1500m on swipe up, pan back on swipe down, re-center on double tap)
+// Look-Ahead Route Preview State (Pure Auto Scale-Aware Viewport Scrubbing)
 export const lookAheadOffset = writable<number>(0);
 let lookAheadTimeout: any = null;
 
 export function stepLookAhead(forward: boolean) {
+  const config = get(hudConfig);
+  const radiusPx = (config.shape === 'cube' ? (config.width || 240) : (config.diameter || 240)) / 2;
+  const scale = Math.max(0.5, config.scaleFactor || 2.0);
+  // Pure Auto Step: Exactly 50% of the visible viewport in meters (e.g. 30m at 2.0 px/m)
+  const dynamicStepMeters = Math.max(10, Math.round((radiusPx / scale) * 0.5));
+
   lookAheadOffset.update((curr) => {
-    const next = forward ? Math.min(1500, curr + 150) : Math.max(0, curr - 150);
+    const next = forward ? Math.min(2500, curr + dynamicStepMeters) : Math.max(0, curr - dynamicStepMeters);
     if (lookAheadTimeout) clearTimeout(lookAheadTimeout);
     if (next > 0) {
       lookAheadTimeout = setTimeout(() => {
@@ -524,16 +530,35 @@ if (typeof window !== 'undefined') {
     }
   });
 
-  // Touchscreen Gesture Dispatch Listener from Physical Display
-  bleService.setOnTouchGesture((gesture) => {
-    if (gesture === 0x01) { // SINGLE_TAP: Toggle TBT / Lane card
+  // Global Hardware Input Signal Dispatch Listener from Physical Display / Handlebar Controls
+  bleService.setOnTouchGesture((signal, param1) => {
+    if (signal === 0x01) { // TOGGLE_TBT: Toggle TBT / Lane card
       hudConfig.update((c) => ({ ...c, showTurnByTurn: !(c.showTurnByTurn ?? true) }));
-    } else if (gesture === 0x02) { // DOUBLE_TAP: Instant Re-Center to live GPS
+    } else if (signal === 0x02) { // RECENTER_GPS: Instant Re-Center to live GPS
       resetLookAhead();
-    } else if (gesture === 0x05) { // SWIPE_UP: Look Ahead Forward (+150m)
+    } else if (signal === 0x05) { // LOOK_AHEAD_FORWARD: Auto Scale-Aware Forward Scrub
       stepLookAhead(true);
-    } else if (gesture === 0x06) { // SWIPE_DOWN: Pan Back (-150m)
+    } else if (signal === 0x06) { // LOOK_AHEAD_BACK: Auto Scale-Aware Pan Back
       stepLookAhead(false);
+    } else if (signal === 0x08) { // CYCLE_THEME: Cycle 5 optical color themes
+      const themes: ('white' | 'cyan' | 'amber' | 'emerald' | 'monochrome')[] = [
+        'white', 'cyan', 'amber', 'emerald', 'monochrome'
+      ];
+      hudConfig.update((c) => {
+        const currentIdx = themes.indexOf(c.colorTheme || 'white');
+        const nextTheme = themes[(currentIdx + 1) % themes.length];
+        return { ...c, colorTheme: nextTheme };
+      });
+    } else if (signal === 0x09) { // STEP_BRIGHTNESS: Step or set screen brightness
+      if (param1 > 0 && param1 <= 100) {
+        hudConfig.update((c) => ({ ...c, brightness: param1 }));
+      } else {
+        hudConfig.update((c) => {
+          const current = c.brightness || 100;
+          const next = current <= 25 ? 100 : (current <= 50 ? 25 : (current <= 75 ? 50 : 75));
+          return { ...c, brightness: next };
+        });
+      }
     }
   });
 }

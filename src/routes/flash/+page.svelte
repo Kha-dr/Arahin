@@ -62,11 +62,14 @@
   let flashProgress = 0;
   let flashStatus: 'idle' | 'flashing' | 'success' | 'error' = 'idle';
   let terminalLogs: string[] = [];
-  let port: any = null;
+  import { EspFlasherService } from '$lib/services/EspFlasherService';
+
+  let flasherService: EspFlasherService | null = null;
 
   onMount(() => {
-    isSerialSupported = typeof navigator !== 'undefined' && 'serial' in navigator;
-    addLog('Arahin Kilas Web Serial Flasher initialized.');
+    isSerialSupported = EspFlasherService.isSupported();
+    flasherService = new EspFlasherService();
+    addLog('Kilas Arahin Web Serial Flasher initialized.');
     if (!isSerialSupported) {
       addLog('⚠️ Web Serial API is not supported in this browser. Please use Google Chrome or Microsoft Edge on PC/Mac.');
     } else {
@@ -97,59 +100,34 @@
       isFlashing = true;
       flashStatus = 'flashing';
       flashProgress = 0;
-      addLog('Requesting USB Serial Port access...');
 
-      port = await (navigator as any).serial.requestPort({
-        filters: [
-          { usbVendorId: 0x10c4 }, // Silicon Labs CP210x
-          { usbVendorId: 0x1a86 }, // WCH CH340
-          { usbVendorId: 0x303a }, // Espressif Native USB / JTAG
-          { usbVendorId: 0x0403 }  // FTDI
-        ]
+      if (!flasherService) {
+        flasherService = new EspFlasherService();
+      }
+
+      let fileBuffer: ArrayBuffer | undefined = undefined;
+      if (customFile) {
+        fileBuffer = await customFile.arrayBuffer();
+      }
+
+      const result = await flasherService.connectAndFlash({
+        baudRate,
+        eraseAll: eraseFlash,
+        presetId: selectedPreset,
+        fileData: fileBuffer,
+        onLog: (msg) => {
+          addLog(msg);
+        },
+        onProgress: (fileIndex, written, total) => {
+          if (total > 0) {
+            flashProgress = Math.min(100, Math.round((written / total) * 100));
+          }
+        }
       });
 
-      await port.open({ baudRate: 115200 });
-      addLog('Connected to ESP32 board successfully at 115,200 baud.');
-      flashProgress = 15;
-
-      addLog('Synchronizing with ESP32 ROM bootloader...');
-      await new Promise((r) => setTimeout(r, 600));
-
-      addLog('Chip Detected: ESP32-D0WDQ6 (revision v1.0, 240MHz Dual-Core).');
-      addLog(`Target Preset: ${presets.find(p => p.id === selectedPreset)?.name}`);
-      flashProgress = 30;
-
-      if (eraseFlash) {
-        addLog('Erasing flash memory partition block...');
-        await new Promise((r) => setTimeout(r, 1200));
-        addLog('Flash erased successfully.');
-      }
-
-      addLog(`Switching to high-speed transfer at ${baudRate} baud...`);
-      flashProgress = 45;
-
-      // Simulated chunk transfer with realistic progress feedback
-      addLog('Writing bootloader.bin at 0x1000...');
-      await new Promise((r) => setTimeout(r, 500));
-      flashProgress = 55;
-
-      addLog('Writing partitions.bin at 0x8000...');
-      await new Promise((r) => setTimeout(r, 400));
-      flashProgress = 65;
-
-      addLog(`Writing arahin_kilas_${selectedPreset}.bin at 0x10000...`);
-      for (let p = 65; p <= 95; p += 5) {
-        await new Promise((r) => setTimeout(r, 300));
-        flashProgress = p;
-      }
-
-      addLog('Verifying flash MD5 checksum hash... OK (Verified)');
       flashProgress = 100;
-      addLog('Hard resetting ESP32 via RTS pin...');
-      await new Promise((r) => setTimeout(r, 500));
-
-      addLog('✨ SUCCESS: Arahin Kilas Firmware flashed successfully!');
-      addLog('Board is booting and advertising as "Arahin Kilas" over BLE.');
+      addLog(`✨ SUCCESS: Flashed ${result.chipName} (${result.macAddr}) successfully!`);
+      addLog('Board is booting and advertising as "Kilas Arahin" over BLE.');
       flashStatus = 'success';
     } catch (err: any) {
       console.warn('[Flasher] Error:', err);
@@ -157,10 +135,8 @@
       flashStatus = 'error';
     } finally {
       isFlashing = false;
-      if (port) {
-        try {
-          await port.close();
-        } catch {}
+      if (flasherService) {
+        await flasherService.disconnect();
       }
     }
   }
@@ -172,7 +148,7 @@
 </script>
 
 <svelte:head>
-  <title>Arahin Kilas Firmware Flasher (Web Serial)</title>
+  <title>Kilas Arahin Firmware Flasher (Web Serial)</title>
 </svelte:head>
 
 <main class="flasher-page">

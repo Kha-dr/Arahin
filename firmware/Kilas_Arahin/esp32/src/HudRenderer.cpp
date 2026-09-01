@@ -1,6 +1,6 @@
 #include "HudRenderer.h"
 #include "BleGattServer.h"
-#include "TouchDriver.h"
+#include "../KilasArahin.h"
 
 TFT_eSPI HudRenderer::tft = TFT_eSPI();
 TFT_eSprite HudRenderer::sprite = TFT_eSprite(&tft);
@@ -215,10 +215,10 @@ void HudRenderer::renderFrame() {
   drawTbtCard(pal, w, h);
 
   // 8. Look-Ahead Route Scrubber Indicator (Top Pill Badge)
-  TouchDriver::updateLookAheadTimeout();
-  if (TouchDriver::lookAheadOffsetMeters > 0) {
+  int16_t lookAheadOffset = Kilas.getLookAheadOffset();
+  if (lookAheadOffset > 0) {
     char previewBuf[32];
-    snprintf(previewBuf, sizeof(previewBuf), "+%dm AHEAD", TouchDriver::lookAheadOffsetMeters);
+    snprintf(previewBuf, sizeof(previewBuf), "+%dm AHEAD", lookAheadOffset);
     sprite.setTextDatum(TC_DATUM);
     sprite.fillRoundRect(cx - 45, 14, 90, 16, 8, pal.bg);
     sprite.drawRoundRect(cx - 45, 14, 90, 16, 8, pal.accent);

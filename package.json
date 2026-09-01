@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite dev",
     "build": "vite build",
+    "build:firmware": "node scripts/build-firmware.js",
     "preview": "vite preview",
     "prepare": "svelte-kit sync || echo ''",
     "check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
@@ -28,6 +29,7 @@
     "vite": "^6.0.11"
   },
   "dependencies": {
+    "esptool-js": "^0.6.1",
     "leaflet": "^1.9.4"
   }
 }

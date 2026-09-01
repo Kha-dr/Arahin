@@ -1,9 +1,8 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { SpatialTransformationEngine } from '../src/lib/engine/SpatialTransformationEngine';
+import { SpatialTransformationEngine, GhostRoadEngine } from '../src/lib/engine/SpatialTransformationEngine';
 import { PolylineDecoder } from '../src/lib/engine/PolylineDecoder';
 import { UrlResolver } from '../src/lib/engine/UrlResolver';
-import { GhostRoadEngine } from '../src/lib/engine/GhostRoadEngine';
 import type { HudConfig, LatLng, RoadIntersection } from '../src/lib/engine/types';
 
 describe('SpatialTransformationEngine Tests', () => {

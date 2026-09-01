@@ -53,6 +53,7 @@ class CharacteristicCallbacks : public NimBLECharacteristicCallbacks {
   }
 };
 
+static ServerCallbacks srvCallbacks;
 static CharacteristicCallbacks chrCallbacks;
 
 void BleGattServer::init() {
@@ -61,7 +62,7 @@ void BleGattServer::init() {
   NimBLEDevice::setPower(ESP_PWR_LVL_P9); // Maximum transmit power (+9dBm)
 
   pServer = NimBLEDevice::createServer();
-  pServer->setCallbacks(new ServerCallbacks());
+  pServer->setCallbacks(&srvCallbacks);
 
   NimBLEService* pService = pServer->createService(SERVICE_UUID);
 

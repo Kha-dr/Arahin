@@ -68,7 +68,7 @@
 // ============================================================================
 // BLE GATT SERVICE & CHARACTERISTIC UUIDS (MATCHES WEB APP)
 // ============================================================================
-#define BLE_DEVICE_NAME        "Arahin Kilas"
+#define BLE_DEVICE_NAME        "Kilas Arahin"
 #define SERVICE_UUID           "19b10000-e8f2-537e-4f6c-d104768a1214"
 #define COMBINED_CHAR_UUID     "19b10001-e8f2-537e-4f6c-d104768a1214"
 #define VECTOR_CHAR_UUID       "19b10002-e8f2-537e-4f6c-d104768a1214"

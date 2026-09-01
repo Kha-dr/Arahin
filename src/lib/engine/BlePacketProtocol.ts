@@ -520,60 +520,90 @@ export class BlePacketProtocol {
   }
 
   /**
-   * Decodes a Touch Event packet from the ESP32 (Opcode 0xBB).
-   * Packet Format: [0xBB, GestureCode (1B), X_H (1B), X_L (1B), Y_H (1B), Y_L (1B)]
+   * Decodes an Input Signal Event packet from the ESP32 (Opcode 0xBB).
+   * Packet Format: [0xBB, SignalCode (1B), Param1_H (1B), Param1_L (1B), Param2_H (1B), Param2_L (1B)]
    */
-  static decodeTouchEvent(data: Uint8Array): TouchEventPacket | null {
+  static decodeSignalPacket(data: Uint8Array): KilasSignalPacket | null {
     if (data.length < 2 || data[0] !== 0xBB) {
       return null;
     }
 
-    const gesture: TouchGestureCode = data[1];
-    let x = 0;
-    let y = 0;
+    const signal: KilasSignal = data[1];
+    let param1 = 0;
+    let param2 = 0;
 
     if (data.length >= 6) {
-      x = (data[2] << 8) | data[3];
-      y = (data[4] << 8) | data[5];
+      param1 = (data[2] << 8) | data[3];
+      param2 = (data[4] << 8) | data[5];
     } else if (data.length >= 4) {
-      x = data[2];
-      y = data[3];
+      param1 = data[2];
+      param2 = data[3];
+    } else if (data.length >= 3) {
+      param1 = data[2];
     }
 
-    return { gesture, x, y };
+    return { signal, param1, param2 };
   }
 
   /**
-   * Encodes a Touch Event packet for simulation or test verification (Opcode 0xBB).
+   * Compatibility alias for decoding touch/signal packets (Opcode 0xBB).
    */
-  static encodeTouchEvent(gesture: TouchGestureCode, x: number = 0, y: number = 0): Uint8Array {
+  static decodeTouchEvent(data: Uint8Array): KilasSignalPacket | null {
+    return BlePacketProtocol.decodeSignalPacket(data);
+  }
+
+  /**
+   * Encodes an Input Signal Event packet (Opcode 0xBB).
+   */
+  static encodeSignalPacket(signal: KilasSignal, param1: number = 0, param2: number = 0): Uint8Array {
     const packet = new Uint8Array(6);
     packet[0] = 0xBB;
-    packet[1] = gesture;
-    packet[2] = (x >> 8) & 0xFF;
-    packet[3] = x & 0xFF;
-    packet[4] = (y >> 8) & 0xFF;
-    packet[5] = y & 0xFF;
+    packet[1] = signal;
+    packet[2] = (param1 >> 8) & 0xFF;
+    packet[3] = param1 & 0xFF;
+    packet[4] = (param2 >> 8) & 0xFF;
+    packet[5] = param2 & 0xFF;
     return packet;
+  }
+
+  /**
+   * Compatibility alias for encoding touch/signal packets (Opcode 0xBB).
+   */
+  static encodeTouchEvent(gesture: KilasSignal, x: number = 0, y: number = 0): Uint8Array {
+    return BlePacketProtocol.encodeSignalPacket(gesture, x, y);
   }
 }
 
-export enum TouchGestureCode {
+/**
+ * Global Hardware Input Signals for Arahin Kilas
+ * (Triggered by Handlebar Buttons, Rotary Jog Dials, CAN Bus, or Touchscreens)
+ */
+export enum KilasSignal {
   NONE = 0x00,
-  SINGLE_TAP = 0x01,  // Toggle TBT / Lane card
-  DOUBLE_TAP = 0x02,  // Re-center to live GPS
-  SWIPE_LEFT = 0x03,  // Disabled
-  SWIPE_RIGHT = 0x04, // Disabled
-  SWIPE_UP = 0x05,    // Look Ahead / Scrubber Forward (+150m)
-  SWIPE_DOWN = 0x06,  // Look Ahead / Pan Back (-150m)
-  LONG_PRESS = 0x07
+  TOGGLE_TBT = 0x01,          // Button 1 / Single Tap: Toggle TBT / Lane card
+  RECENTER_GPS = 0x02,        // Button 2 / Double Tap: Instant snap back to live GPS
+  LOOK_AHEAD_FORWARD = 0x05,  // Rotary Right / Swipe Up: Scale-Aware Look-Ahead (+50% Viewport)
+  LOOK_AHEAD_BACK = 0x06,     // Rotary Left / Swipe Down: Scale-Aware Pan Back (-50% Viewport)
+  CYCLE_THEME = 0x08,         // Button Long-Press: Cycle 5 optical color themes
+  STEP_BRIGHTNESS = 0x09,     // Rotary Click: Step PWM screen brightness
+  CUSTOM_SIGNAL = 0x0F
 }
 
-export interface TouchEventPacket {
-  gesture: TouchGestureCode;
-  x: number;
-  y: number;
+// Backward-compatibility alias
+export const TouchGestureCode = KilasSignal;
+export type TouchGestureCode = KilasSignal;
+
+export interface KilasSignalPacket {
+  signal: KilasSignal;
+  param1: number;
+  param2: number;
+  // Compat aliases
+  gesture?: KilasSignal;
+  x?: number;
+  y?: number;
 }
+
+export type TouchEventPacket = KilasSignalPacket;
 
 export interface HardwareDisplayDescriptor {
   displayType: 'GC9A01_ROUND' | 'GC9A01_TOUCH' | 'SSD1306_OLED' | 'ST7789_RECT' | 'CUSTOM';
