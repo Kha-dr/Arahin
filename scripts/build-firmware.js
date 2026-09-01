@@ -7,7 +7,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const ROOT_DIR = path.resolve(__dirname, '..');
-const FIRMWARE_DIR = path.join(ROOT_DIR, 'firmware', 'Kilas_Arahin', 'esp32');
+const FIRMWARE_DIR = path.join(ROOT_DIR, 'hardware', 'esp32');
 const OUTPUT_DIR = path.join(ROOT_DIR, 'static', 'firmware');
 
 const TARGETS = [

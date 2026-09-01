@@ -111,7 +111,7 @@ void setup() {
 
 ### Option A: PlatformIO (Recommended)
 ```bash
-cd firmware/Kilas_Arahin/esp32
+cd hardware/esp32
 # Build and upload for standard ESP32 with GC9A01 Round LCD
 pio run -e esp32_gc9a01_round --target upload
 

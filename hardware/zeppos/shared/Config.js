@@ -29,7 +29,25 @@ export const HUD_CONFIG = {
 
   // Distance Formatting Thresholds
   NOW_DISTANCE_METERS: 20,             // Distance below which turns show 'NOW'
-  KM_CONVERSION_THRESHOLD_METERS: 1000 // Distance above which meters convert to '1.2km'
+  KM_CONVERSION_THRESHOLD_METERS: 1000,// Distance above which meters convert to '1.2km'
+
+  // Website & Boot Parameters
+  PWA_WEBSITE_URL: 'https://arahin.pages.dev',
+  PWA_DISPLAY_DOMAIN: 'arahin.pages.dev',
+  BOOT_SPLASH_MS: 1500                 // Boot splash logo duration (ms)
+};
+
+/**
+ * Configurable UI Text Strings (Zero Hardcoded Strings)
+ */
+export const HUD_STRINGS = {
+  BRAND_NAME: 'KILAS ARAHIN',
+  BRAND_SUBTITLE: 'ZEPP OS HUD',
+  BOOT_STATUS: 'INITIALIZING...',
+  SCAN_TO_CONNECT: 'SCAN TO CONNECT',
+  READY_TO_PAIR: 'READY TO PAIR',
+  NOW: 'NOW',
+  AHEAD: 'AHEAD'
 };
 
 export const WATCH_TARGETS = {

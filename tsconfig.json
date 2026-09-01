@@ -12,5 +12,5 @@
 		"strict": true,
 		"moduleResolution": "bundler"
 	},
-	"exclude": ["firmware/**", "node_modules/**", ".svelte-kit/**"]
+	"exclude": ["hardware/**", "node_modules/**", ".svelte-kit/**"]
 }

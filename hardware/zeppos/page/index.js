@@ -12,7 +12,8 @@
 import { getDeviceInfo } from './index.style.js';
 import { PacketParser } from '../shared/PacketParser.js';
 import { KilasSignal, MANEUVER_ICONS } from '../shared/Signals.js';
-import { AMOLED_PALETTES, HUD_CONFIG } from '../shared/Config.js';
+import { AMOLED_PALETTES, HUD_CONFIG, HUD_STRINGS, ZEPP_APP_VERSION } from '../shared/Config.js';
+import { generateQrMatrix } from '../shared/QrCode.js';
 
 Page({
   data: {
@@ -23,6 +24,8 @@ Page({
     lastInteractionTick: 0,
     isConnected: false,
     pulseRadius: 30,
+    bootSplashUntil: 0,
+    qrMatrix: null,
     // Touch tracking state
     touchStartTime: 0,
     lastTapTime: 0,
@@ -33,6 +36,12 @@ Page({
 
   onInit() {
     this.data.device = getDeviceInfo();
+    this.data.bootSplashUntil = Date.now() + HUD_CONFIG.BOOT_SPLASH_MS;
+    try {
+      this.data.qrMatrix = generateQrMatrix(HUD_CONFIG.PWA_WEBSITE_URL);
+    } catch (e) {
+      console.log('[Kilas HUD] QR Gen error:', e);
+    }
     console.log('[Kilas HUD] Initialized for device:', this.data.device);
   },
 
@@ -202,6 +211,12 @@ Page({
     const { width, height, cx, cy, radius, isRound, tbtCard, scrubberPill } = this.data.device;
     const pal = AMOLED_PALETTES[PacketParser.control.themeOpcode] || AMOLED_PALETTES[0x01];
 
+    // 0. Boot Splash Screen (shows icon on startup)
+    if (Date.now() < this.data.bootSplashUntil) {
+      this.renderBootSplash(ctx, pal, cx, cy, radius, isRound);
+      return;
+    }
+
     // Auto-Recenter after Inactivity Timeout
     if (this.data.lookAheadOffsetMeters > 0) {
       if (Date.now() - this.data.lastInteractionTick > HUD_CONFIG.INACTIVITY_RECENTER_TIMEOUT_MS) {
@@ -212,7 +227,7 @@ Page({
     // 1. Clear Screen to Deep Pure AMOLED Black
     ctx.clear({ x: 0, y: 0, w: width, h: height, color: pal.bg });
 
-    // 2. Standby Mode if no data / disconnected
+    // 2. Standby Mode if no data / disconnected (Shows PWA QR Code)
     if (!this.data.isConnected && PacketParser.roadSegments.length === 0) {
       this.renderStandbyScreen(ctx, pal, cx, cy, radius, isRound);
       return;
@@ -241,39 +256,145 @@ Page({
     }
   },
 
+  renderBootSplash(ctx, pal, cx, cy, radius, isRound) {
+    const { width, height } = this.data.device;
+    ctx.clear({ x: 0, y: 0, w: width, h: height, color: 0x000000 });
+
+    if (isRound) {
+      ctx.drawCircle({ x: cx, y: cy, radius: radius - 4, color: 0x1E293B, style: 'stroke', lineWidth: 2 });
+    }
+
+    // 1. Kilas Brand Icon: Double Chevron Fighter Jet Mark
+    // Upper Forward Chevron (Electric Cyan)
+    ctx.drawTriangle({
+      x1: cx,
+      y1: cy - 45,
+      x2: cx - 30,
+      y2: cy - 10,
+      x3: cx + 30,
+      y3: cy - 10,
+      color: 0x00F0FF,
+      style: 'fill'
+    });
+    ctx.drawTriangle({
+      x1: cx,
+      y1: cy - 25,
+      x2: cx - 22,
+      y2: cy - 10,
+      x3: cx + 22,
+      y3: cy - 10,
+      color: 0x000000,
+      style: 'fill'
+    });
+
+    // Lower Trailing Chevron (Deep Blue)
+    ctx.drawTriangle({
+      x1: cx,
+      y1: cy - 12,
+      x2: cx - 24,
+      y2: cy + 18,
+      x3: cx + 24,
+      y3: cy + 18,
+      color: 0x0284C7,
+      style: 'fill'
+    });
+    ctx.drawTriangle({
+      x1: cx,
+      y1: cy + 2,
+      x2: cx - 18,
+      y2: cy + 18,
+      x3: cx + 18,
+      y3: cy + 18,
+      color: 0x000000,
+      style: 'fill'
+    });
+
+    // 2. Brand Typography
+    ctx.drawText({
+      x: cx - 75,
+      y: cy + 36,
+      text: HUD_STRINGS.BRAND_NAME,
+      color: 0xFFFFFF,
+      size: 22,
+      align: 'center'
+    });
+
+    ctx.drawText({
+      x: cx - 60,
+      y: cy + 64,
+      text: `${HUD_STRINGS.BRAND_SUBTITLE} v${ZEPP_APP_VERSION}`,
+      color: 0x00F0FF,
+      size: 14,
+      align: 'center'
+    });
+  },
+
+  drawQrCode(ctx, cx, cy, qrPixelSize) {
+    if (!this.data.qrMatrix) return;
+    const { size, matrix } = this.data.qrMatrix;
+    const scale = Math.floor(qrPixelSize / size) || 3;
+    const totalW = size * scale;
+    const startX = cx - Math.floor(totalW / 2);
+    const startY = cy - Math.floor(totalW / 2);
+
+    // White Card Backdrop
+    ctx.drawRoundRect({
+      x: startX - 6,
+      y: startY - 6,
+      w: totalW + 12,
+      h: totalW + 12,
+      radius: 8,
+      color: 0xFFFFFF,
+      style: 'fill'
+    });
+
+    // Draw QR Modules
+    for (let y = 0; y < size; y++) {
+      for (let x = 0; x < size; x++) {
+        if (matrix[y][x]) {
+          ctx.drawRect({
+            x: startX + (x * scale),
+            y: startY + (y * scale),
+            w: scale,
+            h: scale,
+            color: 0x000000,
+            style: 'fill'
+          });
+        }
+      }
+    }
+  },
+
   renderStandbyScreen(ctx, pal, cx, cy, radius, isRound) {
+    const qrSize = Math.floor(this.data.device.width * 0.46); // ~46% screen width
+
     if (isRound) {
       ctx.drawCircle({ x: cx, y: cy, radius: radius - 4, color: pal.bezel, style: 'stroke', lineWidth: 2 });
     }
 
-    // Pulsing Pairing Ring
-    this.data.pulseRadius = 30 + ((this.data.pulseRadius + 1) % 40);
-    ctx.drawCircle({ x: cx, y: cy - 20, radius: this.data.pulseRadius, color: pal.accent, style: 'stroke', lineWidth: 2 });
-
+    // Top Header: Scan Instructions
     ctx.drawText({
-      x: cx - 60,
-      y: cy - 30,
-      text: 'ARAHIN',
+      x: cx - 75,
+      y: cy - Math.floor(qrSize / 2) - 40,
+      text: HUD_STRINGS.SCAN_TO_CONNECT,
       color: pal.accent,
-      size: 28,
+      size: 18,
       align: 'center'
     });
 
-    ctx.drawText({
-      x: cx - 60,
-      y: cy + 10,
-      text: 'KILAS HUD (ZEPP OS)',
-      color: pal.ticks,
-      size: 16,
-      align: 'center'
-    });
+    // Center: Scannable PWA QR Code
+    this.drawQrCode(ctx, cx, cy - 6, qrSize);
+
+    // Bottom Status & URL
+    this.data.pulseRadius = 6 + ((this.data.pulseRadius + 1) % 12);
+    ctx.drawCircle({ x: cx, y: cy + Math.floor(qrSize / 2) + 24, radius: this.data.pulseRadius, color: pal.accent, style: 'stroke', lineWidth: 1 });
 
     ctx.drawText({
       x: cx - 60,
-      y: cy + 45,
-      text: 'READY TO PAIR',
+      y: cy + Math.floor(qrSize / 2) + 16,
+      text: HUD_CONFIG.PWA_DISPLAY_DOMAIN,
       color: pal.text,
-      size: 16,
+      size: 14,
       align: 'center'
     });
   },
@@ -366,7 +487,7 @@ Page({
     // Distance Text
     let distStr = `${PacketParser.tbt.distanceMeters}m`;
     if (PacketParser.tbt.distanceMeters <= HUD_CONFIG.NOW_DISTANCE_METERS) {
-      distStr = 'NOW';
+      distStr = HUD_STRINGS.NOW;
     } else if (PacketParser.tbt.distanceMeters >= HUD_CONFIG.KM_CONVERSION_THRESHOLD_METERS) {
       distStr = `${(PacketParser.tbt.distanceMeters / 1000).toFixed(1)}km`;
     }
@@ -416,7 +537,7 @@ Page({
     ctx.drawText({
       x: pill.x + 10,
       y: pill.y + 6,
-      text: `+${offsetMeters}m AHEAD`,
+      text: `+${offsetMeters}m ${HUD_STRINGS.AHEAD}`,
       color: pal.accent,
       size: 14,
       align: 'center'

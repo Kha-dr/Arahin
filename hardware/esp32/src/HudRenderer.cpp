@@ -1,5 +1,6 @@
 #include "HudRenderer.h"
 #include "BleGattServer.h"
+#include "qrcode.h"
 #include "../KilasArahin.h"
 
 TFT_eSPI HudRenderer::tft = TFT_eSPI();
@@ -31,6 +32,10 @@ void HudRenderer::init() {
     Serial.println("[Display] 240x240 16-bit Double-Buffered Framebuffer allocated successfully.");
   }
 
+  // 1. Show Boot Logo Splash Screen
+  showBootSplash();
+
+  // 2. Transition to Standby Screen (with QR code)
   renderStandbyScreen();
 }
 
@@ -132,7 +137,7 @@ void HudRenderer::drawTbtCard(const HudColorPalette& pal, int width, int height)
 
   char distBuf[16];
   if (PacketParser::tbt.distanceMeters <= 30) {
-    snprintf(distBuf, sizeof(distBuf), "NOW");
+    snprintf(distBuf, sizeof(distBuf), "%s", NOW_TEXT_STR);
   } else if (PacketParser::tbt.distanceMeters >= 1000) {
     snprintf(distBuf, sizeof(distBuf), "%.1fkm", PacketParser::tbt.distanceMeters / 1000.0f);
   } else {
@@ -148,6 +153,67 @@ void HudRenderer::drawTbtCard(const HudColorPalette& pal, int width, int height)
   }
 }
 
+void HudRenderer::showBootSplash() {
+  int w = SCREEN_DEFAULT_WIDTH;
+  int h = SCREEN_DEFAULT_HEIGHT;
+  int cx = w / 2;
+  int cy = h / 2;
+
+  sprite.fillSprite(TFT_BLACK);
+
+  // Outer decorative compass ring
+  sprite.drawCircle(cx, cy, (w / 2) - 4, 0x18E3); // Dark subtle slate
+  sprite.drawCircle(cx, cy, (w / 2) - 8, 0x2124);
+
+  // 1. Kilas Arahin Brand Icon (High-Precision Dual Chevron Compass Mark)
+  // Forward Upper Chevron (Electric Cyan / Fighter Jet Accent)
+  sprite.fillTriangle(cx, cy - 42, cx - 26, cy - 10, cx + 26, cy - 10, 0x07FF); // Cyan
+  sprite.fillTriangle(cx, cy - 26, cx - 20, cy - 10, cx + 20, cy - 10, TFT_BLACK); // Inner cutout
+
+  // Trailing Lower Chevron (Deep Accent Blue)
+  sprite.fillTriangle(cx, cy - 14, cx - 22, cy + 12, cx + 22, cy + 12, 0x0419);
+  sprite.fillTriangle(cx, cy - 2, cx - 16, cy + 12, cx + 16, cy + 12, TFT_BLACK);
+
+  // 2. Brand Typography
+  sprite.setTextDatum(MC_DATUM);
+  sprite.setTextColor(0xFFFF, TFT_BLACK); // White
+  sprite.drawString(BRAND_NAME_STR, cx, cy + 32, 4);
+
+  sprite.setTextColor(0x07FF, TFT_BLACK); // Cyan accent
+  sprite.drawString(BRAND_SUBTITLE_STR " v" KILAS_FIRMWARE_VERSION_STR, cx, cy + 58, 2);
+
+  sprite.setTextColor(0x6B6D, TFT_BLACK); // Slate gray
+  sprite.drawString(BRAND_INIT_STR, cx, cy + 80, 1);
+
+  sprite.pushSprite(0, 0);
+  delay(BOOT_SPLASH_MS);
+}
+
+void HudRenderer::drawQrCode(int cx, int cy, int size, const char* text) {
+  // ponytail: Simple fixed Version 3 QR code (29x29 matrix), fits URLs up to 55 characters easily
+  QRCode qrcode;
+  uint8_t qrcodeData[QRCODE_BUFFER_SIZE(3)];
+  qrcode_initText(&qrcode, qrcodeData, 3, ECC_LOW, text);
+
+  int scale = size / qrcode.size;
+  if (scale < 1) scale = 1;
+  int qrPixelSize = qrcode.size * scale;
+  int startX = cx - (qrPixelSize / 2);
+  int startY = cy - (qrPixelSize / 2);
+
+  // Draw White Rounded Card Backdrop
+  sprite.fillRoundRect(startX - 6, startY - 6, qrPixelSize + 12, qrPixelSize + 12, 8, TFT_WHITE);
+
+  // Draw QR Modules
+  for (uint8_t y = 0; y < qrcode.size; y++) {
+    for (uint8_t x = 0; x < qrcode.size; x++) {
+      if (qrcode_getModule(&qrcode, x, y)) {
+        sprite.fillRect(startX + (x * scale), startY + (y * scale), scale, scale, TFT_BLACK);
+      }
+    }
+  }
+}
+
 void HudRenderer::renderStandbyScreen() {
   const HudColorPalette& pal = getPaletteByOpcode(PacketParser::control.themeOpcode);
   int w = SCREEN_DEFAULT_WIDTH;
@@ -159,23 +225,21 @@ void HudRenderer::renderStandbyScreen() {
   sprite.fillSprite(pal.bg);
   drawOuterBezel(pal, cx, cy, r);
 
-  // Pulsing Bluetooth Pairing Ring
-  animPulse = (animPulse + 4) % 255;
-  int pulseRadius = 30 + (animPulse / 8);
-  sprite.drawCircle(cx, cy - 10, pulseRadius, pal.bezel);
-
-  // Standby Icons & Title
+  // Top Header: Scan Instructions
   sprite.setTextDatum(MC_DATUM);
   sprite.setTextColor(pal.accent, pal.bg);
-  sprite.drawString("ARAHIN", cx, cy - 20, 4);
+  sprite.drawString(SCAN_TO_CONNECT_STR, cx, cy - 78, 2);
 
-  sprite.setTextColor(pal.ticks, pal.bg);
-  sprite.drawString("KILAS HUD", cx, cy + 4, 2);
+  // Center: Scannable PWA QR Code (Size 116px -> 29x29 @ scale 4)
+  drawQrCode(cx, cy + 2, 116, PWA_WEBSITE_URL);
+
+  // Bottom Status & URL
+  animPulse = (animPulse + 6) % 255;
+  int pulseRadius = 8 + (animPulse / 28);
+  sprite.drawCircle(cx, cy + 84, pulseRadius, pal.accent); // Pulsing BLE dot
 
   sprite.setTextColor(pal.text, pal.bg);
-  sprite.drawString("READY TO PAIR", cx, cy + 30, 2);
-
-  sprite.drawWideLine(cx - 10, cy + 48, cx + 10, cy + 48, 2, pal.accent, pal.accent);
+  sprite.drawString(PWA_DISPLAY_DOMAIN_STR, cx, cy + 84, 2);
 
   sprite.pushSprite(0, 0);
 }
@@ -218,7 +282,7 @@ void HudRenderer::renderFrame() {
   int16_t lookAheadOffset = Kilas.getLookAheadOffset();
   if (lookAheadOffset > 0) {
     char previewBuf[32];
-    snprintf(previewBuf, sizeof(previewBuf), "+%dm AHEAD", lookAheadOffset);
+    snprintf(previewBuf, sizeof(previewBuf), "+%dm %s", lookAheadOffset, AHEAD_TEXT_STR);
     sprite.setTextDatum(TC_DATUM);
     sprite.fillRoundRect(cx - 45, 14, 90, 16, 8, pal.bg);
     sprite.drawRoundRect(cx - 45, 14, 90, 16, 8, pal.accent);

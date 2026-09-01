@@ -12,6 +12,23 @@
 #define KILAS_FW_VERSION_PATCH         0
 
 // ============================================================================
+// BRAND & UI TEXT STRINGS (NO HARDCODED STRINGS)
+// ============================================================================
+#define BRAND_NAME_STR                 "KILAS ARAHIN"
+#define BRAND_SUBTITLE_STR             "HUD DISPLAY"
+#define BRAND_INIT_STR                 "INITIALIZING..."
+#define SCAN_TO_CONNECT_STR            "SCAN TO CONNECT"
+#define NOW_TEXT_STR                   "NOW"
+#define AHEAD_TEXT_STR                 "AHEAD"
+
+// ============================================================================
+// WEBSITE & QR CODE CONFIGURATION
+// ============================================================================
+#define PWA_WEBSITE_URL                "https://arahin.pages.dev"
+#define PWA_DISPLAY_DOMAIN_STR         "arahin.pages.dev"
+#define BOOT_SPLASH_MS                 1500  // Boot logo splash screen duration (ms)
+
+// ============================================================================
 // HARDWARE DISPLAY TARGET SELECTION
 // ============================================================================
 // Uncomment ONE display target below:

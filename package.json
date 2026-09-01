@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "vite dev",
     "build": "vite build",
-    "build:firmware": "node scripts/build-firmware.js",
+    "sync:env": "node scripts/sync-env.js",
+    "build:firmware": "node scripts/sync-env.js && node scripts/build-firmware.js",
     "version:bump": "node scripts/bump-version.js",
     "version:minor": "node scripts/bump-version.js minor",
     "version:major": "node scripts/bump-version.js major",

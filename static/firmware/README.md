@@ -14,9 +14,9 @@ Run the automated build command from the root directory:
 npm run build:firmware
 ```
 
-Or manually using PlatformIO in `firmware/Kilas_Arahin/esp32/`:
+Or manually using PlatformIO in `hardware/esp32/`:
 ```bash
-cd firmware/Kilas_Arahin/esp32
+cd hardware/esp32
 pio run -e esp32_gc9a01_round
 pio run -e esp32_gc9a01_touch
 pio run -e esp32_ssd1306_oled

@@ -1,8 +1,8 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { PacketParser } from '../firmware/Kilas_Arahin/zeppos/shared/PacketParser.js';
-import { KilasSignal, MANEUVER_OPCODES, MANEUVER_ICONS } from '../firmware/Kilas_Arahin/zeppos/shared/Signals.js';
-import { WATCH_TARGETS, AMOLED_PALETTES, ZEPP_APP_VERSION, ZEPP_PROTOCOL_VERSION } from '../firmware/Kilas_Arahin/zeppos/shared/Config.js';
+import { PacketParser } from '../hardware/zeppos/shared/PacketParser.js';
+import { KilasSignal, MANEUVER_OPCODES, MANEUVER_ICONS } from '../hardware/zeppos/shared/Signals.js';
+import { WATCH_TARGETS, AMOLED_PALETTES, ZEPP_APP_VERSION, ZEPP_PROTOCOL_VERSION } from '../hardware/zeppos/shared/Config.js';
 import { BlePacketProtocol } from '../src/lib/engine/BlePacketProtocol';
 
 describe('Zepp OS Smartwatch (Amazfit) Protocol Parity & Capability Tests', () => {
@@ -114,5 +114,29 @@ describe('Zepp OS Smartwatch (Amazfit) Protocol Parity & Capability Tests', () =
       assert.ok(theme.roadSolid > 0);
       assert.ok(theme.cardBg >= 0);
     }
+  });
+
+  test('should generate valid QR code matrix for PWA website URL', async () => {
+    const { generateQrMatrix } = await import('../hardware/zeppos/shared/QrCode.js');
+    const { HUD_CONFIG, HUD_STRINGS } = await import('../hardware/zeppos/shared/Config.js');
+    const qr = generateQrMatrix(HUD_CONFIG.PWA_WEBSITE_URL);
+
+    assert.equal(qr.size, 29); // Version 3 QR code: 29x29
+    assert.equal(qr.matrix.length, 29);
+    assert.equal(qr.matrix[0].length, 29);
+
+    // Verify Finder pattern in top-left (7x7 black corners)
+    assert.equal(qr.matrix[0][0], 1);
+    assert.equal(qr.matrix[0][6], 1);
+    assert.equal(qr.matrix[6][0], 1);
+    assert.equal(qr.matrix[6][6], 1);
+    // Center of top-left finder is black (module 3,3)
+    assert.equal(qr.matrix[3][3], 1);
+
+    // Verify zero hardcoding: HUD_STRINGS has all required labels
+    assert.equal(HUD_STRINGS.BRAND_NAME, 'KILAS ARAHIN');
+    assert.equal(HUD_STRINGS.SCAN_TO_CONNECT, 'SCAN TO CONNECT');
+    assert.ok(HUD_CONFIG.PWA_WEBSITE_URL.startsWith('http'));
+    assert.ok(HUD_CONFIG.PWA_DISPLAY_DOMAIN.length > 0);
   });
 });

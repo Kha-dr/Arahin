@@ -10,6 +10,7 @@
 class HudRenderer {
 public:
   static void init();
+  static void showBootSplash();
   static void renderFrame();
   static void renderStandbyScreen();
 
@@ -25,4 +26,5 @@ private:
   static void drawRoadPolyline(const HudColorPalette& pal, int cx, int cy);
   static void drawVehicleChevron(const HudColorPalette& pal, int cx, int cy);
   static void drawTbtCard(const HudColorPalette& pal, int width, int height);
+  static void drawQrCode(int cx, int cy, int size, const char* text);
 };

@@ -39,7 +39,7 @@ npm install -g @zeppos/zeus-cli
 
 ### 2. Run Simulator Preview
 ```bash
-cd firmware/Kilas_Arahin/zeppos
+cd hardware/zeppos
 zeus dev
 ```
 
