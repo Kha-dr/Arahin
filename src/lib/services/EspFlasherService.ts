@@ -12,7 +12,6 @@ export interface FlashOptions {
   baudRate?: number;
   eraseAll?: boolean;
   fileData?: ArrayBuffer | Uint8Array;
-  presetId?: string;
   onProgress?: FlashProgressCallback;
   onLog?: LogCallback;
 }
@@ -83,28 +82,14 @@ export class EspFlasherService {
         ? options.fileData 
         : new Uint8Array(options.fileData);
     } else {
-      const preset = options.presetId || 'firmware';
-      onLog(`Fetching precompiled firmware binary...`);
-      try {
-        let res = await fetch(`/firmware/kilas_arahin_firmware.bin`);
-        if (!res.ok) {
-          res = await fetch(`/firmware/kilas_arahin_${preset}.bin`);
-        }
-        if (!res.ok) {
-          res = await fetch(`/firmware/arahin_kilas_${preset}.bin`);
-        }
-        if (res.ok) {
-          const buf = await res.arrayBuffer();
-          binaryData = new Uint8Array(buf);
-          onLog(`Firmware binary loaded: ${(binaryData.byteLength / 1024).toFixed(1)} KB.`);
-        } else {
-          onLog(`Note: Precompiled binary for ${preset} not found on server. Using default payload.`);
-          binaryData = new Uint8Array(1024);
-        }
-      } catch (err) {
-        onLog('Could not fetch server binary, proceeding with default payload.');
-        binaryData = new Uint8Array(1024);
+      onLog('Fetching precompiled firmware binary...');
+      const res = await fetch('/firmware/kilas_arahin_firmware.bin');
+      if (!res.ok) {
+        throw new Error(`Could not fetch precompiled firmware (HTTP ${res.status}). Upload a custom .bin instead.`);
       }
+      const buf = await res.arrayBuffer();
+      binaryData = new Uint8Array(buf);
+      onLog(`Firmware binary loaded: ${(binaryData.byteLength / 1024).toFixed(1)} KB.`);
     }
 
     if (eraseAll) {

@@ -4,29 +4,13 @@
   import { appTheme, toggleTheme } from '$lib/stores/themeStore';
   import { APP_VERSION, PROTOCOL_VERSION, TARGET_FIRMWARE_VERSION, FIRMWARE_RELEASE_INFO } from '$lib/config/versionConfig';
 
-  interface DisplayPreset {
-    id: string;
-    name: string;
-    description: string;
-    shape: 'circle' | 'cube';
-    resolution: string;
-    driver: string;
-    icon: string;
-  }
+  const FIRMWARE = {
+    name: 'Kilas Arahin Standard Firmware',
+    description: 'Default ESP32 Firmware build (GC9A01 240×240 SPI Display with BLE GATT Server).',
+    resolution: '240×240',
+    icon: 'radio_button_unchecked'
+  };
 
-  const presets: DisplayPreset[] = [
-    {
-      id: 'firmware',
-      name: 'Kilas Arahin Standard Firmware',
-      description: 'Default ESP32 Firmware build (GC9A01 240×240 SPI Display with BLE GATT Server).',
-      shape: 'circle',
-      resolution: '240×240',
-      driver: 'GC9A01 (SPI)',
-      icon: 'radio_button_unchecked'
-    }
-  ];
-
-  let selectedPreset = presets[0].id;
   let baudRate = 921600;
   let eraseFlash = false;
   let customFile: File | null = null;
@@ -87,7 +71,6 @@
       const result = await flasherService.connectAndFlash({
         baudRate,
         eraseAll: eraseFlash,
-        presetId: selectedPreset,
         fileData: fileBuffer,
         onLog: (msg) => {
           addLog(msg);
@@ -161,35 +144,24 @@
           <span class="material-symbols-outlined sec-icon">developer_board</span>
           {$t.flasher.selectDisplay}
         </h2>
-        <p class="section-desc">
-          Select your hardware display module to flash the matching driver and layout.
-        </p>
 
-        <!-- Preset Selection Cards -->
+        <!-- Firmware Info Card -->
         <div class="presets-list">
-          {#each presets as preset}
-            <!-- svelte-ignore a11y-click-events-have-key-events -->
-            <!-- svelte-ignore a11y-no-static-element-interactions -->
-            <div
-              class="preset-item"
-              class:selected={selectedPreset === preset.id}
-              on:click={() => (selectedPreset = preset.id)}
-            >
-              <div class="preset-icon-box">
-                <span class="material-symbols-outlined">{preset.icon}</span>
-              </div>
-              <div class="preset-info">
-                <div class="preset-header-row">
-                  <span class="preset-name">{preset.name}</span>
-                  <div class="preset-tags">
-                    <span class="version-tag">v{TARGET_FIRMWARE_VERSION}</span>
-                    <span class="res-tag">{preset.resolution}</span>
-                  </div>
-                </div>
-                <span class="preset-desc">{preset.description}</span>
-              </div>
+          <div class="preset-item selected">
+            <div class="preset-icon-box">
+              <span class="material-symbols-outlined">{FIRMWARE.icon}</span>
             </div>
-          {/each}
+            <div class="preset-info">
+              <div class="preset-header-row">
+                <span class="preset-name">{FIRMWARE.name}</span>
+                <div class="preset-tags">
+                  <span class="version-tag">v{TARGET_FIRMWARE_VERSION}</span>
+                  <span class="res-tag">{FIRMWARE.resolution}</span>
+                </div>
+              </div>
+              <span class="preset-desc">{FIRMWARE.description}</span>
+            </div>
+          </div>
         </div>
       </div>
 
@@ -406,12 +378,6 @@
     align-items: center;
     gap: 8px;
     color: var(--md-sys-color-primary);
-  }
-
-  .section-desc {
-    font-size: 0.82rem;
-    color: var(--md-sys-color-on-surface-variant);
-    margin: 0 0 12px 0;
   }
 
   .presets-list {
