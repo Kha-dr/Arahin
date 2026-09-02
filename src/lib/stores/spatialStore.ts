@@ -374,7 +374,8 @@ export async function loadRoute(
   originNameHint?: string,
   destNameHint?: string,
   heading?: number,
-  isSilentReroute: boolean = false
+  isSilentReroute: boolean = false,
+  waypoints?: LatLng[]
 ): Promise<boolean> {
   if (isSilentReroute) {
     isRerouting.set(true);
@@ -386,7 +387,7 @@ export async function loadRoute(
   try {
     const provider = get(hudConfig).routingProvider || 'google';
     const travelMode = get(hudConfig).travelMode || 'TWO_WHEELER';
-    const route = await routesService.getRoute(origin, destination, originNameHint, destNameHint, heading, provider, travelMode);
+    const route = await routesService.getRoute(origin, destination, originNameHint, destNameHint, heading, provider, travelMode, waypoints);
     currentRoute.set(route);
     autoRerouteEngine.reset();
 
@@ -467,9 +468,12 @@ export async function resolveAndLoadRoute(
 
     let destinationLatLng: LatLng | null = null;
     let destNameHint: string | undefined = undefined;
+    let waypoints: LatLng[] | undefined = undefined;
 
     if (resolved.type === 'coordinates') {
       destinationLatLng = resolved.latLng;
+      destNameHint = resolved.destinationName;
+      waypoints = resolved.waypoints;
       if (resolved.originLatLng) {
         effectiveOrigin = resolved.originLatLng;
       }
@@ -492,7 +496,7 @@ export async function resolveAndLoadRoute(
       throw new Error('Destination location could not be determined.');
     }
 
-    return await loadRoute(effectiveOrigin, destinationLatLng, undefined, destNameHint, heading);
+    return await loadRoute(effectiveOrigin, destinationLatLng, undefined, destNameHint, heading, false, waypoints);
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : String(err);
     routeError.set(msg);

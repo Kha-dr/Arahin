@@ -299,7 +299,8 @@ async function fetchGoogleRoute(
   heading?: number,
   originNameHint?: string,
   destNameHint?: string,
-  travelMode?: string
+  travelMode?: string,
+  waypoints?: LatLng[]
 ): Promise<RouteInfo> {
   const destPayload =
     typeof destination === 'string'
@@ -328,7 +329,7 @@ async function fetchGoogleRoute(
   const effectiveTravelMode =
     travelMode === 'DRIVE' ? 'DRIVE' : travelMode === 'BICYCLE' ? 'BICYCLE' : 'TWO_WHEELER';
 
-  const requestBody = {
+  const requestBody: any = {
     origin: {
       location: originLocation
     },
@@ -336,6 +337,17 @@ async function fetchGoogleRoute(
     travelMode: effectiveTravelMode,
     routingPreference: 'TRAFFIC_UNAWARE'
   };
+
+  if (Array.isArray(waypoints) && waypoints.length > 0) {
+    requestBody.intermediates = waypoints.map((w) => ({
+      location: {
+        latLng: {
+          latitude: w.lat,
+          longitude: w.lng
+        }
+      }
+    }));
+  }
 
   const response = await fetch('https://routes.googleapis.com/directions/v2:computeRoutes', {
     method: 'POST',
@@ -371,23 +383,27 @@ async function fetchGoogleRoute(
   ]);
 
   const steps: RouteStep[] = [];
-  if (route.legs && route.legs[0]?.steps) {
-    for (const step of route.legs[0].steps) {
-      const loc: LatLng = {
-        lat: step.startLocation?.latLng?.latitude || origin.lat,
-        lng: step.startLocation?.latLng?.longitude || origin.lng
-      };
-      const maneuver = mapGoogleManeuver(step.navigationInstruction?.maneuver);
-      const instruction = step.navigationInstruction?.instructions || 'Continue straight';
-      const streetName = instruction.replace(/^(Turn left onto|Turn right onto|Head|Continue onto|Take the ramp onto)\s+/i, '');
+  if (route.legs) {
+    for (const leg of route.legs) {
+      if (Array.isArray(leg.steps)) {
+        for (const step of leg.steps) {
+          const loc: LatLng = {
+            lat: step.startLocation?.latLng?.latitude || origin.lat,
+            lng: step.startLocation?.latLng?.longitude || origin.lng
+          };
+          const maneuver = mapGoogleManeuver(step.navigationInstruction?.maneuver);
+          const instruction = step.navigationInstruction?.instructions || 'Continue straight';
+          const streetName = instruction.replace(/^(Turn left onto|Turn right onto|Head|Continue onto|Take the ramp onto)\s+/i, '');
 
-      steps.push({
-        instruction,
-        streetName,
-        maneuver,
-        location: loc,
-        distanceMeters: step.distanceMeters || 0
-      });
+          steps.push({
+            instruction,
+            streetName,
+            maneuver,
+            location: loc,
+            distanceMeters: step.distanceMeters || 0
+          });
+        }
+      }
     }
   }
 
@@ -412,16 +428,19 @@ async function fetchOsrmRoute(
   heading?: number,
   originNameHint?: string,
   destNameHint?: string,
-  travelMode?: string
+  travelMode?: string,
+  waypoints?: LatLng[]
 ): Promise<RouteInfo> {
   const hasHeading = heading !== undefined && heading !== null && !isNaN(heading);
   const safeHeading = hasHeading ? Math.round(((heading % 360) + 360) % 360) : null;
 
   const profile = travelMode === 'BICYCLE' ? 'bicycle' : 'driving';
+  const allCoords = [origin, ...(Array.isArray(waypoints) ? waypoints : []), destination];
+  const coordsStr = allCoords.map((p) => `${p.lng.toFixed(6)},${p.lat.toFixed(6)}`).join(';');
 
   // 1. Try with vehicle heading constraint (forces forward routing, prevents 180-deg U-turns on one-ways)
-  let url = `https://router.project-osrm.org/route/v1/${profile}/${origin.lng},${origin.lat};${destination.lng},${destination.lat}?overview=full&geometries=polyline&steps=true`;
-  if (safeHeading !== null) {
+  let url = `https://router.project-osrm.org/route/v1/${profile}/${coordsStr}?overview=full&geometries=polyline&steps=true`;
+  if (safeHeading !== null && (!waypoints || waypoints.length === 0)) {
     url += `&bearings=${safeHeading},60;`;
   }
 
@@ -430,7 +449,7 @@ async function fetchOsrmRoute(
 
   // 2. Fallback to unconstrained route if strict bearing yielded NoRoute (e.g. at dead-end cul-de-sac)
   if ((!data || data.code !== 'Ok' || !data.routes || data.routes.length === 0) && safeHeading !== null) {
-    const unconstrainedUrl = `https://router.project-osrm.org/route/v1/${profile}/${origin.lng},${origin.lat};${destination.lng},${destination.lat}?overview=full&geometries=polyline&steps=true`;
+    const unconstrainedUrl = `https://router.project-osrm.org/route/v1/${profile}/${coordsStr}?overview=full&geometries=polyline&steps=true`;
     response = await fetch(unconstrainedUrl);
     if (response.ok) {
       data = (await response.json()) as any;
@@ -448,44 +467,48 @@ async function fetchOsrmRoute(
   const intersections: RoadIntersection[] = [];
   const steps: RouteStep[] = [];
 
-  if (route.legs && route.legs[0]?.steps) {
-    for (const step of route.legs[0].steps) {
-      const loc: LatLng = step.maneuver?.location
-        ? { lat: step.maneuver.location[1], lng: step.maneuver.location[0] }
-        : origin;
+  if (route.legs) {
+    for (const leg of route.legs) {
+      if (Array.isArray(leg.steps)) {
+        for (const step of leg.steps) {
+          const loc: LatLng = step.maneuver?.location
+            ? { lat: step.maneuver.location[1], lng: step.maneuver.location[0] }
+            : origin;
 
-      const maneuver = mapOsrmManeuver(step.maneuver?.type, step.maneuver?.modifier);
-      const streetName = step.name || 'Unnamed Road';
-      const instruction = formatOsrmInstruction(step.maneuver?.type, step.maneuver?.modifier, streetName);
-      const lanes = mapOsrmLanes(step.intersections);
+          const maneuver = mapOsrmManeuver(step.maneuver?.type, step.maneuver?.modifier);
+          const streetName = step.name || 'Unnamed Road';
+          const instruction = formatOsrmInstruction(step.maneuver?.type, step.maneuver?.modifier, streetName);
+          const lanes = mapOsrmLanes(step.intersections);
 
-      steps.push({
-        instruction,
-        streetName,
-        maneuver,
-        location: loc,
-        distanceMeters: Math.round(step.distance || 0),
-        lanes
-      });
+          steps.push({
+            instruction,
+            streetName,
+            maneuver,
+            location: loc,
+            distanceMeters: Math.round(step.distance || 0),
+            lanes
+          });
 
-      if (Array.isArray(step.intersections)) {
-        for (const inter of step.intersections) {
-          if (Array.isArray(inter.bearings) && inter.location) {
-            const inIdx = inter.in !== undefined ? inter.in : -1;
-            const outIdx = inter.out !== undefined ? inter.out : -1;
-            const nonRouteBearings: number[] = [];
+          if (Array.isArray(step.intersections)) {
+            for (const inter of step.intersections) {
+              if (Array.isArray(inter.bearings) && inter.location) {
+                const inIdx = inter.in !== undefined ? inter.in : -1;
+                const outIdx = inter.out !== undefined ? inter.out : -1;
+                const nonRouteBearings: number[] = [];
 
-            inter.bearings.forEach((b: number, idx: number) => {
-              if (idx !== inIdx && idx !== outIdx) {
-                nonRouteBearings.push(b);
+                inter.bearings.forEach((b: number, idx: number) => {
+                  if (idx !== inIdx && idx !== outIdx) {
+                    nonRouteBearings.push(b);
+                  }
+                });
+
+                if (nonRouteBearings.length > 0) {
+                  intersections.push({
+                    location: { lat: inter.location[1], lng: inter.location[0] },
+                    nonRouteBearings
+                  });
+                }
               }
-            });
-
-            if (nonRouteBearings.length > 0) {
-              intersections.push({
-                location: { lat: inter.location[1], lng: inter.location[0] },
-                nonRouteBearings
-              });
             }
           }
         }
@@ -516,7 +539,7 @@ async function fetchOsrmRoute(
 export const POST: RequestHandler = async ({ request }) => {
   try {
     const payload = await request.json();
-    const { origin, destination, heading, originNameHint, destNameHint, provider, travelMode } = payload;
+    const { origin, destination, heading, originNameHint, destNameHint, provider, travelMode, waypoints } = payload;
 
     if (!origin || !destination) {
       return json({ error: 'Origin and Destination are required' }, { status: 400 });
@@ -525,7 +548,7 @@ export const POST: RequestHandler = async ({ request }) => {
     // If Google is preferred and API key is available, use Google Routes API
     if (provider !== 'osrm' && SERVER_GOOGLE_API_KEY && SERVER_GOOGLE_API_KEY.length > 10) {
       try {
-        const googleResult = await fetchGoogleRoute(origin, destination, heading, originNameHint, destNameHint, travelMode);
+        const googleResult = await fetchGoogleRoute(origin, destination, heading, originNameHint, destNameHint, travelMode, waypoints);
         return json(googleResult);
       } catch (err: any) {
         console.warn(`[SvelteKit Server] Google Routes API error: ${err.message}. Falling back to OSRM.`);
@@ -548,7 +571,7 @@ export const POST: RequestHandler = async ({ request }) => {
       return json({ error: 'Valid destination coordinates are required.' }, { status: 400 });
     }
 
-    const osrmResult = await fetchOsrmRoute(origin, effectiveDestination, heading, originNameHint, destNameHint, travelMode);
+    const osrmResult = await fetchOsrmRoute(origin, effectiveDestination, heading, originNameHint, destNameHint, travelMode, waypoints);
     return json(osrmResult);
   } catch (err: any) {
     return json({ error: err.message || 'Routing failed' }, { status: 500 });
