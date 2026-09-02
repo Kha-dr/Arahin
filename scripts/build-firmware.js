@@ -13,12 +13,9 @@ const OUTPUT_DIR = path.join(ROOT_DIR, "static", "firmware");
 const TARGETS = [
   {
     env: "esp32_gc9a01_round",
-    output: "kilas_arahin_gc9a01_round.bin",
-    name: '1.28" Circular GC9A01 LCD',
-  },
-  // { env: 'esp32_gc9a01_touch', output: 'kilas_arahin_gc9a01_touch.bin', name: '1.28" Circular GC9A01 Touch' },
-  // { env: 'esp32_ssd1306_oled', output: 'kilas_arahin_ssd1306_oled.bin', name: '0.96" SSD1306 OLED' },
-  // { env: 'esp32_st7789_rect',  output: 'kilas_arahin_st7789_rect.bin',  name: '1.3" ST7789 IPS LCD' }
+    output: "kilas_arahin_firmware.bin",
+    name: "Standard ESP32 Kilas HUD (GC9A01)",
+  }
 ];
 
 function isPioInstalled() {

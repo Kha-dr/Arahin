@@ -3,10 +3,9 @@
 [![Build & Release](https://github.com/khad1r/Arahin/actions/workflows/build-and-release.yml/badge.svg)](https://github.com/khad1r/Arahin/actions/workflows/build-and-release.yml)
 [![SvelteKit](https://img.shields.io/badge/SvelteKit-5.x-FF3E00?logo=svelte&logoColor=white)](https://svelte.dev)
 [![ESP32](https://img.shields.io/badge/Hardware-ESP32%20%7C%20S3%20%7C%20C3-E7352C?logo=espressif&logoColor=white)](https://espressif.com)
-[![Zepp OS](https://img.shields.io/badge/Smartwatch-Zepp%20OS%203.0%2B-00D1B2)](https://zepp.com)
 [![License](https://img.shields.io/badge/License-Proprietary-red.svg)](LICENSE)
 
-**Arahin** is an ultra-low-latency, glanceable motorcycle Heads-Up Display (HUD) and smart navigation ecosystem. It connects a mobile Progressive Web App (PWA) to round/rectangular handlebar HUD screens (ESP32) and smartwatches (Amazfit / Zepp OS) via high-speed Bluetooth Low Energy (BLE).
+**Arahin** is an ultra-low-latency, glanceable motorcycle Heads-Up Display (HUD) and smart navigation ecosystem. It connects a mobile Progressive Web App (PWA) to round/rectangular handlebar HUD screens (ESP32) via high-speed Bluetooth Low Energy (BLE).
 
 🌐 **Live Web Application**: [https://arahin.pages.dev](https://arahin.pages.dev)
 
@@ -17,7 +16,6 @@
 - 🧭 **60 FPS Hardware-Accelerated Vector HUD**: Real-time heading-up transformation, road polyline streaming, range rings, and ghost crossroads for spatial awareness.
 - 📱 **Zero-Install Web Bluetooth (BLE)**: Seamless connection directly from Google Chrome / Microsoft Edge on Android & iOS without third-party app stores.
 - ⚡ **1-Click In-Browser Web Flasher**: Flash firmware directly to ESP32 boards via Web Serial (`/flash`) without installing PlatformIO or the Arduino IDE.
-- ⌚ **Zepp OS Smartwatch Support**: Native navigation companion app for Amazfit Active 2, Balance, Cheetah, and T-Rex with Digital Crown & Touch gesture scrubbing.
 - 🕹️ **Decoupled Physical & Touch Inputs**: Full support for rotary jog dials, push buttons, and capacitive touchscreens (CST816S / FT6236).
 - 🛰️ **Smart Navigation Engines**:
   - Google Maps URL resolution (`maps.app.goo.gl`, place IDs, multi-stop routes).
@@ -40,15 +38,15 @@
 │  - Binary Frame Delta Encoder (Vectors + TBT + Controls)   │
 │  - Web Bluetooth GATT & Web Serial Firmware Flasher         │
 └──────────────┬───────────────────────────────┬──────────────┘
-               │ Bluetooth LE (0xAA/0xBB)      │ Bluetooth LE
-               ▼                               ▼
-┌──────────────────────────────┐ ┌─────────────────────────────┐
-│    KILAS ESP32 HUD SDK       │ │     ZEPP OS SMARTWATCH      │
-│ (GC9A01 / ST7789 / SSD1306)  │ │ (Amazfit Active 2, Balance) │
-│ - Double-Buffered 60 FPS HUD │ │ - 60 FPS Canvas Renderer    │
-│ - Hardware Input Bus         │ │ - Digital Crown Navigation  │
-│ - Approaching Safety Alerts  │ │ - AMOLED Battery Saving     │
-└──────────────────────────────┘ └─────────────────────────────┘
+               │ Bluetooth LE (0xAA/0xBB)
+               ▼
+┌──────────────────────────────┐
+│    KILAS ESP32 HUD SDK       │
+│ (GC9A01 / ST7789 / SSD1306)  │
+│ - Double-Buffered 60 FPS HUD │
+│ - Hardware Input Bus         │
+│ - Approaching Safety Alerts  │
+└──────────────────────────────┘
 ```
 
 ---
@@ -59,11 +57,10 @@
 Arahin/
 ├── .github/workflows/         # CI/CD pipelines (Firmware compilation, tests, releases)
 ├── hardware/
-│   ├── esp32/                 # Kilas Arahin ESP32 C++ SDK & Firmware (PlatformIO / Arduino)
-│   │   ├── examples/          # Basic HUD, Physical Inputs, Touch, Safety Outputs
-│   │   ├── src/               # BLE GATT server, HUD renderer, packet parser, input adapters
-│   │   └── platformio.ini     # Build environments for GC9A01, ST7789, SSD1306, ESP32-S3
-│   └── zeppos/                # Amazfit smartwatch HUD app (Zepp OS 3.0+ SDK)
+│   └── esp32/                 # Kilas Arahin ESP32 C++ SDK & Firmware (PlatformIO / Arduino)
+│       ├── examples/          # Basic HUD, Physical Inputs, Touch, Safety Outputs
+│       ├── src/               # BLE GATT server, HUD renderer, packet parser, input adapters
+│       └── platformio.ini     # Build environments for GC9A01, ST7789, SSD1306, ESP32-S3
 ├── scripts/                   # Automated build & version synchronization scripts
 ├── src/                       # SvelteKit 5 Progressive Web Application
 │   ├── lib/

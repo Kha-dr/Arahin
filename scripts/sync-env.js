@@ -8,7 +8,6 @@ const ROOT_DIR = path.resolve(__dirname, '..');
 
 const ENV_PATH = path.join(ROOT_DIR, '.env');
 const ESP32_CONFIG_PATH = path.join(ROOT_DIR, 'hardware', 'esp32', 'src', 'Config.h');
-const ZEPPOS_CONFIG_PATH = path.join(ROOT_DIR, 'hardware', 'zeppos', 'shared', 'Config.js');
 
 export function getPwaUrlFromEnv() {
   let pwaUrl = process.env.PUBLIC_PWA_URL || process.env.PWA_URL;
@@ -55,21 +54,6 @@ export function syncEnvToHardware() {
     );
     fs.writeFileSync(ESP32_CONFIG_PATH, content, 'utf-8');
     console.log(`  ✅ Synced -> hardware/esp32/src/Config.h`);
-  }
-
-  // 2. Sync hardware/zeppos/shared/Config.js
-  if (fs.existsSync(ZEPPOS_CONFIG_PATH)) {
-    let content = fs.readFileSync(ZEPPOS_CONFIG_PATH, 'utf-8');
-    content = content.replace(
-      /PWA_WEBSITE_URL:\s*'[^']*'/,
-      `PWA_WEBSITE_URL: '${pwaUrl}'`
-    );
-    content = content.replace(
-      /PWA_DISPLAY_DOMAIN:\s*'[^']*'/,
-      `PWA_DISPLAY_DOMAIN: '${domain}'`
-    );
-    fs.writeFileSync(ZEPPOS_CONFIG_PATH, content, 'utf-8');
-    console.log(`  ✅ Synced -> hardware/zeppos/shared/Config.js`);
   }
 }
 

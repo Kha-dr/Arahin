@@ -16,40 +16,13 @@
 
   const presets: DisplayPreset[] = [
     {
-      id: 'gc9a01_round',
-      name: '1.28" Circular GC9A01 LCD',
-      description: 'SPI 240×240 High-Contrast Round Display (Recommended for motorcycle handlebar HUD).',
+      id: 'firmware',
+      name: 'Kilas Arahin Standard Firmware',
+      description: 'Default ESP32 Firmware build (GC9A01 240×240 SPI Display with BLE GATT Server).',
       shape: 'circle',
       resolution: '240×240',
       driver: 'GC9A01 (SPI)',
       icon: 'radio_button_unchecked'
-    },
-    {
-      id: 'gc9a01_touch',
-      name: '1.28" Circular GC9A01 + CST816S Touch',
-      description: 'SPI 240×240 Round Display with Capacitive Touch (Look-Ahead Scrubbing, TBT Toggle & Double-Tap Re-center).',
-      shape: 'circle',
-      resolution: '240×240',
-      driver: 'GC9A01 (SPI) + CST816S (I2C)',
-      icon: 'touch_app'
-    },
-    {
-      id: 'ssd1306_oled',
-      name: '0.96" / 1.3" SSD1306 / SH1106 OLED',
-      description: 'I2C 128×64 Ultra-Low Power Monochrome Display (Compact micro-HUD).',
-      shape: 'cube',
-      resolution: '128×64',
-      driver: 'SSD1306 / SH1106 (I2C)',
-      icon: 'crop_square'
-    },
-    {
-      id: 'st7789_rect',
-      name: '1.3" / 1.54" ST7789 IPS LCD',
-      description: 'SPI 240×240 Full-Color Square Display (High-brightness direct sunlight).',
-      shape: 'cube',
-      resolution: '240×240',
-      driver: 'ST7789 (SPI)',
-      icon: 'aspect_ratio'
     }
   ];
 

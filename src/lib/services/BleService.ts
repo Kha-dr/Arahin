@@ -133,7 +133,7 @@ export class BleService {
     this.updateMetrics({ status: 'connecting', lastError: null });
 
     try {
-      // Filter for Kilas Arahin HUD devices or accept all devices with Arahin Service UUID
+      // Filter for Kilas Arahin HUD devices and ESP32 boards
       const device = await this.navBluetooth.requestDevice({
         filters: [
           { namePrefix: 'Kilas Arahin' },
@@ -178,8 +178,13 @@ export class BleService {
       this.server = server;
 
       // Acquire Primary HUD Service
-      const service = await server.getPrimaryService(BLE_GATT_UUIDS.SERVICE);
-      this.service = service;
+      let service: BluetoothRemoteGATTService;
+      try {
+        service = await server.getPrimaryService(BLE_GATT_UUIDS.SERVICE);
+        this.service = service;
+      } catch {
+        throw new Error(`Device "${this.device.name || 'Unknown'}" is not a Kilas Arahin ESP32 HUD.`);
+      }
 
       // Acquire Characteristics (gracefully handling missing optional characteristics)
       try {

@@ -1,6 +1,6 @@
 import { sveltekit } from '@sveltejs/kit/vite';
 import basicSsl from '@vitejs/plugin-basic-ssl';
-import { defineConfig, type Plugin } from 'vite';
+import { defineConfig, loadEnv, type Plugin } from 'vite';
 import { syncEnvToHardware } from './scripts/sync-env.js';
 
 function envHardwareSyncPlugin(): Plugin {
@@ -17,10 +17,15 @@ function envHardwareSyncPlugin(): Plugin {
   };
 }
 
-export default defineConfig({
-  plugins: [envHardwareSyncPlugin(), sveltekit(), basicSsl()],
-  server: {
-    host: '0.0.0.0',
-    port: 5173
-  }
+export default defineConfig(({ mode }) => {
+  const env = loadEnv(mode, process.cwd(), '');
+  const port = Number(env.PORT || process.env.PORT) || 5173;
+
+  return {
+    plugins: [envHardwareSyncPlugin(), sveltekit(), basicSsl()],
+    server: {
+      host: '0.0.0.0',
+      port: port
+    }
+  };
 });

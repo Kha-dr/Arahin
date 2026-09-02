@@ -83,10 +83,13 @@ export class EspFlasherService {
         ? options.fileData 
         : new Uint8Array(options.fileData);
     } else {
-      const preset = options.presetId || 'gc9a01_round';
-      onLog(`Fetching precompiled firmware binary for preset: ${preset}...`);
+      const preset = options.presetId || 'firmware';
+      onLog(`Fetching precompiled firmware binary...`);
       try {
-        let res = await fetch(`/firmware/kilas_arahin_${preset}.bin`);
+        let res = await fetch(`/firmware/kilas_arahin_firmware.bin`);
+        if (!res.ok) {
+          res = await fetch(`/firmware/kilas_arahin_${preset}.bin`);
+        }
         if (!res.ok) {
           res = await fetch(`/firmware/arahin_kilas_${preset}.bin`);
         }
