@@ -18,7 +18,6 @@
   let isSerialSupported = false;
   let isFlashing = false;
   let flashProgress = 0;
-  let flashStatus: 'idle' | 'flashing' | 'success' | 'error' = 'idle';
   let terminalLogs: string[] = [];
   import { EspFlasherService } from '$lib/services/EspFlasherService';
 
@@ -56,7 +55,6 @@
 
     try {
       isFlashing = true;
-      flashStatus = 'flashing';
       flashProgress = 0;
 
       if (!flasherService) {
@@ -75,7 +73,7 @@
         onLog: (msg) => {
           addLog(msg);
         },
-        onProgress: (fileIndex, written, total) => {
+        onProgress: (_fileIndex, written, total) => {
           if (total > 0) {
             flashProgress = Math.min(100, Math.round((written / total) * 100));
           }
@@ -85,11 +83,9 @@
       flashProgress = 100;
       addLog(`✨ SUCCESS: Flashed ${result.chipName} (${result.macAddr}) successfully!`);
       addLog('Board is booting and advertising as "Kilas Arahin" over BLE.');
-      flashStatus = 'success';
     } catch (err: any) {
       console.warn('[Flasher] Error:', err);
       addLog(`❌ ERROR: ${err.message || 'Flashing interrupted or port closed.'}`);
-      flashStatus = 'error';
     } finally {
       isFlashing = false;
       if (flasherService) {
