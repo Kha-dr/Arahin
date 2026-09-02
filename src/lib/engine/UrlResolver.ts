@@ -1,7 +1,13 @@
 import type { LatLng } from './types';
 
 export type ResolvedDestination =
-  | { type: 'coordinates'; latLng: LatLng; originLatLng?: LatLng }
+  | {
+      type: 'coordinates';
+      latLng: LatLng;
+      originLatLng?: LatLng;
+      waypoints?: LatLng[];
+      destinationName?: string;
+    }
   | { type: 'placeId'; placeId: string }
   | { type: 'query'; query: string };
 
@@ -42,28 +48,64 @@ export class UrlResolver {
 
     const decodedUrl = this.fullyDecodeUrl(url);
 
-    // Pattern 1: /maps/dir/ORIGIN_LAT,ORIGIN_LNG/DEST_LAT,DEST_LNG or /maps/dir//DEST_LAT,DEST_LNG
-    const dirPattern = /\/maps\/dir\/(?:(-?\d+\.\d+),(-?\d+\.\d+)\/)?(-?\d+\.\d+),(-?\d+\.\d+)/i;
-    const dirMatch = decodedUrl.match(dirPattern);
+    // Pattern 1: Multi-stop /maps/dir/Point1/Point2/.../Dest (Supports 2 or more stops + data coords)
+    const dirMatch = decodedUrl.match(/\/maps\/dir\/([^?#]+)/i);
     if (dirMatch) {
-      const destLat = parseFloat(dirMatch[3]);
-      const destLng = parseFloat(dirMatch[4]);
-      let originLatLng: LatLng | undefined = undefined;
+      const rawSegments = dirMatch[1]
+        .split('/')
+        .filter((s) => s && !s.startsWith('data=') && !s.startsWith('@'));
 
-      if (dirMatch[1] && dirMatch[2]) {
-        const origLat = parseFloat(dirMatch[1]);
-        const origLng = parseFloat(dirMatch[2]);
-        if (!isNaN(origLat) && !isNaN(origLng)) {
-          originLatLng = { lat: origLat, lng: origLng };
+      const dataCoords = [...decodedUrl.matchAll(/!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)/g)].map((m) => ({
+        lat: parseFloat(m[1]),
+        lng: parseFloat(m[2])
+      }));
+
+      if (rawSegments.length > 0) {
+        const parsedSegments = rawSegments.map((seg) => {
+          const coordMatch = seg.match(/^(-?\d+\.\d+),(-?\d+\.\d+)$/);
+          if (coordMatch) {
+            return { lat: parseFloat(coordMatch[1]), lng: parseFloat(coordMatch[2]) };
+          }
+          const cleanName = decodeURIComponent(seg.replace(/\+/g, ' ')).trim();
+          return { name: cleanName };
+        });
+
+        const lastSeg = parsedSegments[parsedSegments.length - 1];
+        let finalDest: LatLng | null = null;
+        let destinationName: string | undefined = undefined;
+
+        if (lastSeg.lat !== undefined && lastSeg.lng !== undefined) {
+          finalDest = { lat: lastSeg.lat, lng: lastSeg.lng };
+        } else if (dataCoords.length > 0) {
+          finalDest = dataCoords[dataCoords.length - 1];
+          destinationName = lastSeg.name;
         }
-      }
 
-      if (!isNaN(destLat) && !isNaN(destLng)) {
-        return {
-          type: 'coordinates',
-          latLng: { lat: destLat, lng: destLng },
-          originLatLng
-        };
+        if (finalDest) {
+          let originLatLng: LatLng | undefined = undefined;
+          if (parsedSegments.length >= 2) {
+            const firstSeg = parsedSegments[0];
+            if (firstSeg.lat !== undefined && firstSeg.lng !== undefined) {
+              originLatLng = { lat: firstSeg.lat, lng: firstSeg.lng };
+            }
+          }
+
+          const waypoints: LatLng[] = [];
+          for (let i = 1; i < parsedSegments.length - 1; i++) {
+            const seg = parsedSegments[i];
+            if (seg.lat !== undefined && seg.lng !== undefined) {
+              waypoints.push({ lat: seg.lat, lng: seg.lng });
+            }
+          }
+
+          return {
+            type: 'coordinates',
+            latLng: finalDest,
+            originLatLng,
+            waypoints: waypoints.length > 0 ? waypoints : undefined,
+            destinationName
+          };
+        }
       }
     }
 

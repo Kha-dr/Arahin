@@ -159,4 +159,24 @@ describe('UrlResolver Tests', () => {
       assert.equal(result.latLng.lng, 106.8424098);
     }
   });
+
+  it('should resolve multi-stop Google Maps URL with waypoints and destination', async () => {
+    const multiStopUrl = 'https://www.google.com/maps/dir/-6.1753145,106.8213685/-6.1949655,106.8230433/Gelora%2BBung%2BKarno%2BMain%2BStadium/data=!4m14!4m13!1m1!4e1!1m1!4e1!1m5!1m4!1s0x2e69f14d30079f01:0x2e74f2341fff266d!8m2!3d-6.218600599999999!4d106.80296609999999!2m1!11b1!3e9';
+    const result = resolver.extractFromUrl(multiStopUrl);
+
+    assert.ok(result);
+    assert.equal(result?.type, 'coordinates');
+    if (result && result.type === 'coordinates') {
+      // Final Destination: Gelora Bung Karno
+      assert.ok(Math.abs(result.latLng.lat - (-6.2186)) < 0.001);
+      assert.ok(Math.abs(result.latLng.lng - 106.8029) < 0.001);
+      // Origin: Monas
+      assert.ok(result.originLatLng);
+      assert.ok(Math.abs(result.originLatLng.lat - (-6.1753)) < 0.001);
+      // Intermediate Waypoints: Bundaran HI
+      assert.ok(result.waypoints && result.waypoints.length === 1);
+      assert.ok(Math.abs(result.waypoints[0].lat - (-6.1949)) < 0.001);
+      assert.ok(Math.abs(result.waypoints[0].lng - 106.8230) < 0.001);
+    }
+  });
 });
