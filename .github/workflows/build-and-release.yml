@@ -21,6 +21,7 @@ jobs:
       - name: Checkout Code
         uses: actions/checkout@v4
         with:
+          token: ${{ secrets.SUBMODULE_TOKEN || secrets.PAT_TOKEN || secrets.GH_PAT || secrets.GITHUB_TOKEN }}
           submodules: recursive
 
       - name: Set up Python
@@ -70,6 +71,9 @@ jobs:
     steps:
       - name: Checkout Code
         uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.SUBMODULE_TOKEN || secrets.PAT_TOKEN || secrets.GH_PAT || secrets.GITHUB_TOKEN }}
+          submodules: recursive
 
       - name: Download Compiled Firmware Binaries
         uses: actions/download-artifact@v4
@@ -77,10 +81,10 @@ jobs:
           name: kilas-arahin-firmware-binaries
           path: static/firmware/
 
-      - name: Set up Node.js 20
+      - name: Set up Node.js 22
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: 'npm'
 
       - name: Install Node Dependencies
