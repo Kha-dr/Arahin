@@ -134,7 +134,7 @@ describe('Zepp OS Smartwatch (Amazfit) Protocol Parity & Capability Tests', () =
     assert.equal(qr.matrix[3][3], 1);
 
     // Verify zero hardcoding: HUD_STRINGS has all required labels
-    assert.equal(HUD_STRINGS.BRAND_NAME, 'KILAS ARAHIN');
+    assert.equal(HUD_STRINGS.BRAND_NAME, 'ARAHIN');
     assert.equal(HUD_STRINGS.SCAN_TO_CONNECT, 'SCAN TO CONNECT');
     assert.ok(HUD_CONFIG.PWA_WEBSITE_URL.startsWith('http'));
     assert.ok(HUD_CONFIG.PWA_DISPLAY_DOMAIN.length > 0);
