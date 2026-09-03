@@ -17,10 +17,11 @@
   }
 
   function formatDistance(meters: number): string {
-    if (meters >= 1000) {
-      return `${(meters / 1000).toFixed(1)} km`;
+    const rounded = Math.round(Number(meters) || 0);
+    if (rounded >= 1000) {
+      return `${(rounded / 1000).toFixed(1)} km`;
     }
-    return `${meters} m`;
+    return `${rounded} m`;
   }
 </script>
 
@@ -88,7 +89,7 @@
       {#if $isRerouting}
         <span class="m3-badge rerouting-badge">REROUTING...</span>
       {:else if $spatialResult.isOffRoute}
-        <span class="m3-badge offroute-badge">OFF ROUTE ({$spatialResult.crossTrackDistanceMeters}m)</span>
+        <span class="m3-badge offroute-badge">OFF ROUTE ({Math.round($spatialResult.crossTrackDistanceMeters)}m)</span>
       {:else if $currentRoute}
         <span class="m3-badge source-badge">{$currentRoute.source.toUpperCase()}</span>
       {:else if $telemetry.currentLocation}

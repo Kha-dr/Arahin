@@ -650,7 +650,7 @@
 
               <div class="m3-divider"></div>
 
-              <!-- Ultra Binary Compression Toggle -->
+              <!-- Pre-calculated Delta & Simplified Path Vertices -->
               <div class="m3-form-group">
                 <div class="group-header">
                   <span class="group-title">{$t.settings.ultraComp}</span>

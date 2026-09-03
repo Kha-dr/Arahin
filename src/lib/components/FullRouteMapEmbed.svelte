@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, onDestroy } from 'svelte';
   import L from 'leaflet';
-  import { currentRoute, telemetry, getDeviceGpsLocation } from '../stores/spatialStore';
+  import { currentRoute, telemetry, getDeviceGpsLocation, breadcrumbs, setCompassWaypoint, loadRoute, hudConfig } from '../stores/spatialStore';
   import { appTheme } from '../stores/themeStore';
   import { t } from '../stores/localeStore';
 
@@ -10,6 +10,7 @@
   let tileLayer: L.TileLayer | null = null;
   let routePolyline: L.Polyline | null = null;
   let casingPolyline: L.Polyline | null = null;
+  let breadcrumbsPolyline: L.Polyline | null = null;
   let originMarker: L.Marker | null = null;
   let destMarker: L.Marker | null = null;
   let vehicleMarker: L.Marker | null = null;
@@ -91,6 +92,53 @@
 
     L.control.zoom({ position: 'bottomright' }).addTo(map);
 
+    // Allow clicking / tapping anywhere on map to drop target pin
+    map.on('click', (e: L.LeafletMouseEvent) => {
+      const lat = e.latlng.lat;
+      const lng = e.latlng.lng;
+      const coordStr = `${lat.toFixed(5)}, ${lng.toFixed(5)}`;
+
+      const popupContent = document.createElement('div');
+      popupContent.style.cssText = 'padding: 4px; min-width: 140px; font-family: sans-serif;';
+      popupContent.innerHTML = `
+        <div style="font-weight: 700; font-size: 11px; margin-bottom: 6px; color: #0f172a;">
+          📍 ${coordStr}
+        </div>
+        <div style="display: flex; gap: 6px; flex-direction: column;">
+          <button id="btn-set-compass" style="
+            background: #00e676; color: #000000; border: none; padding: 6px 10px; border-radius: 4px;
+            font-weight: 800; font-size: 10px; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 4px;
+          ">
+            🧭 Set Compass Target
+          </button>
+          <button id="btn-set-route" style="
+            background: #1a73e8; color: #ffffff; border: none; padding: 6px 10px; border-radius: 4px;
+            font-weight: 700; font-size: 10px; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 4px;
+          ">
+            🛣️ Route Here
+          </button>
+        </div>
+      `;
+
+      popupContent.querySelector('#btn-set-compass')?.addEventListener('click', () => {
+        setCompassWaypoint({ lat, lng }, `Target (${lat.toFixed(4)}, ${lng.toFixed(4)})`);
+        map?.closePopup();
+      });
+
+      popupContent.querySelector('#btn-set-route')?.addEventListener('click', async () => {
+        const origin = $telemetry.currentLocation || { lat: -6.175392, lng: 106.827153 };
+        await loadRoute(origin, { lat, lng }, 'My Location', `Destination (${lat.toFixed(4)}, ${lng.toFixed(4)})`, $telemetry.heading);
+        map?.closePopup();
+      });
+
+      if (map) {
+        L.popup({ closeButton: false, offset: [0, -10] })
+          .setLatLng(e.latlng)
+          .setContent(popupContent)
+          .openOn(map);
+      }
+    });
+
     updateMapLayers();
   }
 
@@ -108,7 +156,7 @@
   function updateMapLayers() {
     if (!map) return;
 
-    // Clear old route polylines
+    // Clear old route polylines & markers
     if (routePolyline) {
       map.removeLayer(routePolyline);
       routePolyline = null;
@@ -126,7 +174,37 @@
       destMarker = null;
     }
 
-    if ($currentRoute && $currentRoute.points.length > 0) {
+    const isCompassMode = $hudConfig.navigationMode === 'compass';
+
+    if (isCompassMode) {
+      // In Compass / Off-Road Mode: Only show destination pin and direct dashed line from vehicle
+      if ($currentRoute && $currentRoute.destination && $currentRoute.destination.lat !== 0) {
+        const dest = $currentRoute.destination;
+        destMarker = L.marker([dest.lat, dest.lng], {
+          icon: createCustomIcon('#00e676', '⚑')
+        })
+          .addTo(map)
+          .bindPopup(`<strong>Off-Road Waypoint</strong><br/>${$currentRoute.destinationName || 'Target'}`);
+
+        if ($telemetry.currentLocation) {
+          routePolyline = L.polyline(
+            [
+              [$telemetry.currentLocation.lat, $telemetry.currentLocation.lng],
+              [dest.lat, dest.lng]
+            ],
+            {
+              color: '#00e676',
+              weight: 3.5,
+              opacity: 0.85,
+              dashArray: '6, 6',
+              lineCap: 'round',
+              lineJoin: 'round'
+            }
+          ).addTo(map);
+        }
+      }
+    } else if ($currentRoute && $currentRoute.points && $currentRoute.points.length > 0) {
+      // In Turn-by-Turn Route Mode: Render full road route
       const latLngs = $currentRoute.points.map((n) => [n.lat, n.lng] as [number, number]);
 
       // Outer Glow / Casing Polyline
@@ -233,16 +311,45 @@
     initMap();
   }
 
+  function updateBreadcrumbsLayer() {
+    if (!map) return;
+    if (!$breadcrumbs || $breadcrumbs.length < 2) {
+      if (breadcrumbsPolyline) {
+        map.removeLayer(breadcrumbsPolyline);
+        breadcrumbsPolyline = null;
+      }
+      return;
+    }
+
+    const latLngs = $breadcrumbs.map((b) => [b.lat, b.lng] as [number, number]);
+    if (!breadcrumbsPolyline) {
+      breadcrumbsPolyline = L.polyline(latLngs, {
+        color: '#f59e0b',
+        weight: 3.5,
+        opacity: 0.85,
+        dashArray: '5, 5',
+        lineCap: 'round',
+        lineJoin: 'round'
+      }).addTo(map);
+    } else {
+      breadcrumbsPolyline.setLatLngs(latLngs);
+    }
+  }
+
   $: if (map && $appTheme) {
     updateMapTheme();
   }
 
-  $: if (map && $currentRoute) {
+  $: if (map && ($currentRoute !== undefined || $hudConfig !== undefined)) {
     updateMapLayers();
   }
 
-  $: if (map && $telemetry) {
+  $: if (map && $telemetry.currentLocation) {
     updateVehicleMarker();
+  }
+
+  $: if (map && $breadcrumbs) {
+    updateBreadcrumbsLayer();
   }
 
   onDestroy(() => {
@@ -256,8 +363,12 @@
 <div class="m3-embed-map-card">
   <div class="embed-map-header">
     <div class="header-left">
-      <span class="material-symbols-outlined map-icon">map</span>
-      <span class="m3-card-title">{$t.map.titleOverview}</span>
+      <span class="material-symbols-outlined map-icon">
+        {$hudConfig.navigationMode === 'compass' ? 'explore' : 'map'}
+      </span>
+      <span class="m3-card-title">
+        {$hudConfig.navigationMode === 'compass' ? 'Tactical Trail & Compass Map' : $t.map.titleOverview}
+      </span>
       {#if $telemetry.isSimulating}
         <span class="sim-pulse-badge">{$t.map.simLive}</span>
       {:else if !hasGpsLoaded}

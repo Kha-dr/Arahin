@@ -32,6 +32,13 @@ describe('Kilas Arahin Global Signal Protocol & Scale-Aware Look-Ahead Tests', (
     assert.equal(event.signal, KilasSignal.RECENTER_GPS);
   });
 
+  test('should decode SWITCH_DASHBOARD signal (Swipe Up in Normal mode)', () => {
+    const raw = new Uint8Array([0xBB, 0x03, 0x00, 0x00, 0x00, 0x00]);
+    const event = BlePacketProtocol.decodeSignalPacket(raw);
+    assert.ok(event);
+    assert.equal(event.signal, KilasSignal.SWITCH_DASHBOARD);
+  });
+
   test('should decode LOOK_AHEAD_FORWARD and LOOK_AHEAD_BACK signals', () => {
     const forward = new Uint8Array([0xBB, 0x05, 0x00, 0x1E, 0x00, 0x00]); // +30m
     const fEvent = BlePacketProtocol.decodeSignalPacket(forward);

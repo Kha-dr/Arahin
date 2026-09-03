@@ -1,11 +1,87 @@
 <script lang="ts">
   import { onMount, afterUpdate, onDestroy } from 'svelte';
-  import { spatialResult, hudConfig, telemetry, currentRoute, activeTbtGuidance, lookAheadOffset, stepLookAhead, resetLookAhead } from '../stores/spatialStore';
+  import {
+    spatialResult,
+    hudConfig,
+    telemetry,
+    currentRoute,
+    activeTbtGuidance,
+    lookAheadOffset,
+    isLookAheadMode,
+    stepLookAhead,
+    resetLookAhead,
+    toggleLookAheadMode,
+    tripStats,
+    resetTripStats,
+    deviceBattery,
+    activeAccuVoltage,
+    breadcrumbs
+  } from '../stores/spatialStore';
   import { NAVIGATION_CONFIG } from '../config/navigationConfig';
   import { HUD_COLOR_PALETTES, type HudColorTheme, type ManeuverType, type RouteStep } from '../engine/types';
+  import { GeoMath } from '../engine/GeoMath';
   import { t } from '../stores/localeStore';
 
   export let isDummyPreview: boolean = false;
+
+  let touchStartY = 0;
+  let touchStartX = 0;
+  let lastTapTime = 0;
+
+  function handleTouchStart(e: TouchEvent) {
+    if (e.touches.length === 1) {
+      touchStartX = e.touches[0].clientX;
+      touchStartY = e.touches[0].clientY;
+    }
+  }
+
+  function handleTouchEnd(e: TouchEvent) {
+    if (e.changedTouches.length === 1) {
+      const deltaX = e.changedTouches[0].clientX - touchStartX;
+      const deltaY = e.changedTouches[0].clientY - touchStartY;
+      const now = Date.now();
+
+      if (Math.abs(deltaY) < 15 && Math.abs(deltaX) < 15) {
+        if (now - lastTapTime < 300) {
+          toggleLookAheadMode();
+          lastTapTime = 0;
+          return;
+        }
+        lastTapTime = now;
+      } else if (Math.abs(deltaY) > 30 && Math.abs(deltaY) > Math.abs(deltaX)) {
+        const isSwipeUp = deltaY < 0;
+        if ($isLookAheadMode || $lookAheadOffset > 0) {
+          stepLookAhead(isSwipeUp);
+        } else {
+          hudConfig.update((c) => ({
+            ...c,
+            dashboardMode: isSwipeUp ? 'bike_computer' : 'hud'
+          }));
+        }
+      }
+    }
+  }
+
+  function formatElapsed(seconds: number): string {
+    const h = Math.floor(seconds / 3600);
+    const m = Math.floor((seconds % 3600) / 60);
+    const s = seconds % 60;
+    if (h > 0) {
+      return `${h.toString().padStart(2, '0')}:${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`;
+    }
+    return `${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`;
+  }
+
+  function getClockTime(withSeconds = false): string {
+    const d = new Date();
+    const hh = d.getHours().toString().padStart(2, '0');
+    const mm = d.getMinutes().toString().padStart(2, '0');
+    if (withSeconds) {
+      const ss = d.getSeconds().toString().padStart(2, '0');
+      return `${hh}:${mm}:${ss}`;
+    }
+    return `${hh}:${mm}`;
+  }
 
   // ============================================================================
   // HUD DISPLAY & POLYLINE VISUAL CONSTANTS (EASILY CUSTOMIZABLE)
@@ -95,13 +171,14 @@
   }
 
   function formatTbtDistance(meters: number): string {
-    if (meters <= NAVIGATION_CONFIG.TBT_MANEUVER_TRIGGER_METERS) {
+    const rounded = Math.round(Number(meters) || 0);
+    if (rounded <= NAVIGATION_CONFIG.TBT_MANEUVER_TRIGGER_METERS) {
       return 'NOW';
     }
-    if (meters >= 1000) {
-      return `${(meters / 1000).toFixed(1)}km`;
+    if (rounded >= 1000) {
+      return `${(rounded / 1000).toFixed(1)}km`;
     }
-    return `${meters}m`;
+    return `${rounded}m`;
   }
 
   function getCleanRoadName(streetName: string | undefined): string {
@@ -175,6 +252,117 @@
     const roadWidthMeters = Number(config.roadWidthMeters) || 5.0;
     const scaleFactor = Math.max(0.1, Number(config.scaleFactor) || 2.0);
     const roadWidthPx = Math.max(3.5, roadWidthMeters * scaleFactor * scale);
+
+    // =========================================================================
+    // BIKE COMPUTER DASHBOARD MODE
+    // =========================================================================
+    if (config.dashboardMode === 'bike_computer') {
+      const activeThemeKey: HudColorTheme = config.colorTheme || 'white';
+      const palette = HUD_COLOR_PALETTES[activeThemeKey] || HUD_COLOR_PALETTES.white;
+
+      ctx.save();
+      if (!isCube) {
+        ctx.beginPath();
+        ctx.arc(centerX, centerY, radius, 0, Math.PI * 2);
+        ctx.fillStyle = HUD_THEME.BG_COLOR;
+        ctx.fill();
+        ctx.strokeStyle = palette.accent;
+        ctx.lineWidth = HUD_THEME.BEZEL_STROKE_WIDTH;
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.arc(centerX, centerY, Math.max(1, radius - 1), 0, Math.PI * 2);
+        ctx.clip();
+      } else {
+        ctx.beginPath();
+        ctx.rect(4, 4, displayW - 8, displayH - 8);
+        ctx.fillStyle = HUD_THEME.BG_COLOR;
+        ctx.fill();
+        ctx.strokeStyle = palette.accent;
+        ctx.lineWidth = HUD_THEME.BEZEL_STROKE_WIDTH;
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.rect(5, 5, Math.max(1, displayW - 10), Math.max(1, displayH - 10));
+        ctx.clip();
+      }
+
+      // Compass Ring Ticks on Bezel
+      if (!isCube && radius > 0) {
+        ctx.save();
+        ctx.strokeStyle = palette.compassTicks;
+        ctx.lineWidth = 1.2;
+        const headingRad = (($telemetry.heading || 0) * Math.PI) / 180;
+        for (let deg = 0; deg < 360; deg += 30) {
+          const rad = (deg * Math.PI) / 180 - headingRad;
+          const tickLen = deg % 90 === 0 ? 8 : 4;
+          const x1 = centerX + Math.sin(rad) * (radius - 1);
+          const y1 = centerY - Math.cos(rad) * (radius - 1);
+          const x2 = centerX + Math.sin(rad) * (radius - tickLen);
+          const y2 = centerY - Math.cos(rad) * (radius - tickLen);
+          ctx.beginPath();
+          ctx.moveTo(x1, y1);
+          ctx.lineTo(x2, y2);
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+
+      // Top Header: Clock (Left) + Battery / Voltmeter (Right)
+      ctx.font = `700 ${Math.max(10, Math.round(radius * 0.14))}px monospace`;
+      ctx.textAlign = 'left';
+      ctx.fillStyle = '#94a3b8';
+      ctx.fillText(getClockTime(), centerX - radius * 0.65, centerY - radius * 0.58);
+
+      ctx.textAlign = 'right';
+      if ($activeAccuVoltage !== null) {
+        const v = $activeAccuVoltage;
+        ctx.fillStyle = v >= 12.4 && v <= 14.8 ? '#00e676' : (v < 11.8 || v > 15.0 ? '#ef4444' : '#f59e0b');
+        ctx.fillText(`⚡ ${v.toFixed(1)}V`, centerX + radius * 0.65, centerY - radius * 0.58);
+      } else {
+        ctx.fillStyle = palette.accent;
+        ctx.fillText(`📱 ${$deviceBattery.level}%`, centerX + radius * 0.65, centerY - radius * 0.58);
+      }
+
+      // Center: Speed (Moving) vs Large Digital Clock (Parked / Standby)
+      const currentSpeed = Math.round($telemetry.speed || 0);
+      const isMoving = currentSpeed >= 3 || $telemetry.isSimulating;
+
+      if (isMoving) {
+        // Speed Display
+        ctx.textAlign = 'center';
+        ctx.fillStyle = palette.routeSolid;
+        ctx.font = `900 ${Math.max(34, Math.round(radius * 0.60))}px monospace`;
+        ctx.fillText(`${currentSpeed}`, centerX, centerY + radius * 0.06);
+
+        ctx.font = `700 ${Math.max(10, Math.round(radius * 0.16))}px monospace`;
+        ctx.fillStyle = palette.accent;
+        ctx.fillText('KM/H', centerX, centerY + radius * 0.26);
+      } else {
+        // Standby Clock Display
+        ctx.textAlign = 'center';
+        ctx.fillStyle = palette.routeSolid;
+        ctx.font = `900 ${Math.max(22, Math.round(radius * 0.34))}px monospace`;
+        ctx.fillText(getClockTime(true), centerX, centerY - radius * 0.05);
+
+        ctx.font = `700 ${Math.max(9, Math.round(radius * 0.14))}px monospace`;
+        ctx.fillStyle = '#64748b';
+        ctx.fillText('STANDBY • PARKED', centerX, centerY + radius * 0.18);
+      }
+
+      // Bottom Area: Trip Distance & Elapsed Ride Time
+      ctx.textAlign = 'center';
+      ctx.font = `600 ${Math.max(9, Math.round(radius * 0.13))}px monospace`;
+      ctx.fillStyle = '#cbd5e1';
+      const tripKm = ($tripStats.totalDistanceMeters / 1000).toFixed(1);
+      const timeStr = formatElapsed($tripStats.elapsedTimeSeconds);
+      ctx.fillText(`TRIP: ${tripKm} KM`, centerX, centerY + radius * 0.52);
+      ctx.fillText(`TIME: ${timeStr}`, centerX, centerY + radius * 0.70);
+
+      ctx.restore();
+      ctx.restore();
+      return;
+    }
 
     // 1. Draw Clean Monochrome HUD Bezel & Boundary
     ctx.save();
@@ -280,7 +468,7 @@
     const routePath = hasRoute ? buildRoutePath() : null;
 
     // 3. Ghost Road Branches: Smooth Slate Crossroads (Guarded Finite Coords)
-    if (config.showGhostRoads !== false) {
+    if (config.navigationMode !== 'compass' && config.showGhostRoads !== false) {
       if (isDummyPreview) {
         ctx.save();
         ctx.lineWidth = Math.max(HUD_THEME.GHOST_ROAD_MIN_WIDTH_PX, roadWidthPx * HUD_THEME.GHOST_ROAD_WIDTH_RATIO);
@@ -364,8 +552,58 @@
       }
     }
 
-    // 4. Main Route Vector: Single-Pass Path with Active Theme Palette (Guarded Finite Radius)
-    if (routePath && Number.isFinite(radius) && radius > 0) {
+    // 3.5. Live Breadcrumbs Trail (Recorded Path History)
+    if ($breadcrumbs && $breadcrumbs.length > 1 && $telemetry.currentLocation) {
+      ctx.save();
+      ctx.strokeStyle = 'rgba(56, 189, 248, 0.45)';
+      ctx.lineWidth = Math.max(1.8, roadWidthPx * 0.45);
+      ctx.setLineDash([3, 3]);
+      ctx.beginPath();
+      let started = false;
+      for (let i = 0; i < $breadcrumbs.length; i++) {
+        const bPt = $breadcrumbs[i];
+        const dist = GeoMath.calculateDistance($telemetry.currentLocation, bPt);
+        if (dist > 150) continue;
+        const bearing = GeoMath.calculateBearing($telemetry.currentLocation, bPt);
+        const relAngle = ((bearing - ($telemetry.heading || 0) + 360) % 360) * Math.PI / 180;
+        const bx = centerX + Math.sin(relAngle) * dist * scaleFactor * scale;
+        const by = centerY - Math.cos(relAngle) * dist * scaleFactor * scale;
+        if (!started) {
+          ctx.moveTo(bx, by);
+          started = true;
+        } else {
+          ctx.lineTo(bx, by);
+        }
+      }
+      if (started) ctx.stroke();
+      ctx.restore();
+    }
+
+    // 3.8. Off-Road Direct Waypoint Line of Sight Vector (Compass Mode)
+    if (config.navigationMode === 'compass' && $currentRoute && $currentRoute.destination && $telemetry.currentLocation) {
+      const dest = $currentRoute.destination;
+      if (dest.lat !== 0) {
+        const targetBearing = GeoMath.calculateBearing($telemetry.currentLocation, dest);
+        const relDeg = (targetBearing - ($telemetry.heading || 0) + 360) % 360;
+        const rad = (relDeg * Math.PI) / 180;
+        const ptrDist = radius - 6;
+        const px = centerX + Math.sin(rad) * ptrDist;
+        const py = centerY - Math.cos(rad) * ptrDist;
+
+        ctx.save();
+        ctx.strokeStyle = 'rgba(0, 230, 118, 0.45)';
+        ctx.lineWidth = 2.0;
+        ctx.setLineDash([4, 4]);
+        ctx.beginPath();
+        ctx.moveTo(centerX, centerY);
+        ctx.lineTo(px, py);
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+
+    // 4. Main Route Vector: Single-Pass Path with Active Theme Palette (Guarded Finite Radius in Route Mode)
+    if (config.navigationMode !== 'compass' && routePath && Number.isFinite(radius) && radius > 0) {
       const activeThemeKey: HudColorTheme = config.colorTheme || 'white';
       const palette = HUD_COLOR_PALETTES[activeThemeKey] || HUD_COLOR_PALETTES.white;
 
@@ -386,28 +624,91 @@
 
     ctx.restore(); // Restore clip
 
-    // 5. Outer Bezel Compass Marks
+    // 5. Outer Bezel Compass Marks (with Cardinal N, E, S, W Letters)
     if (!isCube && Number.isFinite(radius) && radius > 0) {
       const activeThemeKey: HudColorTheme = config.colorTheme || 'white';
       const palette = HUD_COLOR_PALETTES[activeThemeKey] || HUD_COLOR_PALETTES.white;
 
       ctx.save();
-      ctx.strokeStyle = palette.compassTicks;
-      ctx.lineWidth = HUD_THEME.COMPASS_TICKS_WIDTH;
+      const headingRad = (($telemetry.heading || 0) * Math.PI) / 180;
+      
       for (let deg = 0; deg < 360; deg += 30) {
-        const rad = (deg * Math.PI) / 180;
-        const tickLength = deg % 90 === 0 ? 8 : 4;
-        const x1 = centerX + Math.sin(rad) * (radius - 1);
-        const y1 = centerY - Math.cos(rad) * (radius - 1);
-        const x2 = centerX + Math.sin(rad) * (radius - tickLength);
-        const y2 = centerY - Math.cos(rad) * (radius - tickLength);
+        const rad = (deg * Math.PI) / 180 - headingRad;
+        
+        if (deg === 0) { // NORTH (0° Top)
+          const lx = centerX + Math.sin(rad) * (radius - 9);
+          const ly = centerY - Math.cos(rad) * (radius - 9);
+          ctx.font = '900 11px monospace';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillStyle = palette.accent;
+          ctx.fillText('N', lx, ly);
+        } else if (deg === 90) { // EAST
+          const lx = centerX + Math.sin(rad) * (radius - 9);
+          const ly = centerY - Math.cos(rad) * (radius - 9);
+          ctx.font = '800 8px monospace';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillStyle = '#94a3b8';
+          ctx.fillText('E', lx, ly);
+        } else if (deg === 180) { // SOUTH
+          const lx = centerX + Math.sin(rad) * (radius - 9);
+          const ly = centerY - Math.cos(rad) * (radius - 9);
+          ctx.font = '800 8px monospace';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillStyle = '#94a3b8';
+          ctx.fillText('S', lx, ly);
+        } else if (deg === 270) { // WEST
+          const lx = centerX + Math.sin(rad) * (radius - 9);
+          const ly = centerY - Math.cos(rad) * (radius - 9);
+          ctx.font = '800 8px monospace';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillStyle = '#94a3b8';
+          ctx.fillText('W', lx, ly);
+        } else {
+          ctx.strokeStyle = palette.compassTicks;
+          ctx.lineWidth = HUD_THEME.COMPASS_TICKS_WIDTH;
+          const tickLength = 4;
+          const x1 = centerX + Math.sin(rad) * (radius - 1);
+          const y1 = centerY - Math.cos(rad) * (radius - 1);
+          const x2 = centerX + Math.sin(rad) * (radius - tickLength);
+          const y2 = centerY - Math.cos(rad) * (radius - tickLength);
 
-        ctx.beginPath();
-        ctx.moveTo(x1, y1);
-        ctx.lineTo(x2, y2);
-        ctx.stroke();
+          ctx.beginPath();
+          ctx.moveTo(x1, y1);
+          ctx.lineTo(x2, y2);
+          ctx.stroke();
+        }
       }
       ctx.restore();
+    }
+
+    // 5.5. Outer Perimeter Compass Waypoint Pointer (ONLY in Compass / Off-Road Mode)
+    if (config.navigationMode === 'compass' && $currentRoute && $currentRoute.destination && $telemetry.currentLocation) {
+      const dest = $currentRoute.destination;
+      if (dest && dest.lat !== 0) {
+        const targetBearing = GeoMath.calculateBearing($telemetry.currentLocation, dest);
+        const relDeg = (targetBearing - ($telemetry.heading || 0) + 360) % 360;
+        const rad = (relDeg * Math.PI) / 180;
+
+        ctx.save();
+        const ptrDist = radius - 4;
+        const px = centerX + Math.sin(rad) * ptrDist;
+        const py = centerY - Math.cos(rad) * ptrDist;
+
+        ctx.translate(px, py);
+        ctx.rotate(rad);
+        ctx.fillStyle = '#00e676';
+        ctx.beginPath();
+        ctx.moveTo(0, -7);
+        ctx.lineTo(5, 5);
+        ctx.lineTo(-5, 5);
+        ctx.closePath();
+        ctx.fill();
+        ctx.restore();
+      }
     }
 
     // 6. Draw Vehicle Chevron (Rider) - Dynamic from Display Settings
@@ -457,7 +758,7 @@
     renderHud();
   });
 
-  $: if ($spatialResult || $hudConfig || $telemetry || $currentRoute || isDummyPreview) {
+  $: if ($spatialResult || $hudConfig || $telemetry || $currentRoute || $breadcrumbs || isDummyPreview) {
     if (typeof window !== 'undefined') {
       if (animFrameId) cancelAnimationFrame(animFrameId);
       animFrameId = requestAnimationFrame(renderHud);
@@ -480,8 +781,16 @@
 <div class="m3-hud-card" bind:this={containerEl}>
   <div class="m3-card-header">
     <div class="header-left">
-      <span class="m3-card-title">{isDummyPreview ? $t.hud.opticsPreview : $t.hud.vectorPreview}</span>
-      {#if $hudConfig.showGhostRoads}
+      <span class="m3-card-title">
+        {$hudConfig.dashboardMode === 'bike_computer'
+          ? 'Standby Bike Computer'
+          : ($hudConfig.navigationMode === 'compass' ? 'Off-Road Compass' : (isDummyPreview ? $t.hud.opticsPreview : $t.hud.vectorPreview))}
+      </span>
+      {#if $hudConfig.dashboardMode === 'bike_computer'}
+        <span class="ghost-badge dashboard-badge">DASHBOARD</span>
+      {:else if $hudConfig.navigationMode === 'compass'}
+        <span class="ghost-badge compass-mode-badge">OFF-ROAD</span>
+      {:else if $hudConfig.showGhostRoads}
         <span class="ghost-badge">
           {#if isDummyPreview}
             {$t.hud.demoCrossroads}
@@ -493,94 +802,167 @@
         </span>
       {/if}
     </div>
-    <span class="material-symbols-outlined live-icon">visibility</span>
+    
+    <div class="header-actions">
+      <!-- Route Mode vs Off-Road Compass Mode Toggle Pill -->
+      <div class="mode-toggle-group">
+        <button
+          type="button"
+          class="mode-btn {$hudConfig.navigationMode !== 'compass' ? 'active' : ''}"
+          on:click={() => hudConfig.update((c) => ({ ...c, navigationMode: 'route', dashboardMode: 'hud' }))}
+          title="Turn-by-Turn Route Navigation"
+        >
+          <span class="material-symbols-outlined" style="font-size: 14px;">alt_route</span>
+          <span>Route</span>
+        </button>
+        <button
+          type="button"
+          class="mode-btn {$hudConfig.navigationMode === 'compass' ? 'active' : ''}"
+          on:click={() => hudConfig.update((c) => ({ ...c, navigationMode: 'compass', dashboardMode: 'hud' }))}
+          title="Off-Road Waypoint Compass"
+        >
+          <span class="material-symbols-outlined" style="font-size: 14px;">explore</span>
+          <span>Compass</span>
+        </button>
+      </div>
+
+      <!-- Quick Dashboard Toggle Button -->
+      <button
+        class="m3-icon-button {$hudConfig.dashboardMode === 'bike_computer' ? 'active-dash-btn' : ''}"
+        on:click={() => hudConfig.update((c) => ({ ...c, dashboardMode: c.dashboardMode === 'bike_computer' ? 'hud' : 'bike_computer' }))}
+        title={$hudConfig.dashboardMode === 'bike_computer' ? 'Switch to Navigation HUD' : 'Switch to Bike Computer'}
+      >
+        <span class="material-symbols-outlined live-icon">
+          {$hudConfig.dashboardMode === 'bike_computer' ? 'navigation' : 'speed'}
+        </span>
+      </button>
+    </div>
   </div>
 
   <!-- svelte-ignore a11y-no-static-element-interactions -->
   <div
     class="canvas-frame {$hudConfig.shape === 'circle' ? 'circle-frame' : 'cube-frame'}"
-    on:dblclick={resetLookAhead}
+    class:look-ahead-glow={$isLookAheadMode || $lookAheadOffset > 0}
+    on:dblclick={toggleLookAheadMode}
     on:wheel={(e) => { e.preventDefault(); stepLookAhead(e.deltaY < 0); }}
+    on:touchstart={handleTouchStart}
+    on:touchend={handleTouchEnd}
   >
     <canvas bind:this={canvasEl}></canvas>
 
     <!-- Look-Ahead Preview Status Pill Badge -->
-    {#if $lookAheadOffset > 0}
-      <button class="look-ahead-badge" on:click={resetLookAhead} title="Double-Tap to Re-center">
+    {#if $isLookAheadMode || $lookAheadOffset > 0}
+      <button class="look-ahead-badge" on:click={resetLookAhead} title="Double-Tap to Exit Look-Ahead">
         <span class="material-symbols-outlined" style="font-size: 13px;">visibility</span>
-        <span>LOOK AHEAD +{$lookAheadOffset}m</span>
-        <span class="recenter-hint">(Tap to Re-center)</span>
+        <span>LOOK AHEAD {$lookAheadOffset > 0 ? `+${$lookAheadOffset}m` : 'ACTIVE'}</span>
+        <span class="recenter-hint">(Double-Tap to Exit)</span>
       </button>
     {/if}
 
     <!-- Unified Single Parent Container [roadname \n arrow] taking ~20% of bottom HUD -->
-    {#if showTbt && effectiveTbtStep}
-      <div
-        class="hud-tbt-container"
-        class:turn-now={effectiveIsTurnNow}
-        style="--tbt-min-height: {$hudConfig.tbtHeightPercent || 22}%; --tbt-font-size: {$hudConfig.tbtFontSize || 10}px; --tbt-opacity: {$hudConfig.tbtOpacity ?? 0.95}; --hud-accent: {activePalette.accent}; --hud-route-color: {activePalette.routeSolid};"
-      >
-        {#if getCleanRoadName(effectiveTbtStep.streetName)}
-          <div class="hud-tbt-road" title={getCleanRoadName(effectiveTbtStep.streetName)}>
-            {getCleanRoadName(effectiveTbtStep.streetName)}
+    {#if $hudConfig.dashboardMode !== 'bike_computer'}
+      {#if $hudConfig.navigationMode === 'compass'}
+        {#if $currentRoute && $currentRoute.destination && $telemetry.currentLocation}
+          <div
+            class="hud-tbt-container compass-tbt-card"
+            style="--tbt-min-height: {$hudConfig.tbtHeightPercent || 20}%; --tbt-font-size: {$hudConfig.tbtFontSize || 10}px; --tbt-opacity: {$hudConfig.tbtOpacity ?? 0.95}; --hud-accent: #00e676; --hud-route-color: #00e676;"
+          >
+            <div class="hud-tbt-road" title={$currentRoute.destinationName || 'OFF-ROAD WAYPOINT'}>
+              {$currentRoute.destinationName || 'OFF-ROAD WAYPOINT'}
+            </div>
+            <div class="hud-tbt-maneuver-row">
+              <div class="hud-tbt-pill" style="border-color: #00e676; color: #00e676;">
+                <span class="material-symbols-outlined hud-tbt-icon" style="color: #00e676;">explore</span>
+                <span class="hud-tbt-dist">
+                  {formatTbtDistance(GeoMath.calculateDistance($telemetry.currentLocation, $currentRoute.destination))}
+                </span>
+              </div>
+            </div>
           </div>
         {/if}
-
-        <div class="hud-tbt-maneuver-row">
-          <div class="hud-tbt-pill">
-            <span class="material-symbols-outlined hud-tbt-icon">
-              {getManeuverIcon(effectiveTbtStep.maneuver)}
-            </span>
-            <span class="hud-tbt-dist">
-              {formatTbtDistance(effectiveDistance)}
-            </span>
-          </div>
-
-          {#if effectiveTbtStep.lanes && effectiveTbtStep.lanes.length > 1 && effectiveShowLanes}
-            <div class="hud-tbt-lanes">
-              {#each effectiveTbtStep.lanes as lane}
-                <span
-                  class="material-symbols-outlined mini-lane-icon"
-                  class:recommended={lane.isRecommended}
-                >
-                  {getLaneIcon(lane.directions[0] || 'STRAIGHT')}
-                </span>
-              {/each}
+      {:else if showTbt && effectiveTbtStep}
+        <div
+          class="hud-tbt-container"
+          class:turn-now={effectiveIsTurnNow}
+          style="--tbt-min-height: {$hudConfig.tbtHeightPercent || 22}%; --tbt-font-size: {$hudConfig.tbtFontSize || 10}px; --tbt-opacity: {$hudConfig.tbtOpacity ?? 0.95}; --hud-accent: {activePalette.accent}; --hud-route-color: {activePalette.routeSolid};"
+        >
+          {#if getCleanRoadName(effectiveTbtStep.streetName)}
+            <div class="hud-tbt-road" title={getCleanRoadName(effectiveTbtStep.streetName)}>
+              {getCleanRoadName(effectiveTbtStep.streetName)}
             </div>
           {/if}
+
+          <div class="hud-tbt-maneuver-row">
+            <div class="hud-tbt-pill">
+              <span class="material-symbols-outlined hud-tbt-icon">
+                {getManeuverIcon(effectiveTbtStep.maneuver)}
+              </span>
+              <span class="hud-tbt-dist">
+                {formatTbtDistance(effectiveDistance)}
+              </span>
+            </div>
+
+            {#if effectiveTbtStep.lanes && effectiveTbtStep.lanes.length > 1 && effectiveShowLanes}
+              <div class="hud-tbt-lanes">
+                {#each effectiveTbtStep.lanes as lane}
+                  <span
+                    class="material-symbols-outlined mini-lane-icon"
+                    class:recommended={lane.isRecommended}
+                  >
+                    {getLaneIcon(lane.directions[0] || 'STRAIGHT')}
+                  </span>
+                {/each}
+              </div>
+            {/if}
+          </div>
         </div>
-      </div>
+      {/if}
     {/if}
   </div>
 
   <div class="m3-chip-row">
-    <span class="m3-assist-chip shape-chip">
-      <span class="material-symbols-outlined chip-icon">
-        {$hudConfig.shape === 'circle' ? 'radio_button_unchecked' : 'crop_square'}
+    {#if $hudConfig.dashboardMode === 'bike_computer'}
+      <button class="m3-assist-chip reset-trip-chip" on:click={resetTripStats} title="Reset Trip Odometer">
+        <span class="material-symbols-outlined chip-icon">restart_alt</span>
+        Reset Trip
+      </button>
+      <span class="m3-assist-chip trip-chip">
+        <span class="material-symbols-outlined chip-icon">timer</span>
+        {formatElapsed($tripStats.elapsedTimeSeconds)}
       </span>
-      {$hudConfig.shape === 'circle' ? $t.hud.shapeCircle : $t.hud.shapeCube}
-      {$hudConfig.shape === 'cube'
-        ? `${$hudConfig.width || 240}×${$hudConfig.height || 240}`
-        : `Ø${$hudConfig.diameter || 240}`}
-    </span>
-    <span class="m3-assist-chip scale-chip">
-      <span class="material-symbols-outlined chip-icon">zoom_in</span>
-      {($hudConfig.scaleFactor || 2.0).toFixed(1)} {$t.hud.pxMeter}
-    </span>
-    <span class="m3-assist-chip width-chip">
-      <span class="material-symbols-outlined chip-icon">straighten</span>
-      {($hudConfig.roadWidthMeters || 5.0).toFixed(1)}m ({Math.round(
-        ($hudConfig.roadWidthMeters || 5.0) * ($hudConfig.scaleFactor || 2.0)
-      )}px)
-    </span>
-    <span class="m3-assist-chip arrow-chip">
-      <span class="material-symbols-outlined chip-icon">navigation</span>
-      {$hudConfig.arrowSize || 14}px {$t.hud.arrow}
-    </span>
-    <span class="m3-assist-chip nodes-chip">
-      <span class="material-symbols-outlined chip-icon">alt_route</span>
-      {isDummyPreview ? $t.hud.demoCrossroads.toLowerCase() : `${($spatialResult.ghostBranches || []).length} ${$t.hud.crossStreets}`}
-    </span>
+      <span class="m3-assist-chip maxspd-chip">
+        <span class="material-symbols-outlined chip-icon">speed</span>
+        Max: {$tripStats.maxSpeedKmh} km/h
+      </span>
+    {:else}
+      <span class="m3-assist-chip shape-chip">
+        <span class="material-symbols-outlined chip-icon">
+          {$hudConfig.shape === 'circle' ? 'radio_button_unchecked' : 'crop_square'}
+        </span>
+        {$hudConfig.shape === 'circle' ? $t.hud.shapeCircle : $t.hud.shapeCube}
+        {$hudConfig.shape === 'cube'
+          ? `${$hudConfig.width || 240}×${$hudConfig.height || 240}`
+          : `Ø${$hudConfig.diameter || 240}`}
+      </span>
+      <span class="m3-assist-chip scale-chip">
+        <span class="material-symbols-outlined chip-icon">zoom_in</span>
+        {($hudConfig.scaleFactor || 2.0).toFixed(1)} {$t.hud.pxMeter}
+      </span>
+      <span class="m3-assist-chip width-chip">
+        <span class="material-symbols-outlined chip-icon">straighten</span>
+        {($hudConfig.roadWidthMeters || 5.0).toFixed(1)}m ({Math.round(
+          ($hudConfig.roadWidthMeters || 5.0) * ($hudConfig.scaleFactor || 2.0)
+        )}px)
+      </span>
+      <span class="m3-assist-chip arrow-chip">
+        <span class="material-symbols-outlined chip-icon">navigation</span>
+        {$hudConfig.arrowSize || 14}px {$t.hud.arrow}
+      </span>
+      <span class="m3-assist-chip nodes-chip">
+        <span class="material-symbols-outlined chip-icon">alt_route</span>
+        {isDummyPreview ? $t.hud.demoCrossroads.toLowerCase() : `${($spatialResult.ghostBranches || []).length} ${$t.hud.crossStreets}`}
+      </span>
+    {/if}
   </div>
 </div>
 
@@ -610,6 +992,49 @@
     display: flex;
     align-items: center;
     gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .header-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .mode-toggle-group {
+    display: inline-flex;
+    background: var(--md-sys-color-surface-container-high);
+    border: 1px solid var(--md-sys-color-outline-variant);
+    border-radius: var(--md-shape-corner-full);
+    padding: 2px;
+    gap: 2px;
+  }
+
+  .mode-btn {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    background: transparent;
+    border: none;
+    border-radius: var(--md-shape-corner-full);
+    padding: 3px 8px;
+    color: var(--md-sys-color-outline);
+    font-size: 10px;
+    font-weight: 700;
+    font-family: var(--md-sys-typescale-font-mono, monospace);
+    cursor: pointer;
+    transition: all 0.2s ease;
+  }
+
+  .mode-btn.active {
+    background: var(--md-sys-color-primary);
+    color: var(--md-sys-color-on-primary);
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.2);
+  }
+
+  .active-dash-btn {
+    background: rgba(56, 189, 248, 0.2) !important;
+    border-radius: 50%;
   }
 
   .m3-card-title {
@@ -626,6 +1051,23 @@
     font-weight: 700;
     padding: 2px 6px;
     border-radius: var(--md-shape-corner-extra-small);
+  }
+
+  .dashboard-badge {
+    background: rgba(56, 189, 248, 0.2);
+    color: #38bdf8;
+  }
+
+  .compass-mode-badge {
+    background: rgba(0, 230, 118, 0.2);
+    color: #00e676;
+  }
+
+  .reset-trip-chip {
+    cursor: pointer;
+    background: rgba(239, 68, 68, 0.15);
+    color: #ef4444;
+    border-color: rgba(239, 68, 68, 0.35);
   }
 
   .live-icon {
@@ -651,6 +1093,21 @@
   .cube-frame {
     border-radius: var(--md-shape-corner-medium);
     border: 1.5px solid var(--md-sys-color-outline-variant);
+  }
+
+  .look-ahead-glow {
+    box-shadow: inset 0 0 20px var(--hud-accent, #38bdf8), 0 0 16px rgba(56, 189, 248, 0.45) !important;
+    border-color: var(--hud-accent, #38bdf8) !important;
+    animation: pulse-inset-glow 2s infinite ease-in-out;
+  }
+
+  @keyframes pulse-inset-glow {
+    0%, 100% {
+      box-shadow: inset 0 0 16px var(--hud-accent, #38bdf8), 0 0 12px rgba(56, 189, 248, 0.35);
+    }
+    50% {
+      box-shadow: inset 0 0 28px var(--hud-accent, #38bdf8), 0 0 22px rgba(56, 189, 248, 0.75);
+    }
   }
 
   .look-ahead-badge {

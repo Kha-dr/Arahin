@@ -1,5 +1,5 @@
 import { writable, derived, get } from 'svelte/store';
-import type { HudConfig, TelemetryData, RouteInfo, SpatialResult, LatLng, TbtGuidanceState } from '../engine/types';
+import type { HudConfig, TelemetryData, RouteInfo, SpatialResult, LatLng, TbtGuidanceState, TripStats } from '../engine/types';
 import { SpatialTransformationEngine } from '../engine/SpatialTransformationEngine';
 import { TelemetryService } from '../services/TelemetryService';
 import { RoutesService } from '../services/RoutesService';
@@ -99,6 +99,7 @@ export const routeError = writable<string | null>(null);
 
 // Look-Ahead Route Preview State (Pure Auto Scale-Aware Viewport Scrubbing)
 export const lookAheadOffset = writable<number>(0);
+export const isLookAheadMode = writable<boolean>(false);
 let lookAheadTimeout: any = null;
 
 export function stepLookAhead(forward: boolean) {
@@ -108,21 +109,172 @@ export function stepLookAhead(forward: boolean) {
   // Pure Auto Step: Exactly 50% of the visible viewport in meters (e.g. 30m at 2.0 px/m)
   const dynamicStepMeters = Math.max(10, Math.round((radiusPx / scale) * 0.5));
 
+  isLookAheadMode.set(true);
   lookAheadOffset.update((curr) => {
     const next = forward ? Math.min(2500, curr + dynamicStepMeters) : Math.max(0, curr - dynamicStepMeters);
     if (lookAheadTimeout) clearTimeout(lookAheadTimeout);
     if (next > 0) {
       lookAheadTimeout = setTimeout(() => {
         lookAheadOffset.set(0);
+        isLookAheadMode.set(false);
       }, 5000);
     }
     return next;
   });
 }
 
+export function toggleLookAheadMode() {
+  const config = get(hudConfig);
+  if (config.dashboardMode === 'bike_computer') {
+    return; // Ignore look-ahead activation in Bike Computer dashboard mode
+  }
+  const current = get(isLookAheadMode);
+  if (current) {
+    resetLookAhead();
+  } else {
+    isLookAheadMode.set(true);
+    if (lookAheadTimeout) clearTimeout(lookAheadTimeout);
+    lookAheadTimeout = setTimeout(() => {
+      resetLookAhead();
+    }, 8000);
+  }
+}
+
 export function resetLookAhead() {
   if (lookAheadTimeout) clearTimeout(lookAheadTimeout);
   lookAheadOffset.set(0);
+  isLookAheadMode.set(false);
+}
+
+// Live GPS Breadcrumbs History for Trail / Off-Road Navigation
+export const breadcrumbs = writable<Array<{ lat: number; lng: number }>>([]);
+let lastRecordedLoc: { lat: number; lng: number } | null = null;
+
+// Trip Computer & Odometer Store
+function loadTripStats(): TripStats {
+  if (typeof window !== 'undefined') {
+    try {
+      const saved = localStorage.getItem('arahin_trip_stats');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        return {
+          totalDistanceMeters: Number(parsed.totalDistanceMeters) || 0,
+          elapsedTimeSeconds: Number(parsed.elapsedTimeSeconds) || 0,
+          maxSpeedKmh: Number(parsed.maxSpeedKmh) || 0,
+          isMoving: false,
+          startTime: Date.now()
+        };
+      }
+    } catch {
+      // fallback
+    }
+  }
+  return {
+    totalDistanceMeters: 0,
+    elapsedTimeSeconds: 0,
+    maxSpeedKmh: 0,
+    isMoving: false,
+    startTime: typeof window !== 'undefined' ? Date.now() : 0
+  };
+}
+
+export const tripStats = writable<TripStats>(loadTripStats());
+
+export function resetTripStats() {
+  const fresh: TripStats = {
+    totalDistanceMeters: 0,
+    elapsedTimeSeconds: 0,
+    maxSpeedKmh: 0,
+    isMoving: false,
+    startTime: Date.now()
+  };
+  tripStats.set(fresh);
+  if (typeof window !== 'undefined') {
+    try {
+      localStorage.setItem('arahin_trip_stats', JSON.stringify(fresh));
+    } catch {}
+  }
+}
+
+// Device Battery Store (Phone Web Battery API)
+export const deviceBattery = writable<{ level: number; charging: boolean }>({ level: 100, charging: false });
+
+// Optional Motorcycle Accu Voltmeter reading (in Volts e.g. 14.2)
+export const activeAccuVoltage = writable<number | null>(null);
+
+if (typeof window !== 'undefined') {
+  // Initialize Web Battery API if available in browser
+  if ('getBattery' in navigator) {
+    (navigator as any).getBattery().then((battery: any) => {
+      const updateBattery = () => {
+        deviceBattery.set({
+          level: Math.round(battery.level * 100),
+          charging: battery.charging
+        });
+      };
+      updateBattery();
+      battery.addEventListener('levelchange', updateBattery);
+      battery.addEventListener('chargingchange', updateBattery);
+    }).catch(() => {});
+  }
+
+  // Update Breadcrumbs & Trip Distance as Telemetry updates
+  telemetry.subscribe((t) => {
+    if (t.currentLocation) {
+      const cur = t.currentLocation;
+      if (!lastRecordedLoc) {
+        lastRecordedLoc = cur;
+        breadcrumbs.update((b) => [...b, cur]);
+      } else {
+        const dist = GeoMath.calculateDistance(lastRecordedLoc, cur);
+        if (dist >= 5) { // 5m threshold
+          lastRecordedLoc = cur;
+          breadcrumbs.update((b) => {
+            const next = [...b, cur];
+            return next.length > 500 ? next.slice(next.length - 500) : next;
+          });
+
+          // Accumulate trip distance
+          tripStats.update((st) => {
+            const nextDist = st.totalDistanceMeters + dist;
+            const currentSpeed = t.speed || 0;
+            const maxSpd = Math.max(st.maxSpeedKmh, currentSpeed);
+            const isMov = currentSpeed >= 3;
+            const updated: TripStats = {
+              ...st,
+              totalDistanceMeters: Math.round(nextDist),
+              maxSpeedKmh: Math.round(maxSpd),
+              isMoving: isMov
+            };
+            try {
+              localStorage.setItem('arahin_trip_stats', JSON.stringify(updated));
+            } catch {}
+            return updated;
+          });
+        }
+      }
+    }
+  });
+
+  // Increment trip elapsed time timer every 1s when riding
+  setInterval(() => {
+    const t = get(telemetry);
+    const isMoving = (t.speed || 0) >= 3 || t.isSimulating;
+    tripStats.update((st) => {
+      if (isMoving || t.isTracking) {
+        const updated = {
+          ...st,
+          elapsedTimeSeconds: st.elapsedTimeSeconds + 1,
+          isMoving
+        };
+        try {
+          localStorage.setItem('arahin_trip_stats', JSON.stringify(updated));
+        } catch {}
+        return updated;
+      }
+      return { ...st, isMoving: false };
+    });
+  }, 1000);
 }
 
 // Derived Spatial Result: Automatically recalculates when location, heading, route, HUD config, or look-ahead changes
@@ -443,6 +595,39 @@ export async function loadRoute(
 }
 
 /**
+ * Set a direct target waypoint for Compass / Off-Road navigation without querying routing APIs.
+ */
+export function setCompassWaypoint(destination: LatLng, name = 'Target Waypoint') {
+  const t = get(telemetry);
+  const origin = t.currentLocation || { lat: -6.175392, lng: 106.827153 };
+  const dist = GeoMath.calculateDistance(origin, destination);
+
+  const route: RouteInfo = {
+    origin,
+    destination,
+    originName: 'Current Position',
+    destinationName: name,
+    summary: 'Off-Road Compass Waypoint',
+    source: 'osrm',
+    points: [origin, destination],
+    distanceMeters: Math.round(dist),
+    durationSeconds: Math.round(dist / 10),
+    steps: [
+      {
+        maneuver: 'STRAIGHT',
+        instruction: `Compass Waypoint (${Math.round(dist)}m)`,
+        distanceMeters: Math.round(dist),
+        location: destination,
+        streetName: name
+      }
+    ]
+  };
+
+  currentRoute.set(route);
+  hudConfig.update((c) => ({ ...c, navigationMode: 'compass', dashboardMode: 'hud' }));
+}
+
+/**
  * Resolves shared URL or query text and fetches route using the real GPS location as origin.
  */
 export async function resolveAndLoadRoute(
@@ -506,9 +691,14 @@ export async function resolveAndLoadRoute(
 }
 
 // Automatic Off-Route Reroute Monitor:
-// Continuously evaluates distance to route when driving or simulating
+// Continuously evaluates distance to route when driving or simulating in Route Mode
 if (typeof window !== 'undefined') {
   spatialResult.subscribe((res) => {
+    const config = get(hudConfig);
+    if (config.navigationMode === 'compass') {
+      return; // Never trigger auto-reroute in Off-Road Compass mode
+    }
+
     if (res && res.isOffRoute) {
       const currentT = get(telemetry);
       const currentR = get(currentRoute);
@@ -538,11 +728,16 @@ if (typeof window !== 'undefined') {
   bleService.setOnTouchGesture((signal, param1) => {
     if (signal === 0x01) { // TOGGLE_TBT: Toggle TBT / Lane card
       hudConfig.update((c) => ({ ...c, showTurnByTurn: !(c.showTurnByTurn ?? true) }));
-    } else if (signal === 0x02) { // RECENTER_GPS: Instant Re-Center to live GPS
-      resetLookAhead();
-    } else if (signal === 0x05) { // LOOK_AHEAD_FORWARD: Auto Scale-Aware Forward Scrub
+    } else if (signal === 0x02) { // RECENTER_GPS / TOGGLE_LOOK_AHEAD: Double Tap to enter/exit Look-Ahead Mode
+      toggleLookAheadMode();
+    } else if (signal === 0x03) { // SWITCH_DASHBOARD: Swipe Up in Normal Mode switches between HUD & Bike Computer
+      hudConfig.update((c) => ({
+        ...c,
+        dashboardMode: c.dashboardMode === 'bike_computer' ? 'hud' : 'bike_computer'
+      }));
+    } else if (signal === 0x05) { // LOOK_AHEAD_FORWARD: Auto Scale-Aware Forward Scrub (+50%)
       stepLookAhead(true);
-    } else if (signal === 0x06) { // LOOK_AHEAD_BACK: Auto Scale-Aware Pan Back
+    } else if (signal === 0x06) { // LOOK_AHEAD_BACK: Auto Scale-Aware Pan Back (-50%)
       stepLookAhead(false);
     } else if (signal === 0x08) { // CYCLE_THEME: Cycle 5 optical color themes
       const themes: ('white' | 'cyan' | 'amber' | 'emerald' | 'monochrome')[] = [

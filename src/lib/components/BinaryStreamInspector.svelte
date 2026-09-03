@@ -89,13 +89,266 @@
     ? $bleCombinedFrame.length
     : ($bleVectorPacket.length + $bleIntersectionPacket.length + $bleTbtPacket.length);
 
-  const tbtDeltaSchemaRows = [
-    { offset: 'Byte 0', field: 'Update Header Flags', type: 'uint8 (1 B)', desc: 'Bitmask of changed fields (0x01=Op, 0x02=Dist16, 0x04=Lanes, 0x08=Road, 0x10=Dist8, 0x80=Sync)' },
-    { offset: 'If Bit 0', field: 'Maneuver Opcode', type: 'uint8 (1 B)', desc: '0x01=Straight, 0x02=Left, 0x03=Right, 0x0A=Roundabout, 0x11=Dest (sent only on turn change)' },
-    { offset: 'If Bit 1', field: 'Turn Distance', type: 'uint16 / uint8', desc: 'Countdown meters (uint8 1B if ≤255m in Ultra mode -> 2B tick total; uint16 2B otherwise)' },
-    { offset: 'If Bit 2', field: 'Lane Bitmask', type: 'uint8 (1 B)', desc: 'Bitmask of recommended lanes (only sent on intersection approach/departure)' },
-    { offset: 'If Bit 3', field: 'Road Name (L + Str)', type: '1B len + L B', desc: 'Length + pure street name (supports prefix tokenization 0xE0=Jl. in Ultra mode)' }
-  ];
+  const OPCODE_NAMES: Record<number, string> = {
+    0x01: 'STRAIGHT',
+    0x02: 'TURN_LEFT',
+    0x03: 'TURN_RIGHT',
+    0x04: 'TURN_SLIGHT_LEFT',
+    0x05: 'TURN_SLIGHT_RIGHT',
+    0x06: 'TURN_SHARP_LEFT',
+    0x07: 'TURN_SHARP_RIGHT',
+    0x08: 'UTURN_LEFT',
+    0x09: 'UTURN_RIGHT',
+    0x0A: 'ROUNDABOUT',
+    0x0B: 'RAMP_LEFT',
+    0x0C: 'RAMP_RIGHT',
+    0x0D: 'FORK_LEFT',
+    0x0E: 'FORK_RIGHT',
+    0x0F: 'MERGE',
+    0x10: 'DEPART',
+    0x11: 'DESTINATION'
+  };
+
+  interface LiveByteRow {
+    offset: string;
+    field: string;
+    rawHex: string;
+    parsedValue: string;
+  }
+
+  // 1. Live Vector Rows
+  $: liveVectorRows = ((): LiveByteRow[] => {
+    const bytes = $bleVectorPacket;
+    if (!bytes || bytes.length === 0) return [];
+    const rows: LiveByteRow[] = [];
+
+    if ($hudConfig.bleCompression) {
+      if (bytes.length >= 2) {
+        rows.push({
+          offset: '[0, 1]',
+          field: 'Anchor Origin (X0, Y0)',
+          rawHex: `0x${bytes[0].toString(16).padStart(2, '0').toUpperCase()} 0x${bytes[1].toString(16).padStart(2, '0').toUpperCase()}`,
+          parsedValue: `(${bytes[0]}, ${bytes[1]}) Screen Anchor`
+        });
+
+        let curX = bytes[0];
+        let curY = bytes[1];
+        for (let i = 2; i < bytes.length; i++) {
+          const byteVal = bytes[i];
+          const dx = ((byteVal >> 4) & 0x0F) - 8;
+          const dy = (byteVal & 0x0F) - 8;
+          curX = Math.min(255, Math.max(0, curX + dx));
+          curY = Math.min(255, Math.max(0, curY + dy));
+          rows.push({
+            offset: `[${i}]`,
+            field: `Δ Node ${i - 1}`,
+            rawHex: `0x${byteVal.toString(16).padStart(2, '0').toUpperCase()}`,
+            parsedValue: `Δ(${dx >= 0 ? '+' : ''}${dx}, ${dy >= 0 ? '+' : ''}${dy}) ➔ (${curX}, ${curY})`
+          });
+        }
+      }
+    } else {
+      const count = Math.floor(bytes.length / 2);
+      for (let i = 0; i < count; i++) {
+        const x = bytes[i * 2];
+        const y = bytes[i * 2 + 1];
+        rows.push({
+          offset: `[${i * 2}, ${i * 2 + 1}]`,
+          field: `Waypoint Node ${i}`,
+          rawHex: `0x${x.toString(16).padStart(2, '0').toUpperCase()} 0x${y.toString(16).padStart(2, '0').toUpperCase()}`,
+          parsedValue: `Screen Coordinate (${x}, ${y})`
+        });
+      }
+    }
+    return rows;
+  })();
+
+  // 2. Live Intersection Rows
+  $: liveIntersectionRows = ((): LiveByteRow[] => {
+    const bytes = $bleIntersectionPacket;
+    if (!bytes || bytes.length < 4) return [];
+    const rows: LiveByteRow[] = [];
+    const count = Math.floor(bytes.length / 4);
+
+    for (let i = 0; i < count; i++) {
+      const offset = i * 4;
+      const x1 = bytes[offset];
+      const y1 = bytes[offset + 1];
+      const x2 = bytes[offset + 2];
+      const y2 = bytes[offset + 3];
+      rows.push({
+        offset: `[${offset}..${offset + 3}]`,
+        field: `Crossroad Branch ${i + 1}`,
+        rawHex: `${bytes[offset].toString(16).padStart(2, '0')} ${bytes[offset + 1].toString(16).padStart(2, '0')} ${bytes[offset + 2].toString(16).padStart(2, '0')} ${bytes[offset + 3].toString(16).padStart(2, '0')}`.toUpperCase(),
+        parsedValue: `Start (${x1}, ${y1}) ➔ End (${x2}, ${y2})`
+      });
+    }
+    return rows;
+  })();
+
+  // 3. Live TBT Delta Rows
+  $: liveTbtRows = ((): LiveByteRow[] => {
+    const bytes = lastNonEmptyTbtPacket;
+    if (!bytes || bytes.length === 0) return [];
+    const rows: LiveByteRow[] = [];
+
+    const first = bytes[0];
+    if (first >= 0x01 && first <= 0x11 && bytes.length >= 4) {
+      const opcode = first;
+      const dist = (bytes[1] << 8) | bytes[2];
+      const laneMask = bytes[3];
+      const streetName = BlePacketProtocol.detokenizeRoadName(bytes.slice(4));
+
+      rows.push({
+        offset: '[0]',
+        field: 'Maneuver Opcode',
+        rawHex: `0x${opcode.toString(16).padStart(2, '0').toUpperCase()}`,
+        parsedValue: `${OPCODE_NAMES[opcode] || 'MANEUVER'} (0x${opcode.toString(16).toUpperCase()})`
+      });
+      rows.push({
+        offset: '[1, 2]',
+        field: 'Distance (uint16)',
+        rawHex: `0x${bytes[1].toString(16).padStart(2, '0').toUpperCase()} 0x${bytes[2].toString(16).padStart(2, '0').toUpperCase()}`,
+        parsedValue: `${dist} meters`
+      });
+      rows.push({
+        offset: '[3]',
+        field: 'Lane Bitmask',
+        rawHex: `0x${laneMask.toString(16).padStart(2, '0').toUpperCase()}`,
+        parsedValue: `0b${laneMask.toString(2).padStart(8, '0')}`
+      });
+      if (bytes.length > 4) {
+        rows.push({
+          offset: `[4..${bytes.length - 1}]`,
+          field: 'Street Name',
+          rawHex: toHexString(bytes.slice(4)),
+          parsedValue: `"${streetName}"`
+        });
+      }
+      return rows;
+    }
+
+    const flags = first;
+    const flagNames: string[] = [];
+    if (flags & 0x80) flagNames.push('FULL_SYNC');
+    if (flags & 0x01) flagNames.push('HAS_OPCODE');
+    if (flags & 0x10) flagNames.push('HAS_DIST_8BIT');
+    else if (flags & 0x02) flagNames.push('HAS_DISTANCE');
+    if (flags & 0x04) flagNames.push('HAS_LANES');
+    if (flags & 0x08) flagNames.push('HAS_ROAD_NAME');
+
+    rows.push({
+      offset: '[0]',
+      field: 'Update Flags Header',
+      rawHex: `0x${flags.toString(16).padStart(2, '0').toUpperCase()}`,
+      parsedValue: flagNames.length > 0 ? flagNames.join(' | ') : 'STANDBY (0 B)'
+    });
+
+    let idx = 1;
+    if (flags & 0x01) {
+      if (idx < bytes.length) {
+        const op = bytes[idx];
+        rows.push({
+          offset: `[${idx}]`,
+          field: 'Maneuver Opcode',
+          rawHex: `0x${op.toString(16).padStart(2, '0').toUpperCase()}`,
+          parsedValue: `${OPCODE_NAMES[op] || 'MANEUVER'} (0x${op.toString(16).toUpperCase()})`
+        });
+        idx++;
+      }
+    }
+
+    if (flags & 0x10) {
+      if (idx < bytes.length) {
+        const d = bytes[idx];
+        rows.push({
+          offset: `[${idx}]`,
+          field: 'Distance (Adaptive uint8)',
+          rawHex: `0x${d.toString(16).padStart(2, '0').toUpperCase()}`,
+          parsedValue: `${d} meters`
+        });
+        idx++;
+      }
+    } else if (flags & 0x02) {
+      if (idx + 1 < bytes.length) {
+        const d = (bytes[idx] << 8) | bytes[idx + 1];
+        rows.push({
+          offset: `[${idx}, ${idx + 1}]`,
+          field: 'Distance (uint16)',
+          rawHex: `0x${bytes[idx].toString(16).padStart(2, '0').toUpperCase()} 0x${bytes[idx + 1].toString(16).padStart(2, '0').toUpperCase()}`,
+          parsedValue: `${d} meters`
+        });
+        idx += 2;
+      }
+    }
+
+    if (flags & 0x04) {
+      if (idx < bytes.length) {
+        const l = bytes[idx];
+        rows.push({
+          offset: `[${idx}]`,
+          field: 'Lane Bitmask',
+          rawHex: `0x${l.toString(16).padStart(2, '0').toUpperCase()}`,
+          parsedValue: `0b${l.toString(2).padStart(8, '0')}`
+        });
+        idx++;
+      }
+    }
+
+    if (flags & 0x08) {
+      if (idx < bytes.length) {
+        const nameLen = bytes[idx];
+        const nameBytes = bytes.slice(idx + 1, idx + 1 + nameLen);
+        const nameStr = BlePacketProtocol.detokenizeRoadName(nameBytes);
+        rows.push({
+          offset: `[${idx}]`,
+          field: 'Street Name Length',
+          rawHex: `0x${nameLen.toString(16).padStart(2, '0').toUpperCase()}`,
+          parsedValue: `${nameLen} Bytes`
+        });
+        rows.push({
+          offset: `[${idx + 1}..${idx + nameLen}]`,
+          field: 'Street Name (Tokenized)',
+          rawHex: toHexString(nameBytes),
+          parsedValue: `"${nameStr}"`
+        });
+      }
+    }
+
+    return rows;
+  })();
+
+  // 4. Live Unified Frame Header Rows
+  $: liveUnifiedRows = ((): LiveByteRow[] => {
+    const frame = $bleCombinedFrame;
+    if (!frame || frame.length < 3) return [];
+    return [
+      {
+        offset: '[0]',
+        field: 'Length Section A (Road Vector)',
+        rawHex: `0x${frame[0].toString(16).padStart(2, '0').toUpperCase()}`,
+        parsedValue: `${frame[0]} Bytes`
+      },
+      {
+        offset: '[1]',
+        field: 'Length Section B (Intersections)',
+        rawHex: `0x${frame[1].toString(16).padStart(2, '0').toUpperCase()}`,
+        parsedValue: `${frame[1]} Bytes`
+      },
+      {
+        offset: '[2]',
+        field: 'Length Section C (TBT Delta)',
+        rawHex: `0x${frame[2].toString(16).padStart(2, '0').toUpperCase()}`,
+        parsedValue: `${frame[2]} Bytes`
+      },
+      {
+        offset: `[3..${frame.length - 1}]`,
+        field: 'Unified Sliced Payload',
+        rawHex: `${frame.length - 3} Bytes`,
+        parsedValue: `Total Envelope: ${frame.length} Bytes`
+      }
+    ];
+  })();
 </script>
 
 <div class="m3-card inspector-card">
@@ -106,7 +359,7 @@
       <span class="byte-badge">{totalBytes} B</span>
       <span class="mode-pill">{$hudConfig.bleMode === 'combined' ? '1x Unified Frame' : '3x GATT Chars'}</span>
       {#if $hudConfig.bleCompression}
-        <span class="ultra-pill">⚡ ULTRA COMPRESSED</span>
+        <span class="ultra-pill">⚡ DELTA & SIMPLIFIED PATH</span>
       {/if}
     </div>
 
@@ -129,15 +382,15 @@
         </button>
       </div>
 
-      <!-- Compression Toggle Chip -->
+      <!-- Delta & Simplified Path Toggle Chip -->
       <button
         class="m3-tonal-chip"
         class:active-chip={$hudConfig.bleCompression}
         on:click={() => hudConfig.update(c => ({ ...c, bleCompression: !c.bleCompression }))}
-        title="Toggle Ultra Compression (4-bit nibble delta vectors, 1B distance, prefix tokens)"
+        title="Toggle Pre-calculated Delta Updates, Turn Icons, Distance Integers & Simplified Vertices"
       >
         <span class="material-symbols-outlined chip-icon">compress</span>
-        <span>{$hudConfig.bleCompression ? 'ULTRA ON' : 'ULTRA'}</span>
+        <span>{$hudConfig.bleCompression ? 'DELTA ON' : 'DELTA'}</span>
       </button>
 
       <!-- Hex / Dec Toggle -->
@@ -348,150 +601,125 @@
             </div>
           </div>
 
-          <!-- Section A Table -->
+          <!-- Section A Table (Live Real-Time Data) -->
           <div class="table-group">
-            <div class="group-caption">Section A: Active Road Polyline (`Uint8Array`)</div>
+            <div class="group-caption">Section A: Active Road Polyline (`bleVectorPacket` — {liveVectorRows.length} nodes)</div>
             <table class="layout-table">
               <thead>
                 <tr>
-                  <th>Byte</th>
-                  <th>Field</th>
-                  <th>Type</th>
-                  <th>Description</th>
+                  <th style="width: 15%;">Byte Offset</th>
+                  <th style="width: 28%;">Field</th>
+                  <th style="width: 22%;">Raw Hex</th>
+                  <th style="width: 35%;">Live Parsed Value</th>
                 </tr>
               </thead>
               <tbody>
-                {#if $hudConfig.bleCompression}
+                {#if liveVectorRows.length === 0}
                   <tr>
-                    <td><code>[0, 1]</code></td>
-                    <td><b>Anchor Point (X0, Y0)</b></td>
-                    <td><code>uint8, uint8</code></td>
-                    <td>Absolute vehicle origin coordinate (0..255)</td>
-                  </tr>
-                  <tr>
-                    <td><code>[1 + i]</code></td>
-                    <td><b>Packed Nibble (ΔXi, ΔYi)</b></td>
-                    <td><code>4b:4b nibble</code></td>
-                    <td>Relative offset from previous node: high nibble=ΔX+8, low nibble=ΔY+8 (1 Byte per point!)</td>
+                    <td colspan="4" class="muted-td">No active route nodes in current HUD viewport.</td>
                   </tr>
                 {:else}
-                  <tr>
-                    <td><code>[2i]</code></td>
-                    <td><b>Waypoint X</b></td>
-                    <td><code>uint8</code></td>
-                    <td>Screen coordinate X (0..255) rotated relative to Center (120, 120)</td>
-                  </tr>
-                  <tr>
-                    <td><code>[2i + 1]</code></td>
-                    <td><b>Waypoint Y</b></td>
-                    <td><code>uint8</code></td>
-                    <td>Screen coordinate Y (0..255) rotated relative to Center (120, 120)</td>
-                  </tr>
+                  {#each liveVectorRows as row}
+                    <tr>
+                      <td><code>{row.offset}</code></td>
+                      <td><b>{row.field}</b></td>
+                      <td><code>{row.rawHex}</code></td>
+                      <td>{row.parsedValue}</td>
+                    </tr>
+                  {/each}
                 {/if}
               </tbody>
             </table>
           </div>
 
-          <!-- Section B Table -->
+          <!-- Section B Table (Live Real-Time Data) -->
           <div class="table-group">
-            <div class="group-caption">Section B: Real Road Intersections (`Uint8Array` - 4 Bytes per branch)</div>
+            <div class="group-caption">Section B: Real Road Intersections (`bleIntersectionPacket` — {liveIntersectionRows.length} branches)</div>
             <table class="layout-table">
               <thead>
                 <tr>
-                  <th>Byte</th>
-                  <th>Field</th>
-                  <th>Type</th>
-                  <th>Description</th>
+                  <th style="width: 15%;">Byte Offset</th>
+                  <th style="width: 28%;">Field</th>
+                  <th style="width: 22%;">Raw Hex</th>
+                  <th style="width: 35%;">Live Parsed Value</th>
                 </tr>
               </thead>
               <tbody>
-                <tr>
-                  <td><code>[4i]</code></td>
-                  <td><b>Branch Start X</b></td>
-                  <td><code>uint8</code></td>
-                  <td>Intersection junction node screen X (0..255)</td>
-                </tr>
-                <tr>
-                  <td><code>[4i + 1]</code></td>
-                  <td><b>Branch Start Y</b></td>
-                  <td><code>uint8</code></td>
-                  <td>Intersection junction node screen Y (0..255)</td>
-                </tr>
-                <tr>
-                  <td><code>[4i + 2]</code></td>
-                  <td><b>Branch End X</b></td>
-                  <td><code>uint8</code></td>
-                  <td>Side road branch endpoint screen X (0..255)</td>
-                </tr>
-                <tr>
-                  <td><code>[4i + 3]</code></td>
-                  <td><b>Branch End Y</b></td>
-                  <td><code>uint8</code></td>
-                  <td>Side road branch endpoint screen Y (0..255)</td>
-                </tr>
+                {#if liveIntersectionRows.length === 0}
+                  <tr>
+                    <td colspan="4" class="muted-td">No active crossroads or disabled in settings (0 Bytes).</td>
+                  </tr>
+                {:else}
+                  {#each liveIntersectionRows as row}
+                    <tr>
+                      <td><code>{row.offset}</code></td>
+                      <td><b>{row.field}</b></td>
+                      <td><code>{row.rawHex}</code></td>
+                      <td>{row.parsedValue}</td>
+                    </tr>
+                  {/each}
+                {/if}
               </tbody>
             </table>
           </div>
 
-          <!-- Section C Table -->
+          <!-- Section C Table (Live Real-Time Data) -->
           <div class="table-group">
-            <div class="group-caption">Section C: Turn-by-Turn Delta Stream (`Uint8Array` - Dynamic 2B to 20B)</div>
+            <div class="group-caption">Section C: Turn-by-Turn Delta Stream (`bleTbtPacket` — {lastNonEmptyTbtPacket.length} Bytes)</div>
             <table class="layout-table">
               <thead>
                 <tr>
-                  <th>Condition</th>
-                  <th>Field</th>
-                  <th>Type</th>
-                  <th>Description</th>
+                  <th style="width: 15%;">Byte Offset</th>
+                  <th style="width: 28%;">Field</th>
+                  <th style="width: 22%;">Raw Hex</th>
+                  <th style="width: 35%;">Live Parsed Value</th>
                 </tr>
               </thead>
               <tbody>
-                {#each tbtDeltaSchemaRows as row}
+                {#if liveTbtRows.length === 0}
                   <tr>
-                    <td><code>{row.offset}</code></td>
-                    <td><b>{row.field}</b></td>
-                    <td><code>{row.type}</code></td>
-                    <td>{row.desc}</td>
+                    <td colspan="4" class="muted-td">No active maneuver or guidance disabled.</td>
                   </tr>
-                {/each}
+                {:else}
+                  {#each liveTbtRows as row}
+                    <tr>
+                      <td><code>{row.offset}</code></td>
+                      <td><b>{row.field}</b></td>
+                      <td><code>{row.rawHex}</code></td>
+                      <td>{row.parsedValue}</td>
+                    </tr>
+                  {/each}
+                {/if}
               </tbody>
             </table>
           </div>
 
           <!-- Section D: Unified Frame Header Table -->
-          <div class="table-group">
-            <div class="group-caption">Unified Frame Mode: Slicing Header (`[LenA, LenB, LenC, ...]`)</div>
-            <table class="layout-table">
-              <thead>
-                <tr>
-                  <th>Offset</th>
-                  <th>Header Field</th>
-                  <th>Type</th>
-                  <th>Usage in Firmware C/C++</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr>
-                  <td><code>[0]</code></td>
-                  <td><b>Length of Section A (LenA)</b></td>
-                  <td><code>uint8</code></td>
-                  <td><code>vec_ptr = &packet[3];</code></td>
-                </tr>
-                <tr>
-                  <td><code>[1]</code></td>
-                  <td><b>Length of Section B (LenB)</b></td>
-                  <td><code>uint8</code></td>
-                  <td><code>inter_ptr = &packet[3 + LenA];</code></td>
-                </tr>
-                <tr>
-                  <td><code>[2]</code></td>
-                  <td><b>Length of Section C (LenC)</b></td>
-                  <td><code>uint8</code></td>
-                  <td><code>tbt_ptr = &packet[3 + LenA + LenB];</code></td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
+          {#if $hudConfig.bleMode === 'combined'}
+            <div class="table-group">
+              <div class="group-caption">Section D: Unified Frame Layout (`bleCombinedFrame` — {$bleCombinedFrame.length} Bytes)</div>
+              <table class="layout-table">
+                <thead>
+                  <tr>
+                    <th style="width: 15%;">Offset</th>
+                    <th style="width: 28%;">Header Field</th>
+                    <th style="width: 22%;">Length / Hex</th>
+                    <th style="width: 35%;">Envelope Allocation</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {#each liveUnifiedRows as row}
+                    <tr>
+                      <td><code>{row.offset}</code></td>
+                      <td><b>{row.field}</b></td>
+                      <td><code>{row.rawHex}</code></td>
+                      <td>{row.parsedValue}</td>
+                    </tr>
+                  {/each}
+                </tbody>
+              </table>
+            </div>
+          {/if}
         </div>
       {/if}
 
@@ -959,6 +1187,14 @@
     padding: 1px 4px;
     border-radius: 3px;
     background: var(--md-sys-color-surface-container-lowest);
+  }
+
+  .muted-td {
+    color: var(--md-sys-color-outline);
+    font-style: italic;
+    text-align: center;
+    padding: 10px 8px !important;
+    font-family: var(--md-sys-typescale-font-mono);
   }
 
   .legend-row {

@@ -70,6 +70,16 @@ export interface HudConfig {
   bleMode?: 'separate' | 'combined'; // Separate GATT characteristics vs Single Combined Frame
   bleCompression?: boolean; // Ultra Compression: Relative nibble coordinates, 1B adaptive dist, prefix tokens
   bleDeadband?: boolean; // Spatial Deadband Throttling: Suppress redundant radio ticks when stationary
+  dashboardMode?: 'hud' | 'bike_computer'; // HUD Navigation view vs Standby Bike Computer
+  navigationMode?: 'route' | 'compass'; // On-road Turn-by-Turn vs Off-road Waypoint Compass
+}
+
+export interface TripStats {
+  totalDistanceMeters: number;
+  elapsedTimeSeconds: number;
+  maxSpeedKmh: number;
+  isMoving: boolean;
+  startTime: number;
 }
 
 export interface TelemetryData {

@@ -604,9 +604,10 @@ export class BlePacketProtocol {
 export enum KilasSignal {
   NONE = 0x00,
   TOGGLE_TBT = 0x01,          // Button 1 / Single Tap: Toggle TBT / Lane card
-  RECENTER_GPS = 0x02,        // Button 2 / Double Tap: Instant snap back to live GPS
-  LOOK_AHEAD_FORWARD = 0x05,  // Rotary Right / Swipe Up: Scale-Aware Look-Ahead (+50% Viewport)
-  LOOK_AHEAD_BACK = 0x06,     // Rotary Left / Swipe Down: Scale-Aware Pan Back (-50% Viewport)
+  RECENTER_GPS = 0x02,        // Button 2 / Double Tap: Toggle Look-Ahead mode / Snap back to center
+  SWITCH_DASHBOARD = 0x03,    // Swipe Up (Normal Mode): Switch between HUD and Bike Computer
+  LOOK_AHEAD_FORWARD = 0x05,  // Rotary Right / Swipe Up (Look-Ahead Mode): Scale-Aware Forward (+50%)
+  LOOK_AHEAD_BACK = 0x06,     // Rotary Left / Swipe Down (Look-Ahead Mode): Scale-Aware Back (-50%)
   CYCLE_THEME = 0x08,         // Button Long-Press: Cycle 5 optical color themes
   STEP_BRIGHTNESS = 0x09,     // Rotary Click: Step PWM screen brightness
   CUSTOM_SIGNAL = 0x0F
