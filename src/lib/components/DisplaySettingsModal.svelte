@@ -327,6 +327,48 @@
                   <span class="slider-bound">28px</span>
                 </div>
               </div>
+
+              <div class="m3-divider"></div>
+
+              <!-- 3D Spatial Perspective (Forward Tilt) Toggle Switch -->
+              <div class="m3-toggle-row">
+                <div class="toggle-text">
+                  <span class="toggle-label">{$t.settings.spatialTilt}</span>
+                  <span class="toggle-subtext">{$t.settings.spatialTiltHelper}</span>
+                </div>
+                <label class="m3-switch">
+                  <input
+                    type="checkbox"
+                    checked={$hudConfig.spatialTilt !== false}
+                    on:change={(e) => hudConfig.update((c) => ({ ...c, spatialTilt: e.currentTarget.checked }))}
+                  />
+                  <span class="slider"></span>
+                </label>
+              </div>
+
+              {#if $hudConfig.spatialTilt !== false}
+                <!-- Tilt Pitch Angle Slider -->
+                <div class="m3-form-group" style="margin-top: 12px;">
+                  <div class="group-header">
+                    <span class="group-title">{$t.settings.tiltAngle}</span>
+                    <span class="m3-tonal-badge">{$hudConfig.tiltAngle ?? 45}°</span>
+                  </div>
+                  <p class="group-helper">
+                    {$t.settings.tiltAngleHelper}
+                  </p>
+                  <div class="m3-slider-row">
+                    <span class="slider-bound">0°</span>
+                    <input
+                      type="range"
+                      min="0"
+                      max="65"
+                      step="5"
+                      bind:value={$hudConfig.tiltAngle}
+                    />
+                    <span class="slider-bound">65°</span>
+                  </div>
+                </div>
+              {/if}
             </div>
           {/if}
 
@@ -499,6 +541,45 @@
                 <p class="group-helper">
                   {$t.settings.intersectionsHelper}
                 </p>
+
+                {#if $hudConfig.showGhostRoads !== false}
+                  <div style="margin-top: 10px;">
+                    <span class="group-title" style="font-size: 11px; margin-bottom: 4px; display: block;">{$t.settings.ghostRoadStyle}</span>
+                    <p class="group-helper">{$t.settings.ghostRoadStyleHelper}</p>
+                    <div class="m3-segmented-buttons">
+                      <button
+                        type="button"
+                        class="m3-segment-item {($hudConfig.ghostRoadStyle || 'solid') === 'solid' ? 'selected' : ''}"
+                        on:click={() => hudConfig.update((c) => ({ ...c, ghostRoadStyle: 'solid' }))}
+                      >
+                        <span class="material-symbols-outlined segment-icon">
+                          {($hudConfig.ghostRoadStyle || 'solid') === 'solid' ? 'check_circle' : 'radio_button_unchecked'}
+                        </span>
+                        <span>{$t.settings.ghostStyleSolid}</span>
+                      </button>
+                      <button
+                        type="button"
+                        class="m3-segment-item {$hudConfig.ghostRoadStyle === 'outline' ? 'selected' : ''}"
+                        on:click={() => hudConfig.update((c) => ({ ...c, ghostRoadStyle: 'outline' }))}
+                      >
+                        <span class="material-symbols-outlined segment-icon">
+                          {$hudConfig.ghostRoadStyle === 'outline' ? 'check_circle' : 'radio_button_unchecked'}
+                        </span>
+                        <span>{$t.settings.ghostStyleOutline}</span>
+                      </button>
+                      <button
+                        type="button"
+                        class="m3-segment-item {$hudConfig.ghostRoadStyle === 'dashed' ? 'selected' : ''}"
+                        on:click={() => hudConfig.update((c) => ({ ...c, ghostRoadStyle: 'dashed' }))}
+                      >
+                        <span class="material-symbols-outlined segment-icon">
+                          {$hudConfig.ghostRoadStyle === 'dashed' ? 'check_circle' : 'radio_button_unchecked'}
+                        </span>
+                        <span>{$t.settings.ghostStyleDashed}</span>
+                      </button>
+                    </div>
+                  </div>
+                {/if}
               </div>
             </div>
           {/if}

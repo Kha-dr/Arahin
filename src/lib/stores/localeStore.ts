@@ -103,6 +103,15 @@ export interface TranslationDictionary {
     roadWidthHelper: string;
     arrowSize: string;
     arrowHelper: string;
+    spatialTilt: string;
+    spatialTiltHelper: string;
+    tiltAngle: string;
+    tiltAngleHelper: string;
+    ghostRoadStyle: string;
+    ghostRoadStyleHelper: string;
+    ghostStyleSolid: string;
+    ghostStyleOutline: string;
+    ghostStyleDashed: string;
     routingEngine: string;
     routingHelper: string;
     travelMode: string;
@@ -329,6 +338,15 @@ export const translations: Record<SupportedLocale, TranslationDictionary> = {
       roadWidthHelper: 'Lebar jalur jalan fisik yang dirender pada kanvas HUD.',
       arrowSize: 'Ukuran Indikator Pengendara',
       arrowHelper: 'Ukuran ikon chevron segitiga pengendara di titik pusat HUD.',
+      spatialTilt: 'Perspektif Spasial 3D (Miring ke Depan)',
+      spatialTiltHelper: 'Memiringkan proyeksi rute ke depan dengan efek horizon perspektif 2.5D untuk persepsi kedalaman jalan pengendara.',
+      tiltAngle: 'Sudut Kemiringan Perspektif (°)',
+      tiltAngleHelper: 'Derajat kemiringan sudut pandang maju ke depan (0° = 2D Datar, 45° = Standar HUD 3D, 60° = Kedalaman Tajam).',
+      ghostRoadStyle: 'Gaya Visual Persimpangan (Ghost Roads)',
+      ghostRoadStyleHelper: 'Pilih tampilan cabang jalan samping persimpangan: Solid Halus, Garis Luar (Outline), atau Putus-putus (Dashes).',
+      ghostStyleSolid: 'Solid (Bawaan)',
+      ghostStyleOutline: 'Garis Luar',
+      ghostStyleDashed: 'Putus-putus',
       routingEngine: 'Penyedia Mesin Rute',
       routingHelper: 'Pilih mesin rute navigasi.',
       travelMode: 'Moda Kendaraan Rute',
@@ -553,6 +571,15 @@ export const translations: Record<SupportedLocale, TranslationDictionary> = {
       roadWidthHelper: 'Real-world physical road lane width rendered on the HUD canvas.',
       arrowSize: 'Rider Chevron Size',
       arrowHelper: 'Center indicator size for vehicle orientation.',
+      spatialTilt: '3D Spatial Perspective (Forward Tilt)',
+      spatialTiltHelper: 'Tilts route projection forward with 2.5D horizon vanishing perspective for realistic driver depth perception.',
+      tiltAngle: 'Perspective Pitch Angle (°)',
+      tiltAngleHelper: 'Forward viewpoint pitch angle (0° = Flat 2D, 45° = Standard 3D HUD, 60° = Steep Depth Horizon).',
+      ghostRoadStyle: 'Intersection Crossroads Visual Style',
+      ghostRoadStyleHelper: 'Select the visual style for intersecting side street branches: Smooth Solid, Outline Border, or Dashes.',
+      ghostStyleSolid: 'Solid (Default)',
+      ghostStyleOutline: 'Outline',
+      ghostStyleDashed: 'Dashes',
       routingEngine: 'Routing Engine Provider',
       routingHelper: 'Select navigation routing engine.',
       travelMode: 'Vehicle Travel Mode',

@@ -313,7 +313,7 @@
 
   function updateBreadcrumbsLayer() {
     if (!map) return;
-    if (!$breadcrumbs || $breadcrumbs.length < 2) {
+    if ($hudConfig.navigationMode !== 'compass' || !$breadcrumbs || $breadcrumbs.length < 2) {
       if (breadcrumbsPolyline) {
         map.removeLayer(breadcrumbsPolyline);
         breadcrumbsPolyline = null;
@@ -348,7 +348,7 @@
     updateVehicleMarker();
   }
 
-  $: if (map && $breadcrumbs) {
+  $: if (map && ($breadcrumbs !== undefined || $hudConfig !== undefined)) {
     updateBreadcrumbsLayer();
   }
 

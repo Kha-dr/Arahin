@@ -91,8 +91,10 @@ async function reverseGeocode(latLng: LatLng): Promise<string> {
 
   try {
     const url = `https://nominatim.openstreetmap.org/reverse?format=json&lat=${latLng.lat}&lon=${latLng.lng}&zoom=14&addressdetails=1`;
+    // ponytail: 4s timeout prevents slow Nominatim reverse geocode from blocking route response
     const res = await fetch(url, {
-      headers: { 'User-Agent': 'Arahin-HUD-SvelteKit/1.0' }
+      headers: { 'User-Agent': 'Arahin-HUD-SvelteKit/1.0' },
+      signal: AbortSignal.timeout(4000)
     });
     if (res.ok) {
       const data = (await res.json()) as any;
@@ -132,7 +134,8 @@ async function geocodeQuery(query: string): Promise<LatLng | null> {
   try {
     const url = `https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(query)}&limit=1`;
     const res = await fetch(url, {
-      headers: { 'User-Agent': 'Arahin-HUD-SvelteKit/1.0' }
+      headers: { 'User-Agent': 'Arahin-HUD-SvelteKit/1.0' },
+      signal: AbortSignal.timeout(4000)
     });
     if (res.ok) {
       const data = (await res.json()) as any;
@@ -168,7 +171,9 @@ async function fetchRoadIntersectionsFromPoints(polylinePoints: LatLng[]): Promi
     const coordsStr = sampled.map((p) => `${p.lng.toFixed(6)},${p.lat.toFixed(6)}`).join(';');
     const url = `https://router.project-osrm.org/route/v1/driving/${coordsStr}?overview=false&steps=true`;
 
-    const response = await fetch(url);
+    const response = await fetch(url, {
+      signal: AbortSignal.timeout(4000)
+    });
     if (!response.ok) return [];
     const data = (await response.json()) as any;
     if (data.code !== 'Ok' || !data.routes || data.routes.length === 0) return [];
@@ -357,7 +362,8 @@ async function fetchGoogleRoute(
       'X-Goog-FieldMask':
         'routes.duration,routes.distanceMeters,routes.polyline.encodedPolyline,routes.description,routes.legs'
     },
-    body: JSON.stringify(requestBody)
+    body: JSON.stringify(requestBody),
+    signal: AbortSignal.timeout(8000)
   });
 
   if (!response.ok) {
@@ -444,13 +450,17 @@ async function fetchOsrmRoute(
     url += `&bearings=${safeHeading},60;`;
   }
 
-  let response = await fetch(url);
+  let response = await fetch(url, {
+    signal: AbortSignal.timeout(8000)
+  });
   let data = response.ok ? ((await response.json()) as any) : null;
 
   // 2. Fallback to unconstrained route if strict bearing yielded NoRoute (e.g. at dead-end cul-de-sac)
   if ((!data || data.code !== 'Ok' || !data.routes || data.routes.length === 0) && safeHeading !== null) {
     const unconstrainedUrl = `https://router.project-osrm.org/route/v1/${profile}/${coordsStr}?overview=full&geometries=polyline&steps=true`;
-    response = await fetch(unconstrainedUrl);
+    response = await fetch(unconstrainedUrl, {
+      signal: AbortSignal.timeout(8000)
+    });
     if (response.ok) {
       data = (await response.json()) as any;
     }

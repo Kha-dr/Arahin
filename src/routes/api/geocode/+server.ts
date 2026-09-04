@@ -15,8 +15,10 @@ export const GET: RequestHandler = async ({ url }) => {
 
   try {
     const fetchUrl = `https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(q)}&limit=1`;
+    // ponytail: 5s timeout prevents hanging requests on slow reverse DNS/geocoding
     const response = await fetch(fetchUrl, {
-      headers: { 'User-Agent': 'Arahin-HUD-SvelteKit/1.0' }
+      headers: { 'User-Agent': 'Arahin-HUD-SvelteKit/1.0' },
+      signal: AbortSignal.timeout(5000)
     });
     const data = await response.json();
     geocodeCache.set(q, data);

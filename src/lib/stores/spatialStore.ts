@@ -40,7 +40,10 @@ const defaultHudConfig: HudConfig = {
   travelMode: 'TWO_WHEELER', // 'TWO_WHEELER' | 'DRIVE' | 'BICYCLE'
   bleMode: 'separate', // 'separate' GATT characteristics vs 'combined' single frame
   bleCompression: false, // Ultra Compression: Relative nibbles, 1B adaptive distance, prefix tokens
-  bleDeadband: false // Spatial Deadband Throttling: Suppress redundant radio ticks when stationary
+  bleDeadband: false, // Spatial Deadband Throttling: Suppress redundant radio ticks when stationary
+  spatialTilt: true, // 2.5D Spatial Perspective: Tilted forward for depth perception & horizon vanishing look
+  tiltAngle: 45, // Default 45° perspective pitch
+  ghostRoadStyle: 'solid' // 'solid' | 'outline' | 'dashed'
 };
 
 // Load persistent HUD Configuration from localStorage if available
@@ -218,23 +221,31 @@ if (typeof window !== 'undefined') {
     }).catch(() => {});
   }
 
-  // Update Breadcrumbs & Trip Distance as Telemetry updates
+  // Update Breadcrumbs (Compass mode only) & Trip Distance as Telemetry updates
   telemetry.subscribe((t) => {
     if (t.currentLocation) {
       const cur = t.currentLocation;
+      const conf = get(hudConfig);
+
       if (!lastRecordedLoc) {
         lastRecordedLoc = cur;
-        breadcrumbs.update((b) => [...b, cur]);
+        if (conf.navigationMode === 'compass') {
+          breadcrumbs.update((b) => [...b, cur]);
+        }
       } else {
         const dist = GeoMath.calculateDistance(lastRecordedLoc, cur);
         if (dist >= 5) { // 5m threshold
           lastRecordedLoc = cur;
-          breadcrumbs.update((b) => {
-            const next = [...b, cur];
-            return next.length > 500 ? next.slice(next.length - 500) : next;
-          });
 
-          // Accumulate trip distance
+          // Only record trail in Compass / Off-Road mode
+          if (conf.navigationMode === 'compass') {
+            breadcrumbs.update((b) => {
+              const next = [...b, cur];
+              return next.length > 500 ? next.slice(next.length - 500) : next;
+            });
+          }
+
+          // Accumulate trip distance for Bike Computer
           tripStats.update((st) => {
             const nextDist = st.totalDistanceMeters + dist;
             const currentSpeed = t.speed || 0;

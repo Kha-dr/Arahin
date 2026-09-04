@@ -21,8 +21,10 @@ export const GET: RequestHandler = async ({ url }) => {
 
   try {
     const fetchUrl = `https://nominatim.openstreetmap.org/reverse?format=json&lat=${lat}&lon=${lng}&zoom=14&addressdetails=1`;
+    // ponytail: 5s timeout prevents hanging reverse geocoding queries
     const response = await fetch(fetchUrl, {
-      headers: { 'User-Agent': 'Arahin-HUD-SvelteKit/1.0' }
+      headers: { 'User-Agent': 'Arahin-HUD-SvelteKit/1.0' },
+      signal: AbortSignal.timeout(5000)
     });
 
     if (response.ok) {

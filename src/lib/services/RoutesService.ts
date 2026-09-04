@@ -10,7 +10,10 @@ export class RoutesService {
    */
   async geocode(query: string): Promise<LatLng | null> {
     try {
-      const serverRes = await fetch(`/api/geocode?q=${encodeURIComponent(query)}`);
+      // ponytail: Native 5s timeout prevents hanging on slow geocoding queries
+      const serverRes = await fetch(`/api/geocode?q=${encodeURIComponent(query)}`, {
+        signal: AbortSignal.timeout(5000)
+      });
       if (serverRes.ok) {
         const data = await serverRes.json();
         if (Array.isArray(data) && data.length > 0) {
@@ -27,7 +30,8 @@ export class RoutesService {
     try {
       const url = `https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(query)}&limit=1`;
       const response = await fetch(url, {
-        headers: { 'User-Agent': 'Arahin-HUD-Engine/1.0' }
+        headers: { 'User-Agent': 'Arahin-HUD-Engine/1.0' },
+        signal: AbortSignal.timeout(5000)
       });
       if (!response.ok) return null;
       const data = await response.json();
@@ -53,7 +57,9 @@ export class RoutesService {
     }
 
     try {
-      const serverRes = await fetch(`/api/reverse-geocode?lat=${latLng.lat}&lng=${latLng.lng}`);
+      const serverRes = await fetch(`/api/reverse-geocode?lat=${latLng.lat}&lng=${latLng.lng}`, {
+        signal: AbortSignal.timeout(5000)
+      });
       if (serverRes.ok) {
         const data = await serverRes.json();
         if (data && data.name) {
@@ -68,7 +74,8 @@ export class RoutesService {
     try {
       const url = `https://nominatim.openstreetmap.org/reverse?format=json&lat=${latLng.lat}&lon=${latLng.lng}&zoom=14&addressdetails=1`;
       const response = await fetch(url, {
-        headers: { 'User-Agent': 'Arahin-HUD-Engine/1.0' }
+        headers: { 'User-Agent': 'Arahin-HUD-Engine/1.0' },
+        signal: AbortSignal.timeout(5000)
       });
       if (response.ok) {
         const data = await response.json();
@@ -126,7 +133,10 @@ export class RoutesService {
       const coordsStr = sampled.map((p) => `${p.lng.toFixed(6)},${p.lat.toFixed(6)}`).join(';');
       const url = `https://router.project-osrm.org/route/v1/driving/${coordsStr}?overview=false&steps=true`;
 
-      const response = await fetch(url);
+      // ponytail: 4s timeout so auxiliary crossroads graph never delays main route display
+      const response = await fetch(url, {
+        signal: AbortSignal.timeout(4000)
+      });
       if (!response.ok) return [];
       const data = await response.json();
       if (data.code !== 'Ok' || !data.routes || data.routes.length === 0) return [];
@@ -210,7 +220,8 @@ export class RoutesService {
         'X-Goog-FieldMask':
           'routes.duration,routes.distanceMeters,routes.polyline.encodedPolyline,routes.description,routes.legs'
       },
-      body: JSON.stringify(requestBody)
+      body: JSON.stringify(requestBody),
+      signal: AbortSignal.timeout(8000)
     });
 
     if (!response.ok) {
@@ -262,7 +273,9 @@ export class RoutesService {
     const profile = travelMode === 'BICYCLE' ? 'bicycle' : 'driving';
     const url = `https://router.project-osrm.org/route/v1/${profile}/${origin.lng},${origin.lat};${destination.lng},${destination.lat}?overview=full&geometries=polyline&steps=true`;
 
-    const response = await fetch(url);
+    const response = await fetch(url, {
+      signal: AbortSignal.timeout(8000)
+    });
     if (!response.ok) {
       throw new Error(`OSRM API error: HTTP ${response.status}`);
     }
@@ -326,7 +339,7 @@ export class RoutesService {
   /**
    * Master Route Fetcher:
    * 1. Calls SvelteKit native endpoint (/api/route) which uses .env GOOGLE_ROUTES_API_KEY server-side.
-   * 2. Falls back to free OSRM routing if server endpoint is unavailable.
+   * 2. Falls back to free OSRM routing if server endpoint is unavailable or times out.
    */
   async getRoute(
     origin: LatLng,
@@ -338,12 +351,13 @@ export class RoutesService {
     travelMode?: 'TWO_WHEELER' | 'DRIVE' | 'BICYCLE',
     waypoints?: LatLng[]
   ): Promise<RouteInfo> {
-    // 1. Primary: SvelteKit server endpoint (/api/route) with .env protection
+    // 1. Primary: SvelteKit server endpoint (/api/route) with .env protection and 8s timeout
     try {
       const serverRes = await fetch('/api/route', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ origin, destination, originNameHint, destNameHint, heading, provider, travelMode, waypoints })
+        body: JSON.stringify({ origin, destination, originNameHint, destNameHint, heading, provider, travelMode, waypoints }),
+        signal: AbortSignal.timeout(8000)
       });
       if (serverRes.ok) {
         const routeData = (await serverRes.json()) as RouteInfo;
@@ -352,7 +366,7 @@ export class RoutesService {
         }
       }
     } catch (err) {
-      console.warn('Server route endpoint unavailable, falling back to direct OSRM:', err);
+      console.warn('Server route endpoint unavailable or timed out, falling back to direct OSRM:', err);
     }
 
     // 2. Direct browser routing fallback (OSRM)

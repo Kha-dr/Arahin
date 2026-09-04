@@ -72,6 +72,9 @@ export interface HudConfig {
   bleDeadband?: boolean; // Spatial Deadband Throttling: Suppress redundant radio ticks when stationary
   dashboardMode?: 'hud' | 'bike_computer'; // HUD Navigation view vs Standby Bike Computer
   navigationMode?: 'route' | 'compass'; // On-road Turn-by-Turn vs Off-road Waypoint Compass
+  spatialTilt?: boolean; // 2.5D Spatial Perspective: Tilted forward for depth perception & horizon vanishing look
+  tiltAngle?: number; // Perspective tilt pitch angle: 0..65 degrees (default 45)
+  ghostRoadStyle?: 'solid' | 'outline' | 'dashed'; // Crossroads appearance: solid gradient vs outline vs dashes (default 'solid')
 }
 
 export interface TripStats {

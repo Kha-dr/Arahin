@@ -137,6 +137,13 @@ export class SpatialTransformationEngine {
     const startIndex = Math.max(0, nearestIndex - 6);
     const endIndex = Math.min(nodes.length, startIndex + 28);
 
+    const is3D = config.spatialTilt !== false;
+    const tiltDeg = is3D ? Math.min(65, Math.max(0, Number(config.tiltAngle ?? 45))) : 0;
+    const tiltRad = (tiltDeg * Math.PI) / 180;
+    const sinTilt = Math.sin(tiltRad);
+    const cosTiltHalf = Math.cos(tiltRad * 0.5);
+    const riderY = is3D && tiltDeg > 0 ? centerY + (height * 0.20) * sinTilt : centerY;
+
     for (let i = startIndex; i < endIndex; i++) {
       const node = nodes[i];
       if (!node || isNaN(node.lat) || isNaN(node.lng)) continue;
@@ -149,8 +156,22 @@ export class SpatialTransformationEngine {
       const dx = distance * Math.sin(relativeBearingRad);
       const dy = distance * Math.cos(relativeBearingRad);
 
-      const rawX = centerX + dx * safeScaleFactor;
-      const rawY = centerY - dy * safeScaleFactor;
+      let rawX: number;
+      let rawY: number;
+
+      if (is3D && tiltDeg > 0) {
+        if (dy >= 0) {
+          const depth = 1.0 + (dy / 40.0) * sinTilt;
+          rawX = centerX + (dx * safeScaleFactor) / Math.pow(depth, 0.75 * sinTilt);
+          rawY = riderY - (dy * safeScaleFactor * cosTiltHalf) / depth;
+        } else {
+          rawX = centerX + dx * safeScaleFactor;
+          rawY = riderY - dy * safeScaleFactor * (1.0 - 0.25 * sinTilt);
+        }
+      } else {
+        rawX = centerX + dx * safeScaleFactor;
+        rawY = centerY - dy * safeScaleFactor;
+      }
 
       if (!Number.isFinite(rawX) || !Number.isFinite(rawY)) continue;
 
@@ -163,7 +184,7 @@ export class SpatialTransformationEngine {
           rawY <= height + padding;
       } else {
         const dx2 = rawX - centerX;
-        const dy2 = rawY - centerY;
+        const dy2 = rawY - (is3D ? riderY : centerY);
         isInside = dx2 * dx2 + dy2 * dy2 <= outerRadiusSq;
       }
 
@@ -221,6 +242,9 @@ export class SpatialTransformationEngine {
               safeScaleFactor,
               centerX,
               centerY,
+              is3D,
+              riderY,
+              tiltDeg
             );
             if (Number.isFinite(p.x) && Number.isFinite(p.y)) {
               screenPoints.push(p);
@@ -303,6 +327,9 @@ export class SpatialTransformationEngine {
     scaleFactor: number,
     centerX: number,
     centerY: number,
+    is3D: boolean = false,
+    riderY: number = centerY,
+    tiltDeg: number = 45
   ): ScreenPoint {
     const distance = GeoMath.calculateDistance(currentLocation, point);
     const absoluteBearing = GeoMath.calculateBearing(currentLocation, point);
@@ -312,8 +339,25 @@ export class SpatialTransformationEngine {
     const dx = distance * Math.sin(relativeBearingRad);
     const dy = distance * Math.cos(relativeBearingRad);
 
-    const x = Math.round(centerX + dx * scaleFactor);
-    const y = Math.round(centerY - dy * scaleFactor);
+    let x: number;
+    let y: number;
+
+    if (is3D && tiltDeg > 0) {
+      const tiltRad = (tiltDeg * Math.PI) / 180;
+      const sinTilt = Math.sin(tiltRad);
+      const cosTiltHalf = Math.cos(tiltRad * 0.5);
+      if (dy >= 0) {
+        const depth = 1.0 + (dy / 40.0) * sinTilt;
+        x = Math.round(centerX + (dx * scaleFactor) / Math.pow(depth, 0.75 * sinTilt));
+        y = Math.round(riderY - (dy * scaleFactor * cosTiltHalf) / depth);
+      } else {
+        x = Math.round(centerX + dx * scaleFactor);
+        y = Math.round(riderY - dy * scaleFactor * (1.0 - 0.25 * sinTilt));
+      }
+    } else {
+      x = Math.round(centerX + dx * scaleFactor);
+      y = Math.round(centerY - dy * scaleFactor);
+    }
 
     return { x, y };
   }
