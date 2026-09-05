@@ -1,6 +1,7 @@
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import type { LatLng, RoadIntersection, RouteInfo, RouteStep, ManeuverType, LaneIndicator } from '$lib/engine/types';
+import { checkRouteRateLimit } from '$lib/server/RateLimiter';
 // Server-side protected Google Routes API Key (from .env)
 const SERVER_GOOGLE_API_KEY = (process.env.GOOGLE_ROUTES_API_KEY || '').trim();
 
@@ -546,9 +547,14 @@ async function fetchOsrmRoute(
   };
 }
 
-export const POST: RequestHandler = async ({ request }) => {
+export const POST: RequestHandler = async (event) => {
+  const rateLimit = checkRouteRateLimit(event);
+  if (!rateLimit.allowed && rateLimit.response) {
+    return rateLimit.response;
+  }
+
   try {
-    const payload = await request.json();
+    const payload = await event.request.json();
     const { origin, destination, heading, originNameHint, destNameHint, provider, travelMode, waypoints } = payload;
 
     if (!origin || !destination) {

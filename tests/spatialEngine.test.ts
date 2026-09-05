@@ -19,18 +19,18 @@ describe('SpatialTransformationEngine Tests', () => {
     showTurnByTurn: true
   };
 
-  it('testTransformationCenter - should map origin node to (120, 120)', () => {
+  it('testTransformationCenter - should map origin node to vehicle base (120, 154)', () => {
     const current: LatLng = { lat: 0.0, lng: 0.0 };
     const nodes: LatLng[] = [{ lat: 0.0, lng: 0.0 }];
     const result = engine.transform(current, nodes, 0, defaultConfig);
 
     assert.equal(result.binaryData.length, 2);
     assert.equal(result.binaryData[0], 120);
-    assert.equal(result.binaryData[1], 120);
+    assert.equal(result.binaryData[1], 154);
     assert.equal(result.visiblePointsCount, 1);
   });
 
-  it('testTransformationNorth - should map 10m North node straight UP (Y < 120)', () => {
+  it('testTransformationNorth - should map 10m North node straight UP (Y < 154)', () => {
     const current: LatLng = { lat: 0.0, lng: 0.0 };
     const northNode: LatLng = { lat: 0.00008983, lng: 0.0 };
     const result = engine.transform(current, [northNode], 0, defaultConfig);
@@ -38,7 +38,7 @@ describe('SpatialTransformationEngine Tests', () => {
     assert.equal(result.binaryData.length, 2);
     assert.equal(result.binaryData[0], 120);
     const y = result.binaryData[1];
-    assert.ok(y < 120, `Y (${y}) should be less than 120 (straight UP)`);
+    assert.ok(y < 154, `Y (${y}) should be less than 154 (straight UP)`);
   });
 
   it('testTruncation - should clip distant points outside HUD radius', () => {
@@ -57,7 +57,7 @@ describe('SpatialTransformationEngine Tests', () => {
 
     assert.equal(result.binaryData.length, 2);
     assert.equal(result.binaryData[0], 120);
-    assert.ok(result.binaryData[1] < 120, `Y (${result.binaryData[1]}) should be less than 120`);
+    assert.ok(result.binaryData[1] < 154, `Y (${result.binaryData[1]}) should be less than 154`);
   });
 
   it('testGhostRoadsOnlyFromRealIntersections - should only generate branches for actual OSM intersections', () => {
@@ -149,14 +149,28 @@ describe('UrlResolver Tests', () => {
   });
 
   it('should resolve short maps.app.goo.gl URL via unshortener', async () => {
-    const shortUrl = 'https://maps.app.goo.gl/MRM57rXU3Rcdq7f69?g_st=ac';
-    const result = await resolver.resolve(shortUrl);
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async () =>
+      new Response(
+        JSON.stringify({
+          requested_url: 'https://maps.app.goo.gl/MRM57rXU3Rcdq7f69',
+          resolved_url: 'https://www.google.com/maps/dir/-6.1721194,106.8159864/-6.416505,106.8424098'
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )) as any;
 
-    assert.ok(result);
-    assert.equal(result?.type, 'coordinates');
-    if (result && result.type === 'coordinates') {
-      assert.equal(result.latLng.lat, -6.416505);
-      assert.equal(result.latLng.lng, 106.8424098);
+    try {
+      const shortUrl = 'https://maps.app.goo.gl/MRM57rXU3Rcdq7f69?g_st=ac';
+      const result = await resolver.resolve(shortUrl);
+
+      assert.ok(result);
+      assert.equal(result?.type, 'coordinates');
+      if (result && result.type === 'coordinates') {
+        assert.equal(result.latLng.lat, -6.416505);
+        assert.equal(result.latLng.lng, 106.8424098);
+      }
+    } finally {
+      globalThis.fetch = origFetch;
     }
   });
 

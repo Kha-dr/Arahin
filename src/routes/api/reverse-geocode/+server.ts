@@ -1,9 +1,16 @@
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
+import { checkReverseGeocodeRateLimit } from '$lib/server/RateLimiter';
 
 const reverseGeocodeCache = new Map<string, string>();
 
-export const GET: RequestHandler = async ({ url }) => {
+export const GET: RequestHandler = async (event) => {
+  const rateLimit = checkReverseGeocodeRateLimit(event);
+  if (!rateLimit.allowed && rateLimit.response) {
+    return rateLimit.response;
+  }
+
+  const { url } = event;
   const latStr = url.searchParams.get('lat');
   const lngStr = url.searchParams.get('lng');
 

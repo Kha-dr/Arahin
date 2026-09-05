@@ -1,9 +1,16 @@
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
+import { checkGeocodeRateLimit } from '$lib/server/RateLimiter';
 
 const geocodeCache = new Map<string, any>();
 
-export const GET: RequestHandler = async ({ url }) => {
+export const GET: RequestHandler = async (event) => {
+  const rateLimit = checkGeocodeRateLimit(event);
+  if (!rateLimit.allowed && rateLimit.response) {
+    return rateLimit.response;
+  }
+
+  const { url } = event;
   const q = url.searchParams.get('q');
   if (!q) {
     return json({ error: 'Query parameter q is required' }, { status: 400 });
