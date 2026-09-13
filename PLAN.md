@@ -161,7 +161,7 @@ For commercial products, customers will not plug USB cables into a computer to u
 - [ ] **PlatformIO Multi-Target Build**:
   - `[env:community]`: Builds plaintext binary for standard open-source DevKits.
   - `[env:pro]`: Builds signed binary with `CONFIG_SECURE_BOOT_V2_ENABLED=y` and `CONFIG_SECURE_FLASH_ENC_ENABLED=y`.
-- [ ] **Dual OTA Partition Table**: Configure partition table (`partitions_two_ota.csv`) with `app0` and `app1` partitions for wireless BLE updates.
+- [x] **Dual OTA Partition Table**: Configure partition table (`partitions_two_ota.csv`) with `app0` and `app1` fail-safe slots for wireless BLE updates.
 - [ ] **12V Transient Surge Protection**: Verify PCB includes `SMAJ24A` TVS diode + reverse Schottky protection + TI `LM5008` / `TPS5430` automotive buck converter.
 - [ ] **Waterproofing & Anti-Fogging**: Confirm IP67 enclosure seal + Gore-Tex acoustic/breathing vent membrane.
 - [ ] **Sunlight Readability**: Use $\ge 800\text{ nit}$ optically bonded display (GC9A01 circular or ST7789 rectangular).

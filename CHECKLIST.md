@@ -82,9 +82,11 @@ This document is the **single source of truth master checklist** consolidating a
   - [ ] **Pro Tier**: Google Routes v2 with live traffic, 5 optical color themes (Amber Night-Vision, Emerald, Cyan, Monokai), real road intersections, Look-Ahead scrub mode, Bike Computer dashboard
   - [ ] **DIY Custom API Key**: Input field in settings allowing free makers to use their personal Google Maps API key
 - [ ] **Wireless BLE OTA Updates** (`BleOtaService.ts`)
-  - [ ] Configure ESP32 dual partition table (`partitions_two_ota.csv`) with `app0` and `app1`
+  - [x] Configure ESP32 dual partition table (`partitions_two_ota.csv`) with `app0` and `app1` fail-safe slots
+  - [x] Implement real-time animated OTA progress screen (`HudRenderer::renderOtaScreen`) with safety warnings
+  - [x] Implement BLE OTA packet receiver & Arduino `Update.h` integration in `BleGattServer`
   - [ ] PWA version check comparing ESP32 `FwMajor.FwMinor.FwPatch` against `/firmware/manifest.json`
-  - [ ] 1-click wireless OTA update flow over Web Bluetooth directly from phone (~30–45s update time)
+  - [ ] 1-click wireless OTA update flow over Web Bluetooth directly from phone (`BleOtaService.ts`)
 
 ---
 
