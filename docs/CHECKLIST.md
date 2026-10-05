@@ -133,6 +133,7 @@ _(Full Architectural Spec: [`docs/KILAS_UI_UX_SPEC.md`](file:///C:/Users/abdka/D
 ---
 
 ## ⚡ Phase 3: Motorcycle Electrical & Physical Hardware Engineering
+*(Full Engineering Plan & Custom PCB Specs: [`docs/HARDWARE_PLAN.md`](file:///C:/Users/abdka/Development/Arahin/docs/HARDWARE_PLAN.md))*
 
 - [ ] **12V Automotive Transient Surge Protection**
   - [ ] PCB design includes `SMAJ24A` TVS diode across 12V input (clamps 40V–60V stator load-dump spikes)

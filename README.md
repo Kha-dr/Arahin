@@ -59,6 +59,7 @@ Arahin/
 ├── docs/                      # Architectural specifications & master roadmaps
 │   ├── archify/               # Interactive Archify HTML & JSON architecture diagram
 │   ├── KILAS_UI_UX_SPEC.md    # Kilas HUD UI/UX specification & wireframes
+│   ├── HARDWARE_PLAN.md       # Motorcycle electrical, custom PCB & optics plan
 │   ├── CHECKLIST.md           # Master implementation roadmap (Phases 1 - 5)
 │   ├── PLAN.md                # Hardware & backend integration plan
 │   └── CAPACITOR_PLAN.md      # Mobile native app publishing plan
