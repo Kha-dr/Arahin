@@ -169,6 +169,7 @@ For commercial products, customers will not plug USB cables into a computer to u
 
 ### A. Hardware & Silicon Checklist (`hardware/esp32/`)
 
+- [ ] **Custom 36mm Round PCB Design (Kilas Pro Hardware)**: Design 4-layer circular PCB with ESP32-S3-WROOM-1-N16R8, onboard TI TPS5430 12V buck, `SMAJ24A` TVS diode, 12V voltage divider, and 4-pin waterproof M8 connector for external GNSS.
 - [ ] **Factory Provisioning Script**: Create `hardware/esp32/scripts/provision_factory.py` to automate key generation and eFuse burning on COM ports.
 - [ ] **PlatformIO Multi-Target Build**:
   - `[env:community]`: Builds plaintext binary for standard open-source DevKits.

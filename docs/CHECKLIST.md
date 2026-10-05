@@ -135,6 +135,14 @@ _(Full Architectural Spec: [`docs/KILAS_UI_UX_SPEC.md`](file:///C:/Users/abdka/D
 ## ⚡ Phase 3: Motorcycle Electrical & Physical Hardware Engineering
 *(Full Engineering Plan & Custom PCB Specs: [`docs/HARDWARE_PLAN.md`](file:///C:/Users/abdka/Development/Arahin/docs/HARDWARE_PLAN.md))*
 
+- [ ] **Custom 36mm Circular PCB Design & SMT Assembly (Track B - Kilas Pro Hardware)**:
+  - [ ] Draw 36mm round 4-layer PCB schematic in KiCAD / EasyEDA matching 1.28" GC9A01 circular bezel
+  - [ ] ESP32-S3-WROOM-1-N16R8 module layout with optimized RF antenna clearance
+  - [ ] Integrated TI `TPS5430` / `LM5008` 12V $\rightarrow$ 3.3V DC-DC buck converter
+  - [ ] Integrated `SMAJ24A` 400W TVS diode & `SS34` reverse-polarity Schottky protection
+  - [ ] Precision $100\text{k}\Omega / 10\text{k}\Omega$ ADC voltage divider on `GPIO 1` for 12V accu monitoring
+  - [ ] Dedicated 4-pin waterproof M8 aviation connector for external separate 10Hz GNSS module (Beitian BN-220 / Matek SAM-M10Q)
+  - [ ] Generate Gerber, drill, BOM, and CPL pick-and-place files for JLCPCB / PCBWay SMT assembly
 - [ ] **12V Automotive Transient Surge Protection**
   - [ ] PCB design includes `SMAJ24A` TVS diode across 12V input (clamps 40V–60V stator load-dump spikes)
   - [ ] Reverse polarity protection Schottky diode
