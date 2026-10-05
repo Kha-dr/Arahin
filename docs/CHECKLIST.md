@@ -33,9 +33,11 @@ This document is the **single source of truth master checklist** consolidating a
 ---
 
 ## 🌲 Phase 1.5: Kilas Standalone Mode, 3-Screen Carousel, Options & Adaptive Logging
-*(Full Architectural Spec: [`docs/KILAS_UI_UX_SPEC.md`](file:///C:/Users/abdka/Development/Arahin/docs/KILAS_UI_UX_SPEC.md))*
+
+_(Full Architectural Spec: [`docs/KILAS_UI_UX_SPEC.md`](file:///C:/Users/abdka/Development/Arahin/docs/KILAS_UI_UX_SPEC.md))_
 
 ### 📦 Phase 1.5A: ESP32 3-Screen Carousel & Options UI (Status: COMPLETE ✅)
+
 - [x] **Standby Screen Affordance** ([`HudRenderer.cpp`](file:///C:/Users/abdka/Development/Arahin/hardware/esp32/src/HudRenderer.cpp)):
   - [x] Add touch affordance badge `[▲ SWIPE UP: OFFLINE TRACKS]` and pulsing indicator on Standby/Pairing screen.
 - [x] **Telemetry Dashboard Dual Battery** ([`HudRenderer.cpp`](file:///C:/Users/abdka/Development/Arahin/hardware/esp32/src/HudRenderer.cpp), [`PacketParser.h`](file:///C:/Users/abdka/Development/Arahin/hardware/esp32/src/PacketParser.h), [`spatialStore.ts`](file:///C:/Users/abdka/Development/Arahin/src/lib/stores/spatialStore.ts)):
@@ -57,6 +59,7 @@ This document is the **single source of truth master checklist** consolidating a
 ---
 
 ### 📦 Phase 1.5B: Adaptive Deadband GPS Logger & Storage Engine (Status: COMPLETE ✅)
+
 - [x] **Zero-Dependency GPX File Import** ([`RoutesService.ts`](file:///C:/Users/abdka/Development/Arahin/src/lib/services/RoutesService.ts), [`GpxParser.ts`](file:///C:/Users/abdka/Development/Arahin/src/lib/engine/GpxParser.ts))
   - [x] 15-line native browser `DOMParser` extracts `<trkpt>` track coordinates into 3D HUD vectors
   - [x] File picker `[📂 GPX]` in search bar ([`DestinationSearch.svelte`](file:///C:/Users/abdka/Development/Arahin/src/lib/components/DestinationSearch.svelte))
@@ -79,6 +82,7 @@ This document is the **single source of truth master checklist** consolidating a
 ---
 
 ### 📦 Phase 1.5C: Standalone On-Device Track Follower Mode (Status: COMPLETE ✅)
+
 - [x] **On-Device Track Selection Menu** (`hardware/esp32/src/KilasArahin.cpp`, [`HudRenderer.cpp`](file:///C:/Users/abdka/Development/Arahin/hardware/esp32/src/HudRenderer.cpp)):
   - [x] Scrollable track list rendered on screen (reads `/tracks/` directory).
   - [x] Select track via rotary click, touch tap, or button to start phone-free ride.
@@ -89,6 +93,7 @@ This document is the **single source of truth master checklist** consolidating a
 ---
 
 ### 📦 Phase 1.5D: Companion PWA BLE Sync & UI Mirroring (Status: COMPLETE ✅)
+
 - [x] **Track Upload to Device** ([`BlePacketProtocol.ts`](file:///C:/Users/abdka/Development/Arahin/src/lib/engine/BlePacketProtocol.ts), [`BleService.ts`](file:///C:/Users/abdka/Development/Arahin/src/lib/services/BleService.ts)):
   - [x] Stream pre-baked route polylines ($\le 16\text{ KB}$) from PWA to ESP32 Flash over BLE (`0xFD` Opcode on `CONTROL_CHAR`).
   - [x] 1-tap `[⚡ Sync HUD]` button in Saved Routes modal with percentage progress animation.
