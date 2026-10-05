@@ -153,10 +153,24 @@ This document is the **single source of truth master checklist** consolidating a
 - [ ] **Hardware Descriptor Handshake Gating** ([`BleService.ts`](file:///C:/Users/abdka/Development/Arahin/src/lib/services/BleService.ts))
   - [ ] Parse `FeatureFlags` byte from Descriptor packet (`0xAA`) on Bluetooth connection
   - [ ] Set `isProHardware` state dynamically in `spatialStore.ts`
-- [ ] **Two-Tier UI & Feature Enforcement** ([`DisplaySettingsModal.svelte`](file:///C:/Users/abdka/Development/Arahin/src/lib/components/DisplaySettingsModal.svelte))
-  - [ ] **Community Tier**: Free OSRM routing, default Monochrome/White theme, main route polyline
-  - [ ] **Pro Tier**: Google Routes v2 with live traffic, 5 optical color themes (Amber Night-Vision, Emerald, Cyan, Monokai), real road intersections, Look-Ahead scrub mode, Bike Computer dashboard
-  - [ ] **DIY Custom API Key**: Input field in settings allowing free makers to use their personal Google Maps API key
+- [ ] **Two-Tier UI & Feature Enforcement** ([`DisplaySettingsModal.svelte`](file:///C:/Users/abdka/Development/Arahin/src/lib/components/DisplaySettingsModal.svelte), [`SavedRoutesModal.svelte`](file:///C:/Users/abdka/Development/Arahin/src/lib/components/SavedRoutesModal.svelte))
+  - [ ] **Community Tier (Free / DIY Open Source)**:
+    - [ ] Free OSRM routing backend (zero server cost to maintainer)
+    - [ ] Default Minimalist Monochrome / White theme
+    - [ ] Core 3D perspective route polyline & standard turn-by-turn countdown
+    - [ ] Live tethered single-route navigation (phone connected)
+    - [ ] Basic digital speedometer & trip distance zeroing
+    - [ ] DIY Custom API Key: Input field allowing makers to use their personal Google Maps API key
+  - [ ] **Pro Tier (Genuine Kilas Hardware Exclusives)**:
+    - [ ] Managed Google Routes v2 with live motorcycle traffic prediction
+    - [ ] All 5 Optical Color Themes (Neon Cyberpunk, Solar Amber, Forest Green, Stealth Crimson, Minimalist Mono)
+    - [ ] Real OSM road intersection cross-street branches
+    - [ ] Scale-Aware Look-Ahead route scrub mode (50m–1500m forward inspection)
+    - [ ] 🛰️ **Standalone Phone-Free Trail Follower**: Autonomous 10Hz GNSS vector navigation without phone connection
+    - [ ] ⏱️ **Adaptive Deadband GPS Logger**: 110h+ flash ride recording with 1-click Fast BLE Sync (`Opcode 0xFE`) & Strava export
+    - [ ] ⚡ **12V Motorcycle Accu & Dual-Battery Readout**: Real-time motorcycle accumulator voltage + dual-battery monitoring
+    - [ ] 📊 **2x2 Telemetry Dashboard Screen**: Dedicated bike computer carousel screen (Trip Dist, Ride Time, Accu Volts, Avg Speed)
+    - [ ] 📁 **Multi-Track On-Device Manager**: LittleFS `/tracks/` storage menu with multi-route BLE upload (`Opcode 0xFD`)
 - [ ] **Wireless BLE OTA Updates** (`BleOtaService.ts`)
   - [x] Configure ESP32 dual partition table (`partitions_two_ota.csv`) with `app0` and `app1` fail-safe slots
   - [x] Implement real-time animated OTA progress screen (`HudRenderer::renderOtaScreen`) with safety warnings
