@@ -170,10 +170,10 @@ For commercial products, customers will not plug USB cables into a computer to u
 - [x] **Sliding-Window API Rate Limiter**: Active on `/api/route`, `/api/geocode`, and `/api/reverse-geocode` ([`RateLimiter.ts`](file:///C:/Users/abdka/Development/Arahin/src/lib/server/RateLimiter.ts)).
 - [x] **Routing Timeouts & Fallbacks**: 8s timeout with automatic OSRM/Nominatim failover ([`RoutesService.ts`](file:///C:/Users/abdka/Development/Arahin/src/lib/services/RoutesService.ts)).
 - [ ] **Hardware Descriptor Gating (`0xAA`)**: Parse `FeatureFlags` in `BleService.ts` to automatically set `isProHardware`.
-- [ ] **Graceful UI Adaptation**:
-  - Unlocks 5 optical themes and real intersection side-streets on Pro hardware.
-  - Defaults to free OSRM and single monochrome theme on Community hardware.
-  - Optional custom Google Maps API key field for DIY makers.
+- [ ] **Graceful UI Adaptation (Two-Tier Enforcement)**:
+  - **Pro Hardware Exclusives**: Unlocks Google Routes v2 + Traffic, 5 Optical Color Themes, Real OSM Intersections, Look-Ahead Scrubbing, Standalone 10Hz GNSS Trail Follower, Adaptive Deadband 16B Logger + 0xFE Sync, and Multi-Track LittleFS Manager.
+  - **Community Hardware**: Defaults to free OSRM routing, Minimalist Monochrome White theme, live tethered navigation, basic speedometer, 12V Accu Voltage & Dual Battery readout, and 2x2 Telemetry Dashboard.
+  - **Custom API Key**: Input field allowing DIY makers to supply their personal Google Maps API key.
 - [ ] **Wireless BLE OTA Updater**: Implement `BleOtaService.ts` in PWA to push firmware updates wirelessly over Web Bluetooth.
 
 ### C. Server & Deployment Checklist
