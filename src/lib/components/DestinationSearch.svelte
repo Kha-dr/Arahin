@@ -4,11 +4,13 @@
     telemetry,
     isLoadingRoute,
     routeError,
-    resolveAndLoadRoute
+    resolveAndLoadRoute,
+    loadGpxRoute
   } from '../stores/spatialStore';
   import { t } from '../stores/localeStore';
 
   let inputQuery = '';
+  let fileInputElement: HTMLInputElement;
 
   async function handleSearch() {
     if (!inputQuery.trim()) return;
@@ -25,6 +27,30 @@
       }
     } catch (err) {
       console.warn('Clipboard read permission denied or unavailable:', err);
+    }
+  }
+
+  async function handleGpxFileSelect(event: Event) {
+    const target = event.target as HTMLInputElement;
+    if (target.files && target.files.length > 0) {
+      const file = target.files[0];
+      try {
+        const text = await file.text();
+        const success = loadGpxRoute(text, file.name);
+        if (success) {
+          inputQuery = file.name.replace(/\.gpx$/i, '');
+        }
+      } catch (err) {
+        console.warn('Could not read GPX file:', err);
+      }
+      // Reset input value so same file can be selected again
+      target.value = '';
+    }
+  }
+
+  function triggerGpxUpload() {
+    if (fileInputElement) {
+      fileInputElement.click();
     }
   }
 
@@ -46,6 +72,15 @@
 </script>
 
 <div class="m3-search-section">
+  <!-- Hidden File Input for GPX Upload -->
+  <input
+    type="file"
+    accept=".gpx,application/gpx+xml,text/xml"
+    bind:this={fileInputElement}
+    on:change={handleGpxFileSelect}
+    style="display: none;"
+  />
+
   <!-- M3 Search Bar -->
   <form class="m3-search-bar" on:submit|preventDefault={handleSearch}>
     <span class="material-symbols-outlined search-icon">search</span>
@@ -76,6 +111,16 @@
     >
       <span class="material-symbols-outlined">content_paste</span>
       <span class="btn-text">{$t.app.paste}</span>
+    </button>
+
+    <button
+      type="button"
+      class="m3-tonal-button"
+      on:click={triggerGpxUpload}
+      title="Import GPX Trail"
+    >
+      <span class="material-symbols-outlined">upload_file</span>
+      <span class="btn-text">GPX</span>
     </button>
 
     <button

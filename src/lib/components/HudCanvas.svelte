@@ -53,10 +53,17 @@
         if ($isLookAheadMode || $lookAheadOffset > 0) {
           stepLookAhead(isSwipeUp);
         } else {
-          hudConfig.update((c) => ({
-            ...c,
-            dashboardMode: isSwipeUp ? 'bike_computer' : 'hud'
-          }));
+          hudConfig.update((c) => {
+            let nextMode: 'hud' | 'bike_computer' | 'options' = c.dashboardMode || 'hud';
+            if (isSwipeUp) {
+              if (nextMode === 'hud') nextMode = 'bike_computer';
+              else if (nextMode === 'bike_computer') nextMode = 'options';
+            } else {
+              if (nextMode === 'options') nextMode = 'bike_computer';
+              else if (nextMode === 'bike_computer') nextMode = 'hud';
+            }
+            return { ...c, dashboardMode: nextMode };
+          });
         }
       }
     }
@@ -371,20 +378,26 @@
         ctx.restore();
       }
 
-      // Top Header: Clock (Left) + Battery / Voltmeter (Right)
-      ctx.font = `700 ${Math.max(10, Math.round(radius * 0.14))}px monospace`;
+      // Top Header: Clock (Left) + BLE status (Center) + Dual Battery (Right)
+      ctx.font = `700 ${Math.max(9, Math.round(radius * 0.11))}px monospace`;
       ctx.textAlign = 'left';
       ctx.fillStyle = '#94a3b8';
-      ctx.fillText(getClockTime(), centerX - radius * 0.65, centerY - radius * 0.58);
+      ctx.fillText(getClockTime(), centerX - radius * 0.68, centerY - radius * 0.58);
 
+      // Center: BLE Connection Status Icon
+      ctx.textAlign = 'center';
+      ctx.fillStyle = palette.accent;
+      ctx.fillText('ᛒ', centerX - radius * 0.05, centerY - radius * 0.58);
+
+      // Right: Dual Battery Meters (Phone % + Kilas HUD %)
       ctx.textAlign = 'right';
       if ($activeAccuVoltage !== null) {
         const v = $activeAccuVoltage;
         ctx.fillStyle = v >= 12.4 && v <= 14.8 ? '#00e676' : (v < 11.8 || v > 15.0 ? '#ef4444' : '#f59e0b');
-        ctx.fillText(`⚡ ${v.toFixed(1)}V`, centerX + radius * 0.65, centerY - radius * 0.58);
+        ctx.fillText(`⚡ ${v.toFixed(1)}V`, centerX + radius * 0.68, centerY - radius * 0.58);
       } else {
         ctx.fillStyle = palette.accent;
-        ctx.fillText(`📱 ${$deviceBattery.level}%`, centerX + radius * 0.65, centerY - radius * 0.58);
+        ctx.fillText(`📱${$deviceBattery.level}% 🔋100%`, centerX + radius * 0.68, centerY - radius * 0.58);
       }
 
       // Center: Speed (Moving) vs Large Digital Clock (Parked / Standby)
@@ -421,6 +434,84 @@
       const timeStr = formatElapsed($tripStats.elapsedTimeSeconds);
       ctx.fillText(`TRIP: ${tripKm} KM`, centerX, centerY + radius * 0.52);
       ctx.fillText(`TIME: ${timeStr}`, centerX, centerY + radius * 0.70);
+
+      ctx.restore();
+      ctx.restore();
+      return;
+    }
+
+    // =========================================================================
+    // OPTIONS SCREEN MODE (ESP32 MIRRORING)
+    // =========================================================================
+    if (config.dashboardMode === 'options') {
+      const activeThemeKey: HudColorTheme = config.colorTheme || 'white';
+      const palette = HUD_COLOR_PALETTES[activeThemeKey] || HUD_COLOR_PALETTES.white;
+
+      ctx.save();
+      if (!isCube) {
+        ctx.beginPath();
+        ctx.arc(centerX, centerY, radius, 0, Math.PI * 2);
+        ctx.fillStyle = HUD_THEME.BG_COLOR;
+        ctx.fill();
+        ctx.strokeStyle = palette.accent;
+        ctx.lineWidth = HUD_THEME.BEZEL_STROKE_WIDTH;
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.arc(centerX, centerY, Math.max(1, radius - 1), 0, Math.PI * 2);
+        ctx.clip();
+      } else {
+        ctx.beginPath();
+        ctx.rect(4, 4, displayW - 8, displayH - 8);
+        ctx.fillStyle = HUD_THEME.BG_COLOR;
+        ctx.fill();
+        ctx.strokeStyle = palette.accent;
+        ctx.lineWidth = HUD_THEME.BEZEL_STROKE_WIDTH;
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.rect(5, 5, Math.max(1, displayW - 10), Math.max(1, displayH - 10));
+        ctx.clip();
+      }
+
+      // Title
+      ctx.font = `900 ${Math.max(11, Math.round(radius * 0.15))}px monospace`;
+      ctx.textAlign = 'center';
+      ctx.fillStyle = palette.accent;
+      ctx.fillText('ARAHIN OPTIONS', centerX, centerY - radius * 0.65);
+
+      // Options Rows
+      const rowY0 = centerY - radius * 0.35;
+      const rowY1 = centerY - radius * 0.12;
+      const rowY2 = centerY + radius * 0.12;
+      const rowY3 = centerY + radius * 0.35;
+      const rowH = Math.max(18, Math.round(radius * 0.18));
+
+      const drawOptionRow = (y: number, title: string, val: string, isAccent = false) => {
+        ctx.strokeStyle = isAccent ? '#f59e0b' : '#334155';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(centerX - radius * 0.72, y - rowH / 2, radius * 1.44, rowH);
+
+        ctx.font = `700 ${Math.max(8, Math.round(radius * 0.10))}px monospace`;
+        ctx.textAlign = 'left';
+        ctx.fillStyle = '#f8fafc';
+        ctx.fillText(title, centerX - radius * 0.65, y + 3);
+
+        ctx.textAlign = 'right';
+        ctx.fillStyle = isAccent ? '#f59e0b' : palette.accent;
+        ctx.fillText(val, centerX + radius * 0.65, y + 3);
+      };
+
+      drawOptionRow(rowY0, 'BRIGHTNESS', `[ ${config.brightness || 100}% ]`);
+      drawOptionRow(rowY1, 'UNPAIR BLE', '(DISCONNECT)');
+      drawOptionRow(rowY2, 'RESET & WIPE', '(CLEAR...)', true);
+      drawOptionRow(rowY3, 'ABOUT & LEGAL', '(v1.4.0)');
+
+      // Footer
+      ctx.font = `600 ${Math.max(8, Math.round(radius * 0.09))}px monospace`;
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#64748b';
+      ctx.fillText('v BACK TO DASHBOARD', centerX, centerY + radius * 0.72);
 
       ctx.restore();
       ctx.restore();
@@ -1100,11 +1191,15 @@
     <div class="header-top-row">
       <div class="header-left">
         <span class="m3-card-title">
-          {$hudConfig.dashboardMode === 'bike_computer'
-            ? 'Standby Bike Computer'
-            : ($hudConfig.navigationMode === 'compass' ? 'Off-Road Compass' : (isDummyPreview ? $t.hud.opticsPreview : $t.hud.vectorPreview))}
+          {$hudConfig.dashboardMode === 'options'
+            ? 'ESP32 Options Screen'
+            : ($hudConfig.dashboardMode === 'bike_computer'
+              ? 'Standby Bike Computer'
+              : ($hudConfig.navigationMode === 'compass' ? 'Off-Road Compass' : (isDummyPreview ? $t.hud.opticsPreview : $t.hud.vectorPreview)))}
         </span>
-        {#if $hudConfig.dashboardMode === 'bike_computer'}
+        {#if $hudConfig.dashboardMode === 'options'}
+          <span class="ghost-badge options-mode-badge">OPTIONS</span>
+        {:else if $hudConfig.dashboardMode === 'bike_computer'}
           <span class="ghost-badge dashboard-badge">DASHBOARD</span>
         {:else if $hudConfig.navigationMode === 'compass'}
           <span class="ghost-badge compass-mode-badge">OFF-ROAD</span>
@@ -1121,14 +1216,20 @@
         {/if}
       </div>
 
-      <!-- Quick Dashboard / Bike Computer Toggle Button aligned with HUD Title -->
+      <!-- Quick Dashboard / Carousel Toggle Button aligned with HUD Title -->
       <button
-        class="m3-icon-button bike-comp-btn {$hudConfig.dashboardMode === 'bike_computer' ? 'active-dash-btn' : ''}"
-        on:click={() => hudConfig.update((c) => ({ ...c, dashboardMode: c.dashboardMode === 'bike_computer' ? 'hud' : 'bike_computer' }))}
-        title={$hudConfig.dashboardMode === 'bike_computer' ? 'Switch to Navigation HUD' : 'Switch to Bike Computer'}
+        class="m3-icon-button bike-comp-btn {$hudConfig.dashboardMode === 'bike_computer' || $hudConfig.dashboardMode === 'options' ? 'active-dash-btn' : ''}"
+        on:click={() => hudConfig.update((c) => {
+          let next = 'hud';
+          if (c.dashboardMode === 'hud' || !c.dashboardMode) next = 'bike_computer';
+          else if (c.dashboardMode === 'bike_computer') next = 'options';
+          else if (c.dashboardMode === 'options') next = 'hud';
+          return { ...c, dashboardMode: next as any };
+        })}
+        title={$hudConfig.dashboardMode === 'options' ? 'Switch to Navigation HUD' : ($hudConfig.dashboardMode === 'bike_computer' ? 'Switch to Options Screen' : 'Switch to Bike Computer')}
       >
         <span class="material-symbols-outlined live-icon">
-          {$hudConfig.dashboardMode === 'bike_computer' ? 'navigation' : 'speed'}
+          {$hudConfig.dashboardMode === 'options' ? 'tune' : ($hudConfig.dashboardMode === 'bike_computer' ? 'speed' : 'navigation')}
         </span>
       </button>
     </div>
@@ -1177,7 +1278,7 @@
     {/if}
 
     <!-- Unified Single Parent Container [roadname \n arrow] taking ~20% of bottom HUD -->
-    {#if $hudConfig.dashboardMode !== 'bike_computer'}
+    {#if $hudConfig.dashboardMode !== 'bike_computer' && $hudConfig.dashboardMode !== 'options'}
       {#if $hudConfig.navigationMode === 'compass'}
         {#if $currentRoute && $currentRoute.destination && $telemetry.currentLocation}
           <div
@@ -1238,7 +1339,20 @@
   </div>
 
   <div class="m3-chip-row">
-    {#if $hudConfig.dashboardMode === 'bike_computer'}
+    {#if $hudConfig.dashboardMode === 'options'}
+      <span class="m3-assist-chip">
+        <span class="material-symbols-outlined chip-icon">light_mode</span>
+        Brightness: {$hudConfig.brightness || 100}%
+      </span>
+      <span class="m3-assist-chip">
+        <span class="material-symbols-outlined chip-icon">info</span>
+        Firmware: v1.4.0 (OTA Pro)
+      </span>
+      <button class="m3-assist-chip" on:click={() => hudConfig.update((c) => ({ ...c, dashboardMode: 'hud' }))}>
+        <span class="material-symbols-outlined chip-icon">arrow_back</span>
+        Return to HUD
+      </button>
+    {:else if $hudConfig.dashboardMode === 'bike_computer'}
       <button class="m3-assist-chip reset-trip-chip" on:click={resetTripStats} title="Reset Trip Odometer">
         <span class="material-symbols-outlined chip-icon">restart_alt</span>
         Reset Trip

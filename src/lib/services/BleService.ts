@@ -441,6 +441,116 @@ export class BleService {
   }
 
   /**
+   * Transmits live Telemetry & Battery state to the ESP32 display.
+   */
+  async sendTelemetrySync(data: Parameters<typeof BlePacketProtocol.encodeTelemetrySync>[0]): Promise<boolean> {
+    const packet = BlePacketProtocol.encodeTelemetrySync(data);
+    return await this.sendControlCommand(packet);
+  }
+
+  /**
+   * Streams a route polyline to the ESP32 SPI Flash `/tracks/` directory over BLE for standalone phone-free riding.
+   */
+  async uploadTrack(
+    route: { name?: string; summary?: string; points: Array<{ lat: number; lng: number }>; distanceMeters?: number },
+    onProgress?: (pct: number) => void
+  ): Promise<boolean> {
+    if (!this.server?.connected || !this.controlChar || !route.points || route.points.length === 0) {
+      return false;
+    }
+
+    const routeName = (route.name || route.summary || 'Standalone Track').slice(0, 31);
+    const routeId = Math.floor(Math.random() * 60000) + 1;
+    const totalDist = route.distanceMeters || 0;
+    const totalPts = route.points.length;
+
+    // 1. Send Track Header (0xFD 0x01)
+    const headerPacket = BlePacketProtocol.encodeTrackUploadHeader(routeId, routeName, totalDist, totalPts);
+    const headerOk = await this.sendControlCommand(headerPacket);
+    if (!headerOk) return false;
+
+    if (onProgress) onProgress(5);
+
+    // 2. Send Point Chunks in bursts of 16 points (~135 bytes per packet)
+    const CHUNK_SIZE = 16;
+    const totalChunks = Math.ceil(totalPts / CHUNK_SIZE);
+
+    for (let chunkIdx = 0; chunkIdx < totalChunks; chunkIdx++) {
+      const start = chunkIdx * CHUNK_SIZE;
+      const chunkPoints = route.points.slice(start, start + CHUNK_SIZE);
+      const chunkPacket = BlePacketProtocol.encodeTrackPointChunk(routeId, chunkIdx, chunkPoints);
+
+      const chunkOk = await this.sendControlCommand(chunkPacket);
+      if (!chunkOk) {
+        console.warn(`[BLE] Failed to write track chunk ${chunkIdx}/${totalChunks}`);
+      }
+
+      if (onProgress) {
+        const pct = Math.round(5 + ((chunkIdx + 1) / totalChunks) * 90);
+        onProgress(Math.min(95, pct));
+      }
+    }
+
+    // 3. Send Finalize Packet (0xFD 0x03)
+    const finalizePacket = BlePacketProtocol.encodeTrackUploadFinalize(routeId);
+    await this.sendControlCommand(finalizePacket);
+
+    if (onProgress) onProgress(100);
+    return true;
+  }
+
+  /**
+   * Requests the list of available recorded ride logs stored on the ESP32 Flash.
+   */
+  async fetchAvailableLogs(): Promise<Array<{
+    filename: string;
+    startTimestamp: number;
+    pointCount: number;
+    totalDistanceMeters: number;
+    isSynced: boolean;
+  }>> {
+    if (!this.server?.connected || !this.controlChar) {
+      return [];
+    }
+
+    const req = BlePacketProtocol.encodeQueryLogsRequest();
+    await this.sendControlCommand(req);
+
+    // If readValue is supported on controlChar, read immediate response buffer
+    if (this.controlChar.readValue) {
+      try {
+        const val = await this.controlChar.readValue();
+        const bytes = new Uint8Array(val.buffer);
+        if (bytes[0] === 0xFE && bytes[1] === 0x01) {
+          return BlePacketProtocol.decodeQueryLogsResponse(bytes);
+        }
+      } catch {
+        // notification handler fallback
+      }
+    }
+
+    return [];
+  }
+
+  /**
+   * Marks a ride log as synced in the ESP32 LittleFS flash header.
+   */
+  async markLogSynced(filename: string): Promise<boolean> {
+    if (!this.server?.connected || !this.controlChar) return false;
+    const req = BlePacketProtocol.encodeMarkLogSyncedRequest(filename);
+    return await this.sendControlCommand(req);
+  }
+
+  /**
+   * Wipes all recorded ride logs on the ESP32.
+   */
+  async wipeAllLogs(): Promise<boolean> {
+    if (!this.server?.connected || !this.controlChar) return false;
+    const req = BlePacketProtocol.encodeWipeLogsRequest();
+    return await this.sendControlCommand(req);
+  }
+
+  /**
    * Registers a callback for incoming hardware input signal events (Handlebar Buttons, Dials, Touch).
    */
   setOnSignal(handler: (signal: number, param1: number, param2: number) => void): void {
@@ -455,6 +565,7 @@ export class BleService {
   }
 
   private onSignalHandler: ((signal: number, param1: number, param2: number) => void) | null = null;
+  private onLogQueryHandler: ((logs: any[]) => void) | null = null;
 
   private handleControlNotification(bytes: Uint8Array): void {
     if (bytes.length === 0) return;
@@ -476,6 +587,13 @@ export class BleService {
       const packet = BlePacketProtocol.decodeSignalPacket(bytes);
       if (packet && this.onSignalHandler) {
         this.onSignalHandler(packet.signal, packet.param1, packet.param2);
+      }
+    }
+    // 0xFE: Ride Log Sync Response
+    else if (bytes[0] === 0xFE && bytes[1] === 0x01) {
+      const logs = BlePacketProtocol.decodeQueryLogsResponse(bytes);
+      if (this.onLogQueryHandler) {
+        this.onLogQueryHandler(logs);
       }
     }
   }

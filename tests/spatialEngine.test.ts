@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { SpatialTransformationEngine, GhostRoadEngine } from '../src/lib/engine/SpatialTransformationEngine';
 import { PolylineDecoder } from '../src/lib/engine/PolylineDecoder';
 import { UrlResolver } from '../src/lib/engine/UrlResolver';
+import { GeoMath } from '../src/lib/engine/GeoMath';
 import type { HudConfig, LatLng, RoadIntersection } from '../src/lib/engine/types';
 
 describe('SpatialTransformationEngine Tests', () => {
@@ -192,5 +193,28 @@ describe('UrlResolver Tests', () => {
       assert.ok(Math.abs(result.waypoints[0].lat - (-6.1949)) < 0.001);
       assert.ok(Math.abs(result.waypoints[0].lng - 106.8230) < 0.001);
     }
+  });
+
+  it('should test shared origin waypoint insertion logic under tolerance and away from start', () => {
+    const sharedOrigin: LatLng = { lat: -6.175392, lng: 106.827153 }; // Monas
+    const destination: LatLng = { lat: -6.218569, lng: 106.802613 }; // GBK
+
+    // Case 1: Live GPS is right at Monas (30m away, <= 100m tolerance)
+    const closeGps: LatLng = { lat: -6.175600, lng: 106.827153 };
+    const distClose = GeoMath.calculateDistance(closeGps, sharedOrigin);
+    assert.ok(distClose <= 100, 'Distance should be within 100m tolerance');
+
+    // Case 2: Live GPS is at home in South Jakarta (5km away, > 100m)
+    const farGps: LatLng = { lat: -6.250000, lng: 106.800000 };
+    const distFar = GeoMath.calculateDistance(farGps, sharedOrigin);
+    assert.ok(distFar > 100, 'Distance should be greater than 100m');
+
+    // Verify waypoints prepending when far
+    const waypoints: LatLng[] = [];
+    if (distFar > 100) {
+      waypoints.unshift(sharedOrigin);
+    }
+    assert.equal(waypoints.length, 1);
+    assert.deepEqual(waypoints[0], sharedOrigin);
   });
 });

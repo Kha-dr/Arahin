@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { currentRoute } from '../stores/spatialStore';
+  import { currentRoute, exportCurrentGpx, downloadGpxFile, breadcrumbs, backtrackTrail } from '../stores/spatialStore';
   import { t } from '../stores/localeStore';
 
   export let onOpenFullMap: () => void = () => {};
@@ -20,6 +20,16 @@
     }
     return `${mins} min`;
   }
+
+  function handleExportGpx() {
+    try {
+      const name = $currentRoute?.summary || 'Arahin_Route';
+      const xml = exportCurrentGpx(name);
+      downloadGpxFile(xml, name.replace(/[^a-zA-Z0-9_-]/g, '_'));
+    } catch (err) {
+      console.warn('GPX export failed:', err);
+    }
+  }
 </script>
 
 {#if $currentRoute}
@@ -31,10 +41,17 @@
         <span class="m3-source-tag">{$currentRoute.source.toUpperCase()}</span>
       </div>
 
-      <button class="m3-full-map-btn" on:click={onOpenFullMap} title={$t.map.fullRouteModal}>
-        <span class="material-symbols-outlined">map</span>
-        <span>{$t.map.fullRouteModal}</span>
-      </button>
+      <div class="header-actions">
+        <button class="m3-icon-btn" on:click={handleExportGpx} title="Export GPX File">
+          <span class="material-symbols-outlined">file_download</span>
+          <span>GPX</span>
+        </button>
+
+        <button class="m3-full-map-btn" on:click={onOpenFullMap} title={$t.map.fullRouteModal}>
+          <span class="material-symbols-outlined">map</span>
+          <span>{$t.map.fullRouteModal}</span>
+        </button>
+      </div>
     </div>
 
     <!-- Origin & Destination Timeline -->
@@ -53,6 +70,25 @@
           </div>
         </div>
       </div>
+
+      <!-- Intermediate Waypoints (Stops) -->
+      {#if $currentRoute.waypoints && $currentRoute.waypoints.length > 0}
+        {#each $currentRoute.waypoints as wp, wpIdx}
+          <div class="timeline-item">
+            <div class="timeline-marker waypoint-marker">
+              <div class="marker-dot waypoint-dot"></div>
+              <div class="marker-line"></div>
+            </div>
+            <div class="timeline-content">
+              <div class="point-label">Stop {wpIdx + 1} (Waypoint)</div>
+              <div class="point-name">Waypoint {wpIdx + 1}</div>
+              <div class="point-coords">
+                {wp.lat.toFixed(5)}, {wp.lng.toFixed(5)}
+              </div>
+            </div>
+          </div>
+        {/each}
+      {/if}
 
       <!-- Destination -->
       <div class="timeline-item">
@@ -139,6 +175,38 @@
     border-radius: var(--md-shape-corner-extra-small);
   }
 
+  .header-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .m3-icon-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 5px 12px;
+    background: var(--md-sys-color-surface-container-high);
+    border: 1px solid var(--md-sys-color-outline-variant);
+    border-radius: var(--md-shape-corner-full);
+    color: var(--md-sys-color-on-surface);
+    font-family: var(--md-sys-typescale-font-mono);
+    font-size: 11px;
+    font-weight: 700;
+    cursor: pointer;
+    transition: all 0.2s cubic-bezier(0.2, 0, 0, 1);
+  }
+
+  .m3-icon-btn:hover {
+    background: var(--md-sys-color-surface-container-highest);
+    border-color: var(--md-sys-color-primary);
+    color: var(--md-sys-color-primary);
+  }
+
+  .m3-icon-btn .material-symbols-outlined {
+    font-size: 16px;
+  }
+
   .m3-full-map-btn {
     display: inline-flex;
     align-items: center;
@@ -191,6 +259,11 @@
     background: var(--md-sys-color-primary);
     box-shadow: 0 0 8px var(--md-sys-color-primary);
     margin-top: 2px;
+  }
+
+  .waypoint-dot {
+    background: #f59e0b;
+    box-shadow: 0 0 8px #f59e0b;
   }
 
   .dest-dot {

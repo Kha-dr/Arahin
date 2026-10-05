@@ -1,6 +1,7 @@
 import type { LatLng, RouteInfo, RoadIntersection } from '../engine/types';
 import { PolylineDecoder } from '../engine/PolylineDecoder';
 import { GeoMath } from '../engine/GeoMath';
+import { GpxParser } from '../engine/GpxParser';
 
 const geocodeCache = new Map<string, string>();
 
@@ -184,7 +185,9 @@ export class RoutesService {
     destination: LatLng | string,
     apiKey: string,
     originNameHint?: string,
-    destNameHint?: string
+    destNameHint?: string,
+    travelMode?: 'TWO_WHEELER' | 'DRIVE' | 'BICYCLE',
+    waypoints?: LatLng[]
   ): Promise<RouteInfo> {
     const destPayload =
       typeof destination === 'string'
@@ -198,7 +201,9 @@ export class RoutesService {
             }
           };
 
-    const requestBody = {
+    const effectiveTravelMode = travelMode === 'DRIVE' ? 'DRIVE' : travelMode === 'BICYCLE' ? 'BICYCLE' : 'TWO_WHEELER';
+
+    const requestBody: any = {
       origin: {
         location: {
           latLng: {
@@ -208,9 +213,20 @@ export class RoutesService {
         }
       },
       destination: destPayload,
-      travelMode: 'TWO_WHEELER',
+      travelMode: effectiveTravelMode,
       routingPreference: 'TRAFFIC_UNAWARE'
     };
+
+    if (Array.isArray(waypoints) && waypoints.length > 0) {
+      requestBody.intermediates = waypoints.map((w) => ({
+        location: {
+          latLng: {
+            latitude: w.lat,
+            longitude: w.lng
+          }
+        }
+      }));
+    }
 
     const response = await fetch('https://routes.googleapis.com/directions/v2:computeRoutes', {
       method: 'POST',
@@ -256,7 +272,8 @@ export class RoutesService {
       durationSeconds,
       summary: route.description || `${originName} → ${destinationName}`,
       source: 'google',
-      intersections
+      intersections,
+      waypoints: Array.isArray(waypoints) && waypoints.length > 0 ? waypoints : undefined
     };
   }
 
@@ -268,10 +285,13 @@ export class RoutesService {
     destination: LatLng,
     originNameHint?: string,
     destNameHint?: string,
-    travelMode?: 'TWO_WHEELER' | 'DRIVE' | 'BICYCLE'
+    travelMode?: 'TWO_WHEELER' | 'DRIVE' | 'BICYCLE',
+    waypoints?: LatLng[]
   ): Promise<RouteInfo> {
     const profile = travelMode === 'BICYCLE' ? 'bicycle' : 'driving';
-    const url = `https://router.project-osrm.org/route/v1/${profile}/${origin.lng},${origin.lat};${destination.lng},${destination.lat}?overview=full&geometries=polyline&steps=true`;
+    const allCoords = [origin, ...(Array.isArray(waypoints) ? waypoints : []), destination];
+    const coordsStr = allCoords.map((p) => `${p.lng.toFixed(6)},${p.lat.toFixed(6)}`).join(';');
+    const url = `https://router.project-osrm.org/route/v1/${profile}/${coordsStr}?overview=full&geometries=polyline&steps=true`;
 
     const response = await fetch(url, {
       signal: AbortSignal.timeout(8000)
@@ -332,7 +352,8 @@ export class RoutesService {
       durationSeconds: Math.round(route.duration),
       summary: route.legs?.[0]?.summary ? `${route.legs[0].summary}` : `${originName} → ${destinationName}`,
       source: 'osrm',
-      intersections
+      intersections,
+      waypoints: Array.isArray(waypoints) && waypoints.length > 0 ? waypoints : undefined
     };
   }
 
@@ -374,7 +395,7 @@ export class RoutesService {
       throw new Error('Google Place ID resolution requires server /api/route endpoint.');
     }
 
-    return await this.fetchOsrmRoute(origin, destination, originNameHint, destNameHint, travelMode);
+    return await this.fetchOsrmRoute(origin, destination, originNameHint, destNameHint, travelMode, waypoints);
   }
 
   /**
@@ -429,5 +450,18 @@ export class RoutesService {
           name: 'Jakarta Default Route'
         };
     }
+  }
+  /**
+   * Parse a GPX file XML string into a standard RouteInfo object.
+   */
+  parseGpx(gpxText: string, fileNameHint?: string): RouteInfo {
+    return GpxParser.parse(gpxText, fileNameHint);
+  }
+
+  /**
+   * Serialize route coordinates into standard GPX 1.1 XML string.
+   */
+  serializeGpx(points: LatLng[], trackName?: string): string {
+    return GpxParser.serialize(points, trackName);
   }
 }

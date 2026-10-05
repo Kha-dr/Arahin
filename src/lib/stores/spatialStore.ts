@@ -10,6 +10,7 @@ import { guidanceEngine } from '../engine/NavigationGuidanceEngine';
 import { NAVIGATION_CONFIG } from '../config/navigationConfig';
 import { BlePacketProtocol } from '../engine/BlePacketProtocol';
 import { GeoMath } from '../engine/GeoMath';
+import { GpxParser } from '../engine/GpxParser';
 import { offlineStorageService } from '../services/OfflineStorageService';
 
 // Engine singletons
@@ -19,7 +20,8 @@ export const routesService = new RoutesService();
 export const urlResolver = new UrlResolver();
 export const autoRerouteEngine = new AutoRerouteEngine();
 export const isRerouting = writable<boolean>(false);
-export { wakeLockService, guidanceEngine, NAVIGATION_CONFIG, BlePacketProtocol, offlineStorageService };
+export const isRecordingGpx = writable<boolean>(false);
+export { wakeLockService, guidanceEngine, NAVIGATION_CONFIG, BlePacketProtocol, GpxParser, offlineStorageService };
 
 const defaultHudConfig: HudConfig = {
   shape: 'circle',
@@ -229,7 +231,7 @@ if (typeof window !== 'undefined') {
 
       if (!lastRecordedLoc) {
         lastRecordedLoc = cur;
-        if (conf.navigationMode === 'compass') {
+        if (conf.navigationMode === 'compass' || get(isRecordingGpx)) {
           breadcrumbs.update((b) => [...b, cur]);
         }
       } else {
@@ -237,11 +239,11 @@ if (typeof window !== 'undefined') {
         if (dist >= 5) { // 5m threshold
           lastRecordedLoc = cur;
 
-          // Only record trail in Compass / Off-Road mode
-          if (conf.navigationMode === 'compass') {
+          // Record trail in Compass / Off-Road mode or when explicit GPX recording is enabled
+          if (conf.navigationMode === 'compass' || get(isRecordingGpx)) {
             breadcrumbs.update((b) => {
               const next = [...b, cur];
-              return next.length > 500 ? next.slice(next.length - 500) : next;
+              return next.length > 2000 ? next.slice(next.length - 2000) : next;
             });
           }
 
@@ -639,6 +641,133 @@ export function setCompassWaypoint(destination: LatLng, name = 'Target Waypoint'
 }
 
 /**
+ * Toggle user-controlled manual GPX ride track recording.
+ */
+export function toggleGpxRecording(forceState?: boolean): boolean {
+  const next = forceState !== undefined ? forceState : !get(isRecordingGpx);
+  isRecordingGpx.set(next);
+  if (next && get(breadcrumbs).length === 0) {
+    const cur = get(telemetry).currentLocation;
+    if (cur) {
+      breadcrumbs.set([cur]);
+    }
+  }
+  return next;
+}
+
+/**
+ * Load and display a raw GPX file XML text directly onto the 3D HUD.
+ */
+export function loadGpxRoute(gpxText: string, fileName = 'Imported Trail'): boolean {
+  try {
+    isLoadingRoute.set(true);
+    routeError.set(null);
+
+    const route = GpxParser.parse(gpxText, fileName);
+    currentRoute.set(route);
+    autoRerouteEngine.reset();
+    hudConfig.update((c) => ({ ...c, navigationMode: 'route', dashboardMode: 'hud' }));
+
+    offlineStorageService.saveRoute(route).catch((err) => {
+      console.warn('[OfflineStorage] Auto-save GPX route failed:', err);
+    });
+
+    isLoadingRoute.set(false);
+    return true;
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    routeError.set(msg);
+    isLoadingRoute.set(false);
+    return false;
+  }
+}
+
+/**
+ * Reverses the active recorded trail breadcrumbs and starts a Backtrack route guiding the rider home.
+ */
+export function backtrackTrail(): boolean {
+  const points = get(breadcrumbs);
+  if (!points || points.length < 2) {
+    routeError.set('Not enough breadcrumb points recorded to backtrack.');
+    return false;
+  }
+
+  const reversed = [...points].reverse();
+  const origin = reversed[0];
+  const destination = reversed[reversed.length - 1];
+  const densified = GeoMath.densifyPolyline(reversed, 7.5);
+
+  let distMeters = 0;
+  for (let i = 0; i < reversed.length - 1; i++) {
+    distMeters += GeoMath.calculateDistance(reversed[i], reversed[i + 1]);
+  }
+  distMeters = Math.round(distMeters);
+
+  const backtrackRoute: RouteInfo = {
+    origin,
+    destination,
+    originName: 'Current Trail Point',
+    destinationName: 'Trail Origin (Start Point)',
+    summary: `Backtrack Trail (${(distMeters / 1000).toFixed(1)} km)`,
+    source: 'custom',
+    points: densified,
+    distanceMeters: distMeters,
+    durationSeconds: Math.round(distMeters / 7),
+    steps: [
+      {
+        instruction: 'Follow Backtrack Trail in reverse',
+        streetName: 'Recorded Trail Line',
+        maneuver: 'DEPART',
+        location: origin,
+        distanceMeters: distMeters
+      },
+      {
+        instruction: 'Arrive at Trail Origin',
+        streetName: 'Trail Origin',
+        maneuver: 'DESTINATION',
+        location: destination,
+        distanceMeters: 0
+      }
+    ]
+  };
+
+  currentRoute.set(backtrackRoute);
+  hudConfig.update((c) => ({ ...c, navigationMode: 'route', dashboardMode: 'hud' }));
+  return true;
+}
+
+/**
+ * Export current recorded breadcrumbs or active route as standard GPX 1.1 XML string.
+ */
+export function exportCurrentGpx(trackName = 'Arahin Ride Track'): string {
+  const trail = get(breadcrumbs);
+  const route = get(currentRoute);
+  const pointsToExport = trail.length >= 2 ? trail : route ? route.points : [];
+
+  if (pointsToExport.length === 0) {
+    throw new Error('No GPS track or active route points available to export.');
+  }
+
+  return GpxParser.serialize(pointsToExport, trackName);
+}
+
+/**
+ * Triggers a browser file download of the GPX string.
+ */
+export function downloadGpxFile(gpxXml: string, fileName = 'Arahin_Track.gpx') {
+  if (typeof window === 'undefined') return;
+  const blob = new Blob([gpxXml], { type: 'application/gpx+xml;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = fileName.endsWith('.gpx') ? fileName : `${fileName}.gpx`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
+
+/**
  * Resolves shared URL or query text and fetches route using the real GPS location as origin.
  */
 export async function resolveAndLoadRoute(
@@ -669,10 +798,19 @@ export async function resolveAndLoadRoute(
     if (resolved.type === 'coordinates') {
       destinationLatLng = resolved.latLng;
       destNameHint = resolved.destinationName;
-      waypoints = resolved.waypoints;
+      const parsedWaypoints = resolved.waypoints ? [...resolved.waypoints] : [];
+
       if (resolved.originLatLng) {
-        effectiveOrigin = resolved.originLatLng;
+        const distToSharedOrigin = GeoMath.calculateDistance(effectiveOrigin, resolved.originLatLng);
+        if (distToSharedOrigin > NAVIGATION_CONFIG.SHARED_ORIGIN_TOLERANCE_METERS) {
+          // Vehicle GPS is away from shared start point (> 100m)
+          // Insert the shared start point as Stop 1 (Waypoint)
+          parsedWaypoints.unshift(resolved.originLatLng);
+        }
+        // If distToSharedOrigin <= tolerance, vehicle is already at the start point -> start directly from live GPS
       }
+
+      waypoints = parsedWaypoints.length > 0 ? parsedWaypoints : undefined;
     } else if (resolved.type === 'query') {
       destNameHint = resolved.query;
       destinationLatLng = await routesService.geocode(resolved.query);
@@ -721,13 +859,33 @@ if (typeof window !== 'undefined') {
           currentR,
           res.crossTrackDistanceMeters,
           async (origin, dest, heading) => {
+            // Filter remaining waypoints that have not yet been passed by vehicle
+            let remainingWaypoints: LatLng[] | undefined = undefined;
+            if (currentR.waypoints && currentR.waypoints.length > 0 && currentR.points.length > 0) {
+              const vehiclePolyIdx = res.nearestNodeIndex;
+              remainingWaypoints = currentR.waypoints.filter((wp) => {
+                let minD = Infinity;
+                let wpPolyIdx = 0;
+                for (let i = 0; i < currentR.points.length; i++) {
+                  const d = GeoMath.calculateDistance(wp, currentR.points[i]);
+                  if (d < minD) {
+                    minD = d;
+                    wpPolyIdx = i;
+                  }
+                }
+                return vehiclePolyIdx < wpPolyIdx - 2;
+              });
+              if (remainingWaypoints.length === 0) remainingWaypoints = undefined;
+            }
+
             return await loadRoute(
               origin,
               dest,
               currentR?.originName,
               currentR?.destinationName,
               heading,
-              true // silent background reroute
+              true, // silent background reroute
+              remainingWaypoints
             );
           }
         );
@@ -741,11 +899,22 @@ if (typeof window !== 'undefined') {
       hudConfig.update((c) => ({ ...c, showTurnByTurn: !(c.showTurnByTurn ?? true) }));
     } else if (signal === 0x02) { // RECENTER_GPS / TOGGLE_LOOK_AHEAD: Double Tap to enter/exit Look-Ahead Mode
       toggleLookAheadMode();
-    } else if (signal === 0x03) { // SWITCH_DASHBOARD: Swipe Up in Normal Mode switches between HUD & Bike Computer
-      hudConfig.update((c) => ({
-        ...c,
-        dashboardMode: c.dashboardMode === 'bike_computer' ? 'hud' : 'bike_computer'
-      }));
+    } else if (signal === 0x03) { // SWITCH_DASHBOARD: Advance Carousel (HUD -> Dash -> Options)
+      hudConfig.update((c) => {
+        let next: 'hud' | 'bike_computer' | 'options' = 'hud';
+        if (c.dashboardMode === 'hud' || !c.dashboardMode) next = 'bike_computer';
+        else if (c.dashboardMode === 'bike_computer') next = 'options';
+        else if (c.dashboardMode === 'options') next = 'hud';
+        return { ...c, dashboardMode: next };
+      });
+    } else if (signal === 0x04) { // PREV_SCREEN: Reverse Carousel (Options -> Dash -> HUD)
+      hudConfig.update((c) => {
+        let next: 'hud' | 'bike_computer' | 'options' = 'hud';
+        if (c.dashboardMode === 'options') next = 'bike_computer';
+        else if (c.dashboardMode === 'bike_computer') next = 'hud';
+        else if (c.dashboardMode === 'hud' || !c.dashboardMode) next = 'options';
+        return { ...c, dashboardMode: next };
+      });
     } else if (signal === 0x05) { // LOOK_AHEAD_FORWARD: Auto Scale-Aware Forward Scrub (+50%)
       stepLookAhead(true);
     } else if (signal === 0x06) { // LOOK_AHEAD_BACK: Auto Scale-Aware Pan Back (-50%)
@@ -771,4 +940,27 @@ if (typeof window !== 'undefined') {
       }
     }
   });
+
+  // Periodic Telemetry & Battery Synchronization to ESP32 HUD (every 1.5s when connected)
+  setInterval(() => {
+    const t = get(telemetry);
+    const trip = get(tripStats);
+    const bat = get(deviceBattery);
+    const accu = get(activeAccuVoltage);
+    const metrics = get(bleService.metrics);
+
+    if (metrics.status === 'connected') {
+      const spd = t.speed || 0;
+      bleService.sendTelemetrySync({
+        phoneBattery: bat.level,
+        hudBattery: metrics.device?.batteryLevel ?? 100,
+        speedKmh: spd,
+        tripDistMeters: trip.totalDistanceMeters,
+        elapsedSeconds: trip.elapsedTimeSeconds,
+        accuVolts: accu ?? undefined,
+        clockHour: new Date().getHours(),
+        clockMinute: new Date().getMinutes()
+      }).catch(() => {});
+    }
+  }, 1500);
 }

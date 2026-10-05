@@ -24,7 +24,83 @@ This document is the **single source of truth master checklist** consolidating a
   - [x] TBT Delta compression (2–3 bytes for distance countdown updates)
   - [x] Combined frame packing ($< 30\text{ bytes}$ per frame)
   - [x] Spatial deadband jitter suppression ($1.5\text{ m}, 2^\circ$)
-- [x] **Automated Test Coverage**: **81/81 unit tests passing** across 20 test suites; **0 errors/0 warnings** in `svelte-check`.
+- [x] **Smart Start-Point & Multi-Stop Waypoint Resolution** ([`spatialStore.ts`](file:///C:/Users/abdka/Development/Arahin/src/lib/stores/spatialStore.ts))
+  - [x] Offset $\le 100\text{m}$: Starts directly from GPS (prevents parking lot loops)
+  - [x] Offset $> 100\text{m}$: Automatically inserts shared start location as Stop 1 (Waypoint)
+  - [x] Progressively filters out visited waypoints during background auto-rerouting
+- [x] **Automated Test Coverage**: **82/82 unit tests passing** across 20 test suites; **0 errors/0 warnings** in `svelte-check`.
+
+---
+
+## 🌲 Phase 1.5: Kilas Standalone Mode, 3-Screen Carousel, Options & Adaptive Logging
+*(Full Architectural Spec: [`docs/KILAS_UI_UX_SPEC.md`](file:///C:/Users/abdka/Development/Arahin/docs/KILAS_UI_UX_SPEC.md))*
+
+### 📦 Phase 1.5A: ESP32 3-Screen Carousel & Options UI (Status: COMPLETE ✅)
+- [x] **Standby Screen Affordance** ([`HudRenderer.cpp`](file:///C:/Users/abdka/Development/Arahin/hardware/esp32/src/HudRenderer.cpp)):
+  - [x] Add touch affordance badge `[▲ SWIPE UP: OFFLINE TRACKS]` and pulsing indicator on Standby/Pairing screen.
+- [x] **Telemetry Dashboard Dual Battery** ([`HudRenderer.cpp`](file:///C:/Users/abdka/Development/Arahin/hardware/esp32/src/HudRenderer.cpp), [`PacketParser.h`](file:///C:/Users/abdka/Development/Arahin/hardware/esp32/src/PacketParser.h), [`spatialStore.ts`](file:///C:/Users/abdka/Development/Arahin/src/lib/stores/spatialStore.ts)):
+  - [x] Update status bar with Phone Battery (`📱 XX%`) & Kilas HUD Battery (`🔋 XX%`).
+  - [x] Add swipe up hint: `[▲ OPTIONS]`.
+- [x] **Dedicated Options Screen & Sub-Menus** ([`HudRenderer.cpp`](file:///C:/Users/abdka/Development/Arahin/hardware/esp32/src/HudRenderer.cpp), [`HudRenderer.h`](file:///C:/Users/abdka/Development/Arahin/hardware/esp32/src/HudRenderer.h)):
+  - [x] Implement `renderOptionsScreen()` (accessible only via Swipe Up from Dashboard).
+  - [x] `☀️ BRIGHTNESS`: Stepped cycle (`25% ➔ 50% ➔ 75% ➔ 100%`).
+  - [x] `🔌 UNPAIR BLE`: Drops active connection and returns to Standby QR screen.
+  - [x] `⚠️ RESET & WIPE`: Sub-menu for:
+    - [x] `1. Reset Trip Only` (Zeroes distance & timer).
+    - [x] `2. Wipe All GPX Tracks` (Clears `/tracks/` SPI flash partition).
+    - [x] `3. Full Factory Reset` (Wipes tracks, logs, paired bonds, reboots).
+  - [x] `ℹ️ ABOUT & LEGAL`: Model name, firmware version (`v1.4.0`), hardware ID, GNSS engine status, proprietary notice.
+- [x] **Input & Gesture Bus Mapping** ([`KilasArahin.cpp`](file:///C:/Users/abdka/Development/Arahin/hardware/esp32/src/KilasArahin.cpp), [`KilasTouch.h`](file:///C:/Users/abdka/Development/Arahin/hardware/esp32/src/inputs/KilasTouch.h), [`KilasSignals.h`](file:///C:/Users/abdka/Development/Arahin/hardware/esp32/src/KilasSignals.h), [`KilasRotaryEncoder.h`](file:///C:/Users/abdka/Development/Arahin/hardware/esp32/src/inputs/KilasRotaryEncoder.h)):
+  - [x] Wire 3-screen vertical carousel (`HUD ↔ Dash ↔ Options`).
+  - [x] Support touch gestures (Swipe Up/Down, Single Tap), rotary dial (Turn to highlight, Click to select), and physical buttons.
+
+---
+
+### 📦 Phase 1.5B: Adaptive Deadband GPS Logger & Storage Engine (Status: COMPLETE ✅)
+- [x] **Zero-Dependency GPX File Import** ([`RoutesService.ts`](file:///C:/Users/abdka/Development/Arahin/src/lib/services/RoutesService.ts), [`GpxParser.ts`](file:///C:/Users/abdka/Development/Arahin/src/lib/engine/GpxParser.ts))
+  - [x] 15-line native browser `DOMParser` extracts `<trkpt>` track coordinates into 3D HUD vectors
+  - [x] File picker `[📂 GPX]` in search bar ([`DestinationSearch.svelte`](file:///C:/Users/abdka/Development/Arahin/src/lib/components/DestinationSearch.svelte))
+- [x] **Off-Road Trail Breadcrumbs & Snail-Trail Backtrack** ([`spatialStore.ts`](file:///C:/Users/abdka/Development/Arahin/src/lib/stores/spatialStore.ts))
+  - [x] Drops live GPS breadcrumb points every 5–10m in trail/off-road mode
+  - [x] 1-tap `backtrackTrail()` action to reverse breadcrumb path and guide rider safely out of trails
+  - [x] 1-tap `handleExportGpx` on active routes & trails ([`RouteSummaryCard.svelte`](file:///C:/Users/abdka/Development/Arahin/src/lib/components/RouteSummaryCard.svelte))
+- [x] **User-Controlled Onboard GPS Recording Struct** (`hardware/esp32/src/GpsLogger.h`, [`KilasSignals.h`](file:///C:/Users/abdka/Development/Arahin/hardware/esp32/src/KilasSignals.h))
+  - [x] Manual `[● REC]` start/stop signal (`0x0A`)
+  - [x] 16-byte packed binary struct logged to SPI flash partition (35+ hours capacity, no SD card required)
+- [x] **Adaptive Deadband GPS Logging Engine** (`hardware/esp32/src/GpsLogger.cpp`):
+  - [x] Filter out stop/idle jitter (drop points when speed $<2\text{ km/h}$ and distance $<3\text{m}$).
+  - [x] Filter out straight highway collinear points (skip when heading delta $<3^\circ$ and elapsed time $<10\text{s}$).
+  - [x] Trigger log write on curves ($\ge 3^\circ$), speed changes ($\ge 10\text{ km/h}$), or 10s heartbeat.
+  - [x] Extends 1 MB flash storage from 35 hours to **~110–150+ hours**.
+- [x] **Flash Partition Storage & FIFO Recycling**:
+  - [x] LittleFS / raw flash partition management for `/logs/` and `/tracks/`.
+  - [x] Auto FIFO ring buffer: overwrites oldest already-synced log when 1 MB partition fills up.
+
+---
+
+### 📦 Phase 1.5C: Standalone On-Device Track Follower Mode (Status: COMPLETE ✅)
+- [x] **On-Device Track Selection Menu** (`hardware/esp32/src/KilasArahin.cpp`, [`HudRenderer.cpp`](file:///C:/Users/abdka/Development/Arahin/hardware/esp32/src/HudRenderer.cpp)):
+  - [x] Scrollable track list rendered on screen (reads `/tracks/` directory).
+  - [x] Select track via rotary click, touch tap, or button to start phone-free ride.
+- [x] **Autonomous 3D Vector Math on Local GNSS**:
+  - [x] Parse onboard GPS UART (NMEA lat/lng/COG).
+  - [x] Render 60 FPS heading-up 3D vector polyline and distance countdown with zero phone connection.
+
+---
+
+### 📦 Phase 1.5D: Companion PWA BLE Sync & UI Mirroring (Status: COMPLETE ✅)
+- [x] **Track Upload to Device** ([`BlePacketProtocol.ts`](file:///C:/Users/abdka/Development/Arahin/src/lib/engine/BlePacketProtocol.ts), [`BleService.ts`](file:///C:/Users/abdka/Development/Arahin/src/lib/services/BleService.ts)):
+  - [x] Stream pre-baked route polylines ($\le 16\text{ KB}$) from PWA to ESP32 Flash over BLE (`0xFD` Opcode on `CONTROL_CHAR`).
+  - [x] 1-tap `[⚡ Sync HUD]` button in Saved Routes modal with percentage progress animation.
+- [x] **Fast 2–3s BLE Ride Log Sync** ([`SavedRoutesModal.svelte`](file:///C:/Users/abdka/Development/Arahin/src/lib/components/SavedRoutesModal.svelte), [`OfflineStorageService.ts`](file:///C:/Users/abdka/Development/Arahin/src/lib/services/OfflineStorageService.ts)):
+  - [x] Query and stream binary log files over BLE MTU bursts (`0xFE` Opcode).
+  - [x] Unpack 16-byte structs using `DataView` and store in IndexedDB (`saved_ride_logs` object store).
+  - [x] Auto-mark logs as synced on ESP32 flash.
+- [x] **PWA UI Mirroring & Export**:
+  - [x] Dual-tab modal for Saved Routes & Recorded Ride Logs.
+  - [x] 1-tap export to standard `.gpx` XML for Strava / Wikiloc / Google Earth.
+  - [x] Mirror Options Screen (`dashboardMode === 'options'`) & dual battery indicators (`📱 Phone %` & `🔋 Kilas %`) in [`HudCanvas.svelte`](file:///C:/Users/abdka/Development/Arahin/src/lib/components/HudCanvas.svelte).
+  - [x] Periodic live Telemetry & Battery synchronization (`0xFF 0x05` Opcode).
 
 ---
 

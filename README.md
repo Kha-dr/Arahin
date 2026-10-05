@@ -56,6 +56,12 @@
 ```
 Arahin/
 ├── .github/workflows/         # CI/CD pipelines (Firmware compilation, tests, releases)
+├── docs/                      # Architectural specifications & master roadmaps
+│   ├── archify/               # Interactive Archify HTML & JSON architecture diagram
+│   ├── KILAS_UI_UX_SPEC.md    # Kilas HUD UI/UX specification & wireframes
+│   ├── CHECKLIST.md           # Master implementation roadmap (Phases 1 - 5)
+│   ├── PLAN.md                # Hardware & backend integration plan
+│   └── CAPACITOR_PLAN.md      # Mobile native app publishing plan
 ├── hardware/
 │   └── esp32/                 # Kilas Arahin ESP32 C++ SDK & Firmware (PlatformIO / Arduino)
 │       ├── examples/          # Basic HUD, Physical Inputs, Touch, Safety Outputs
@@ -70,7 +76,7 @@ Arahin/
 │   └── routes/                # PWA pages (/ , /flash, /settings)
 ├── static/
 │   └── firmware/              # Precompiled production ESP32 binaries for Web Flasher
-└── tests/                     # 70+ Automated unit tests (Node.js test runner)
+└── tests/                     # 100+ Automated unit tests (Node.js test runner)
 ```
 
 ---

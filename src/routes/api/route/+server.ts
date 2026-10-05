@@ -425,7 +425,8 @@ async function fetchGoogleRoute(
     summary: route.description || `${originName} → ${destinationName}`,
     source: 'google',
     intersections,
-    steps
+    steps,
+    waypoints: Array.isArray(waypoints) && waypoints.length > 0 ? waypoints : undefined
   };
 }
 
@@ -543,7 +544,8 @@ async function fetchOsrmRoute(
     summary: route.legs?.[0]?.summary ? `${route.legs[0].summary}` : `${originName} → ${destinationName}`,
     source: 'osrm',
     intersections,
-    steps
+    steps,
+    waypoints: Array.isArray(waypoints) && waypoints.length > 0 ? waypoints : undefined
   };
 }
 

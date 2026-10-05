@@ -70,7 +70,7 @@ export interface HudConfig {
   bleMode?: 'separate' | 'combined'; // Separate GATT characteristics vs Single Combined Frame
   bleCompression?: boolean; // Ultra Compression: Relative nibble coordinates, 1B adaptive dist, prefix tokens
   bleDeadband?: boolean; // Spatial Deadband Throttling: Suppress redundant radio ticks when stationary
-  dashboardMode?: 'hud' | 'bike_computer'; // HUD Navigation view vs Standby Bike Computer
+  dashboardMode?: 'hud' | 'bike_computer' | 'options'; // HUD Navigation view vs Standby Bike Computer vs Options
   navigationMode?: 'route' | 'compass'; // On-road Turn-by-Turn vs Off-road Waypoint Compass
   spatialTilt?: boolean; // 2.5D Spatial Perspective: Tilted forward for depth perception & horizon vanishing look
   tiltAngle?: number; // Perspective tilt pitch angle: 0..65 degrees (default 45)
@@ -212,4 +212,5 @@ export interface RouteInfo {
   source: 'google' | 'osrm' | 'preset' | 'custom';
   intersections?: RoadIntersection[];
   steps?: RouteStep[];
+  waypoints?: LatLng[];
 }
