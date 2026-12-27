@@ -64,7 +64,7 @@ static int s_look_ahead_step = 0;
 static bool s_look_ahead_active = false;
 static bool s_toast_active = false;
 
-static hud_screen_t s_active_screen = HUD_SCREEN_NAV;
+static hud_screen_t s_active_screen = HUD_SCREEN_STANDBY;
 static uint8_t s_brightness_pct = 80U;
 static uint8_t s_rot_idx = 0U;
 static uint8_t s_nav_mode = ARAHIN_NAV_MODE_ROUTE;
@@ -102,6 +102,7 @@ static char s_toast_buf[40];
 static lv_obj_t *s_screen_nav = NULL;
 static lv_obj_t *s_screen_dash = NULL;
 static lv_obj_t *s_screen_options = NULL;
+static lv_obj_t *s_screen_standby = NULL;
 
 static lv_obj_t *s_bg_overlay = NULL;
 static lv_obj_t *s_bezel_ring = NULL;
@@ -1039,7 +1040,7 @@ static void refresh_status_pill_locked(void)
         lv_obj_set_style_bg_color(s_status_dot, lv_color_hex(HUD_COLOR_AMBER), LV_PART_MAIN);
         lv_obj_remove_flag(s_status_dot, LV_OBJ_FLAG_HIDDEN);
         lv_obj_remove_flag(s_status_pill, LV_OBJ_FLAG_HIDDEN);
-    } else if (!s_ble_connected) {
+    } else if (!s_ble_connected && s_active_screen != HUD_SCREEN_STANDBY) {
         lv_label_set_text_static(s_status_label, "WAITING FOR BLE");
         lv_obj_set_style_border_color(s_status_pill, lv_color_hex(HUD_COLOR_BEZEL), LV_PART_MAIN);
         lv_obj_set_style_text_color(s_status_label, lv_color_hex(HUD_COLOR_PILL_DIM_TXT), LV_PART_MAIN);
@@ -1167,6 +1168,7 @@ static void apply_theme_locked(void)
 
     hud_screen_dash_apply_theme(t);
     hud_screen_options_apply_theme(t);
+    hud_screen_standby_apply_theme(t);
     sync_options_values_locked();
 }
 
@@ -1206,7 +1208,7 @@ static void refresh_look_ahead_visuals_locked(void)
 
 static void set_screen_locked(hud_screen_t screen)
 {
-    if ((unsigned)screen > (unsigned)HUD_SCREEN_OPTIONS) {
+    if ((unsigned)screen > (unsigned)HUD_SCREEN_STANDBY) {
         return;
     }
 
@@ -1234,6 +1236,15 @@ static void set_screen_locked(hud_screen_t screen)
             lv_obj_add_flag(s_screen_options, LV_OBJ_FLAG_HIDDEN);
         }
     }
+    if (s_screen_standby != NULL) {
+        if (screen == HUD_SCREEN_STANDBY) {
+            lv_obj_remove_flag(s_screen_standby, LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_obj_add_flag(s_screen_standby, LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+
+    refresh_status_pill_locked();
 }
 
 static void set_standby_dock_locked(void)
@@ -1595,6 +1606,12 @@ static void build_hud_scene(lv_obj_t *root)
         lv_obj_add_flag(s_screen_options, LV_OBJ_FLAG_HIDDEN);
     }
 
+    /* Screen 4: Standby Pairing Screen (Disconnected) */
+    s_screen_standby = hud_screen_standby_create(root, &s_themes[s_theme_idx]);
+    if (s_screen_standby != NULL) {
+        lv_obj_add_flag(s_screen_standby, LV_OBJ_FLAG_HIDDEN);
+    }
+
     /* 6. Top-Center Status / Look-Ahead / Toast Pill (drawn above all 3 screens) */
     s_status_pill = lv_obj_create(root);
     lv_obj_set_size(s_status_pill, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
@@ -1662,7 +1679,7 @@ esp_err_t hud_ui_init(lv_display_t *disp)
     s_turn_now = false;
     s_look_ahead_step = 0;
     s_look_ahead_active = false;
-    s_active_screen = HUD_SCREEN_NAV;
+    s_active_screen = HUD_SCREEN_STANDBY;
     s_nav_mode = ARAHIN_NAV_MODE_ROUTE;
     s_compass_dest_bearing = 0U;
     s_compass_dest_dist_m = 0U;
@@ -1685,6 +1702,7 @@ esp_err_t hud_ui_init(lv_display_t *disp)
     s_perf_draw_us_acc = 0U;
 
     build_hud_scene(root);
+    set_screen_locked(HUD_SCREEN_STANDBY);
     set_standby_dock_locked();
     apply_theme_locked();
     refresh_tbt_visibility_locked();
@@ -1701,7 +1719,7 @@ esp_err_t hud_ui_init(lv_display_t *disp)
 
 void hud_ui_set_screen(hud_screen_t screen)
 {
-    if (!s_initialized || (unsigned)screen > (unsigned)HUD_SCREEN_OPTIONS || !lvgl_port_lock(0)) {
+    if (!s_initialized || (unsigned)screen > (unsigned)HUD_SCREEN_STANDBY || !lvgl_port_lock(0)) {
         return;
     }
 
@@ -1720,11 +1738,38 @@ void hud_ui_next_screen(int delta)
         return;
     }
 
-    int next = ((int)s_active_screen + delta) % 3;
-    if (next < 0) {
-        next += 3;
+    if (!s_ble_connected) {
+#if BOARD_HAS_GNSS
+        static const hud_screen_t k_standalone_screens[3] = {
+            HUD_SCREEN_STANDBY,
+            HUD_SCREEN_DASH,
+            HUD_SCREEN_OPTIONS,
+        };
+        int cur = 0;
+        for (int i = 0; i < 3; i++) {
+            if (k_standalone_screens[i] == s_active_screen) {
+                cur = i;
+                break;
+            }
+        }
+        int next = (cur + delta) % 3;
+        if (next < 0) {
+            next += 3;
+        }
+        set_screen_locked(k_standalone_screens[next]);
+#else
+        set_screen_locked((s_active_screen == HUD_SCREEN_STANDBY)
+                              ? HUD_SCREEN_OPTIONS
+                              : HUD_SCREEN_STANDBY);
+#endif
+    } else {
+        int cur = (s_active_screen == HUD_SCREEN_STANDBY) ? 0 : (int)s_active_screen;
+        int next = (cur + delta) % 3;
+        if (next < 0) {
+            next += 3;
+        }
+        set_screen_locked((hud_screen_t)next);
     }
-    set_screen_locked((hud_screen_t)next);
     lvgl_port_unlock();
 }
 
@@ -1735,7 +1780,11 @@ void hud_ui_set_ble_connected(bool connected)
     }
 
     s_ble_connected = connected;
-    if (!connected) {
+    if (connected) {
+        if (s_active_screen == HUD_SCREEN_STANDBY) {
+            set_screen_locked(HUD_SCREEN_NAV);
+        }
+    } else {
         s_route_count = 0U;
         s_has_prev_route_bbox = false;
         if (s_route_overlay != NULL) {
@@ -1754,6 +1803,9 @@ void hud_ui_set_ble_connected(bool connected)
         refresh_look_ahead_visuals_locked();
         if (s_nav_mode == ARAHIN_NAV_MODE_ROUTE) {
             set_standby_dock_locked();
+        }
+        if (s_active_screen != HUD_SCREEN_OPTIONS) {
+            set_screen_locked(HUD_SCREEN_STANDBY);
         }
     }
 

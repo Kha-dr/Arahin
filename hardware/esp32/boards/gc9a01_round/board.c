@@ -3,6 +3,7 @@
 #include "board_config.h"
 #include "driver/gpio.h"
 #include "esp_log.h"
+#include "input_hal.h"
 
 static const char *TAG = "board_gc9a01_round";
 
@@ -38,4 +39,9 @@ void board_light_sleep_pins_init(void)
     } else {
         ESP_LOGI(TAG, "light sleep: %d pins kept", kept);
     }
+}
+
+esp_err_t board_input_init(void)
+{
+    return input_hal_start_default_buttons(true);
 }

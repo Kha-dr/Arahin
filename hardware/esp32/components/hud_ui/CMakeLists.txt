@@ -3,6 +3,7 @@ idf_component_register(
         "hud_ui.c"
         "hud_screen_dash.c"
         "hud_screen_options.c"
+        "hud_screen_standby.c"
     INCLUDE_DIRS
         "include"
     REQUIRES

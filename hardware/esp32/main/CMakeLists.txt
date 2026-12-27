@@ -9,6 +9,7 @@ idf_component_register(
         display_hal
         input_hal
         ble_arahin
+        gnss_hal
         hud_ui
         nvs_flash
         freertos

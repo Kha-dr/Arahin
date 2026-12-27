@@ -67,6 +67,7 @@ export interface TranslationDictionary {
     estTime: string;
     totalNodes: string;
     fullRouteModal: string;
+    clearRoute: string;
   };
   telemetry: {
     heading: string;
@@ -305,7 +306,8 @@ export const translations: Record<SupportedLocale, TranslationDictionary> = {
       distance: 'JARAK TOTAL',
       estTime: 'EST. WAKTU TEMPUH',
       totalNodes: 'TOTAL TITIK',
-      fullRouteModal: 'PETA RUTE LENGKAP'
+      fullRouteModal: 'PETA RUTE LENGKAP',
+      clearRoute: 'Hapus Rute'
     },
     telemetry: {
       heading: 'ARAH',
@@ -542,7 +544,8 @@ export const translations: Record<SupportedLocale, TranslationDictionary> = {
       distance: 'TOTAL DISTANCE',
       estTime: 'EST. TRAVEL TIME',
       totalNodes: 'TOTAL NODES',
-      fullRouteModal: 'FULL ROUTE MAP'
+      fullRouteModal: 'FULL ROUTE MAP',
+      clearRoute: 'Clear Route'
     },
     telemetry: {
       heading: 'HEADING',

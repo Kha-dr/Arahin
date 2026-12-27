@@ -15,6 +15,7 @@ typedef enum {
     HUD_SCREEN_NAV     = 0,
     HUD_SCREEN_DASH    = 1,
     HUD_SCREEN_OPTIONS = 2,
+    HUD_SCREEN_STANDBY = 3,
 } hud_screen_t;
 
 typedef enum {

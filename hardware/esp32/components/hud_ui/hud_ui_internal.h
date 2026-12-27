@@ -84,6 +84,10 @@ void hud_screen_options_move(int delta);
 hud_option_action_t hud_screen_options_activate(void);
 hud_option_action_t hud_screen_options_tap(int32_t x, int32_t y);
 
+/* Screen 4: Standby Pairing Screen (Disconnected) */
+lv_obj_t *hud_screen_standby_create(lv_obj_t *parent, const hud_theme_palette_t *theme);
+void hud_screen_standby_apply_theme(const hud_theme_palette_t *theme);
+
 #ifdef __cplusplus
 }
 #endif

@@ -1,192 +1,134 @@
 # Kilas HUD: UI/UX Specification & Interaction Architecture
 
-> **Arahin Kilas Smart Motorcycle HUD**  
-> Circular Display: **GC9A01 240×240 IPS Double-Buffered TFT**  
-> Companion App: **Arahin PWA (SvelteKit + TypeScript + Web Bluetooth)**
+> **Arahin Kilas Motorcycle HUD**  
+> Firmware: **ESP-IDF v5.3 + LVGL v9** (Multi-Board: `waveshare_s3_amoled_175` 466×466 AMOLED, `gc9a01_round` 240×240 IPS, and future budget targets)  
+> Companion App: **Arahin PWA (SvelteKit 5 + TypeScript + Web Bluetooth)**
 
 ---
 
-## 📱 1. Screen Architecture & State Hierarchy
+## 1. 4-Screen Architecture & State Transitions
 
-The Kilas HUD firmware implements a hierarchical state machine across two core operating domains: **Tethered Mode** (connected to Phone via BLE) and **Standalone Mode** (autonomous operation with internal 10Hz GNSS).
+The firmware implements a clean 4-screen state machine split into **Disconnected** and **Connected (Tethered)** states, with capability-driven screens (e.g., Standalone GPS Bike Dash is available only when `BOARD_HAS_GNSS=1`).
 
-```
-                            [ COLD BOOT ]
-                                  │
-                                  ▼
-                         ┌─────────────────┐
-                         │   BOOT SPLASH   │ (2.5s Arahin Logo)
-                         └────────┬────────┘
-                                  │
-                                  ▼
-┌────────────────────────────────────────────────────────────────────────┐
-│                        STANDBY / PAIRING STATE                         │
-│                                                                        │
-│  ╭───────────────────────╮                     ╭────────────────────╮  │
-│  │   [QR / PAIRING]      │   Swipe Up / Dial   │ [OFFLINE TRACKS]   │  │
-│  │   Scan to Connect     │ ◄─────────────────► │ 1. Bromo Trail     │  │
-│  │   Waiting for Phone   │                     │ [● REC] New Ride   │  │
-│  ╰───────────────────────╯                     ╰────────────────────╯  │
-└────────────────────────────────────┬───────────────────────────────────┘
-                                     │ BLE Connect Event
-                                     ▼
-┌────────────────────────────────────────────────────────────────────────┐
-│                          TETHERED RIDE STATE                           │
-│                                                                        │
-│  ╭───────────────────────╮                     ╭────────────────────╮  │
-│  │ 1. 3D VECTOR HUD      │    Swipe Up / Down  │ 2. DASHBOARD (2x2) │  │
-│  │  • Real-time Polyline │ ◄─────────────────► │  • Big Speedo      │  │
-│  │  • Horizon & Compass  │                     │  • Dual Battery    │  │
-│  │  • TBT Distance       │                     │  • Trip, Time, Accu│  │
-│  ╰───────────────────────╯                     ╰─────────┬──────────╯  │
-│                                                          │ Swipe Up    │
-│                                                          ▼             │
-│                                                ╭────────────────────╮  │
-│                                                │ 3. OPTIONS MENU    │  │
-│                                                │  • Brightness      │  │
-│                                                │  • Unpair BLE      │  │
-│                                                │  • Reset & Wipe ──►│──┼─► [RESET SUBMENU]
-│                                                │  • About & Legal──►│──┼─► [ABOUT SCREEN]
-│                                                ╰────────────────────╯  │
-└────────────────────────────────────────────────────────────────────────┘
+```mermaid
+stateDiagram-v2
+    state "Disconnected" as Disc {
+        [*] --> StandbyQR: Boot
+        StandbyQR --> StandaloneDash: Swipe / Nav (BOARD_HAS_GNSS)
+        StandaloneDash --> StandbyQR: Swipe / Nav
+        StandbyQR --> OptionsDisc: Swipe / Nav
+        StandaloneDash --> OptionsDisc: Swipe / Nav
+        OptionsDisc --> StandbyQR: Back / Exit
+    }
+
+    state "Connected (BLE)" as Conn {
+        [*] --> Hud3D: BLE Connected
+        Hud3D --> BikeDash: Swipe / Toggle
+        BikeDash --> Hud3D: Swipe / Toggle
+        BikeDash --> OptionsConn: Swipe / Nav
+        OptionsConn --> BikeDash: Back / Exit
+        Hud3D --> LookAhead: Tap / Scrub (Modal)
+        LookAhead --> Hud3D: Tap / Exit
+    }
+
+    Disc --> Conn: BLE Connect
+    Conn --> Disc: BLE Disconnect / 0x0D
 ```
 
 ---
 
-## 🎨 2. Screen Specifications & Layouts
+## 2. Screen Specifications
 
-### 2.1. Standby & Offline Track Selector (Disconnected)
+### 2.1. Disconnected Flow
 
-```
-        [ STANDBY PAIRING ]                       [ SELECT OFFLINE TRACK ]
-      ╭───────────────────────╮                 ╭───────────────────────╮
-   .-'      KILAS ARAHIN       '-.           .-'      SELECT TRACK       '-.
- .'                               '.       .'                               '.
- │          ┌─────────┐           │        │   ┌─────────────────────────┐   │
- │          │ █ ▄ █ ▄ │           │ Swipe  │   │ 1. BROMO FOREST  14.2km │   │
- │          │ ▄ █ ▄ █ │           │   Up   │   │ 2. MERAPI LOOP   28.5km │   │
- │          └─────────┘           │ ─────► │   │ 3. SENTUL TRAIL   8.7km │   │
- │       Scan to Connect          │        │   │ [● REC] NEW RIDE (IDLE) │   │
- '.                               .'       '.  └─────────────────────────┘  .'
-   '- [▲ SWIPE UP: OFFLINE TRACKS]-'         '-     [ CLICK TO START ]    -'
-      ╰───────────────────────╯                 ╰───────────────────────╯
-```
-
-- **Standby Pairing Screen**: Displays the pairing QR code and animated connection spinner. The bottom pill affordance indicates that offline GPX tracks are accessible even without a phone.
-- **Select Offline Track**: Lists stored tracks from `/tracks/` on the ESP32's LittleFS flash partition. Selecting an item activates the internal 10Hz GNSS follower. Option 4 initiates independent background ride logging (`/logs/ride_<timestamp>.bin`).
+1. **Standby Pairing QR**
+   - Header: **`KILAS ARAHIN`**.
+   - Center: High-contrast scannable **QR code** (links directly to the Arahin PWA) with clean quiet zone.
+   - Footer: **`BLE: Arahin-HUD`** status label and subtle navigation hint.
+2. **Standalone GPS Bike Dash** *(only on `BOARD_HAS_GNSS=1` boards, e.g. `waveshare_s3_amoled_175`)*
+   - Uses onboard UART GNSS (`gnss_hal`) without a phone connected.
+   - Displays live GPS speed, satellite/fix status, elapsed ride time, and trip distance using the Bike Computer Dash layout.
+3. **Options**
+   - Accessible while disconnected so riders can adjust Brightness, Theme, Rotation, or view About before pairing.
 
 ---
 
-### 2.2. Tethered 3-Screen Carousel (Connected)
+### 2.2. Connected (Tethered) Flow
 
-```
-       [ 1. 3D VECTOR HUD ]                       [ 2. TELEMETRY DASH ]
-     ╭───────────────────────╮                 ╭───────────────────────╮
-  .-'    12:45   GPS: 10Hz    '-.           .-'   12:45  PH:85% HUD:92% '-.
-.'          ▲ N 045°             '.       .'      ─────────────────      '.
-│                                 │       │                               │
-│           /   \                 │       │              78               │
-│          /  ▲  \   Turn Right   │Swipe  │             KM/H              │
-│         /   │   \    180m       │  Up   │   TRIP DIST       RIDE TIME   │
-│        /    │    \              │ ────► │    14.2 km         00:24:18   │
-│       /     │     \             │       │   ACCU VOLT       AVG SPEED   │
-│      /      │      \            │       │    13.8 V          62 km/h    │
-'.    /       │       \          .'       '.                             .'
-  '-   [ ▲ DASHBOARD ]         -'           '-      [ ▲ OPTIONS ]      -'
-     ╰───────────────────────╯                 ╰───────────────────────╯
-                                                           │ Swipe Up
-                                                           ▼
-                                                  [ 3. OPTIONS SCREEN ]
-                                               ╭───────────────────────╮
-                                            .-'         OPTIONS         '-.
-                                          .'                               '.
-                                          │   ┌─────────────────────────┐   │
-                                          │   │ ☀️ BRIGHTNESS      100% │   │
-                                          │   │ 🔌 UNPAIR BLE           │   │
-                                          │   │ ⚠️ RESET & WIPE      ►  │   │
-                                          │   │ ℹ️ ABOUT & LEGAL     ►  │   │
-                                          │   └─────────────────────────┘   │
-                                          '.                               .'
-                                            '-     [ CLICK TO SELECT ]    -'
-                                               ╰───────────────────────╯
-```
+#### Screen 1: 3D Vector HUD (`ui_hud`)
+- **Route Mode**:
+  - Real-time 3D perspective centerline polyline (Section A) and optional OSM cross-street intersections (Section B).
+  - Top/bottom dockable **Turn-by-Turn (TBT)** maneuver icon, distance countdown, and street label (position configurable via Options → TBT Dock).
+  - Live speed readout and heading compass strip.
+- **Off-Road Compass Mode**:
+  - Activates when riding without a turn-by-turn route.
+  - Displays heading compass ring plus a **sky-blue dashed breadcrumb trail** showing the rider's recent path / backtrack vector.
+- **Amber Modal Look-Ahead**:
+  - Entered on demand to preview upcoming curves and intersections along the route.
+  - Switches the HUD chrome into a high-visibility **amber modal state** and **hides TBT and compass overlays** so the full viewport is dedicated to the scrubbed 3D road geometry and look-ahead distance indicator.
 
-#### A. Screen 1: 3D Perspective Vector HUD
-- **Real-Time 3D Polyline**: True prospective projection ($Y=154$ origin offset) with vanishing-point depth convergence and alpha distance fading.
-- **Dynamic Compass Ring**: Outer bezel with compass ticks (N, E, S, W, and 45° marks) rotating smoothly against the rider's heading.
-- **Maneuver Overlay**: Turn direction icon, distance countdown, street name, and speed limit.
-- **Top Bar**: Current time and GNSS fix/satellite health.
+#### Screen 2: Bike Computer Dash (`ui_dash`)
+- **Spread Header**: Balanced top status arc with clock/time, BLE/GNSS state, and battery telemetry.
+- **Outer Bezel Ticks**: Radial tick ring around the circular display perimeter for instant speed/cadence visual framing.
+- **Primary Readout**:
+  - **96px Speed** display when riding / speed telemetry is active.
+  - **68px Standby Clock** fallback when stationary/idle with no active speed stream.
+- **Lower Metrics**: Trip distance (`km`) and elapsed ride time (`HH:MM:SS`).
 
-#### B. Screen 2: 2x2 Telemetry Dashboard
-- **Dual Battery Readout**: Live phone battery (`PH:XX%`) and HUD onboard battery (`HUD:XX%`) in the top status bar.
-- **Central Speedometer**: High-contrast, large-format font (Font 6) with accent unit label (`KM/H`).
-- **2x2 Metric Grid**:
-  - **Trip Distance**: Total distance in kilometers (e.g. `14.2 km`).
-  - **Ride Time**: Elapsed session time (`HH:MM:SS`).
-  - **Accu Voltage**: Real-time 12V motorcycle battery monitoring (e.g. `13.8 V`).
-  - **Average Speed**: Moving average speed (`km/h`).
-
-#### C. Screen 3: Options Menu & Submenus
-- **Brightness**: 4-step toggle (`25% ➔ 50% ➔ 75% ➔ 100%`) via hardware PWM (`LEDC`).
-- **Unpair BLE**: Gracefully terminates connection and returns to Standby QR code.
-- **Reset Submenu**:
-  1. `Reset Trip Only`: Resets trip distance and elapsed timer.
-  2. `Wipe GPX Tracks`: Clears cached tracks in `/tracks/`.
-  3. `Full Factory Reset`: Erases all flash partitions, resets BLE pairing bonds, and restarts device.
-- **About Screen**: Displays hardware revision (`ESP32-S3-A9F2`), firmware version (`v1.4.0 OTA Pro`), GNSS engine status, and legal copyright.
+#### Screen 3: Options (`ui_options`)
+Capability-driven menu — only items supported by the active board and connection state are shown:
+- **TBT Dock**: Switch TBT banner placement (Top / Bottom) on the 3D HUD.
+- **Brightness**: Stepped display brightness control via `display_hal`.
+- **Theme**: Cycle optical color themes (Neon Cyan, Minimalist Mono, Solar Amber, Forest Green, Stealth Crimson).
+- **Rotation**: Cycle display orientation (**0° / 90° / 180° / 270°**) for any handlebar mounting angle (uses hardware MADCTL or `BOARD_DISP_SW_ROTATE` per board).
+- **BLE Link**: Intentional disconnect when connected — sends upstream signal `0x0D` so the PWA drops the session cleanly without fighting to auto-reconnect, returning the HUD to Standby Pairing QR.
+- **About**: Board ID, display resolution, firmware version, and capability summary.
 
 ---
 
-## 🎛️ 3. Input & Control Mapping
+## 3. Per-View Contained Input Map
 
-The interface supports three input methods: **Capacitive Touchscreen**, **Rotary Dial Encoder**, and **Handlebar Switchbox**.
+Board-specific drivers in `boards/<id>/board.c` emit abstract `arahin_kilas_signal_t` events into `input_hal`, which routes them strictly within the active view so gestures never bleed across screens.
 
-| Input Event | Standby / Pairing | 3D Vector HUD | Telemetry Dash | Options Menu | Reset / About Submenu |
+### 3.1. Capacitive Touch (2:1 Cardinal Axis Lock)
+Touch gestures enforce a **2:1 cardinal axis lock** (`|dx| >= 2*|dy|` for horizontal, `|dy| >= 2*|dx|` for vertical) to reject diagonal thumb-jostle on bumpy handlebars.
+
+| Gesture | Standby QR | 3D Vector HUD | Look-Ahead (Modal) | Bike Computer Dash | Options |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **Swipe Up** | Open Offline Tracks | Switch to Dashboard | Open Options | Scroll Down | Cursor Down |
-| **Swipe Down** | — | — | Return to 3D HUD | Return to Dash | Return to Options |
-| **Tap / Click** | Toggle Focus | Look-Ahead Mode | Reset Short Trip | Select Option | Confirm Selection |
-| **Dial Rotate Right** | Highlight Next Track | Look-Ahead Forward | — | Highlight Next Item | Move Cursor Down |
-| **Dial Rotate Left** | Highlight Prev Track | Look-Ahead Back | — | Highlight Prev Item | Move Cursor Up |
-| **Dial Push** | Start Track / Rec | Toggle 3D / North-Up | Cycle Metric View | Enter Submenu / Exec | Execute Action |
+| **Swipe Left / Right** | Cycle Standby ↔ Standalone Dash ↔ Options | Toggle HUD ↔ Bike Dash | Scrub Look-Ahead back / forward | Toggle Bike Dash ↔ HUD / Options | Adjust value / Navigate back |
+| **Swipe Up / Down** | Cycle disconnected views | Scrub / Secondary view action | Adjust Look-Ahead range | Open Options / Return to HUD | Scroll menu items up / down |
+| **Single Tap** | Wake / Focus | Toggle Look-Ahead modal | Exit Look-Ahead modal | Reset / Cycle secondary metric | Activate / cycle selected option |
+
+### 3.2. 1-Button BOOT Mapping (Non-Touch Boards, e.g. `gc9a01_round`)
+
+| Action | Standby QR | 3D Vector HUD | Look-Ahead (Modal) | Bike Computer Dash | Options |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **Short Press** | Next disconnected screen | Toggle Look-Ahead / Step | Step Look-Ahead forward | Next screen (HUD ↔ Dash ↔ Options) | Highlight next item |
+| **Double Press** | Open Options | Switch HUD ↔ Bike Dash | Exit Look-Ahead | Return to 3D HUD | Activate / cycle selected item |
+| **Long Press** | Display-Off Sleep | Open Options / Sleep | Exit Look-Ahead | Open Options | Exit Options |
 
 ---
 
-## 🌈 4. Visual Design System & Color Themes
+## 4. Display-Off Activity Sleep
 
-Kilas HUD supports 5 themes optimized for outdoor ambient lighting conditions:
-
-| Opcode | Theme Name | Background | Primary Accent | Secondary Ticks | Road Fill | Optimal Use Case |
-| :---: | :--- | :---: | :---: | :---: | :---: | :--- |
-| `0x01` | **Neon Cyberpunk** | `#080B10` | `#00F0FF` (Cyan) | `#1E3A5F` (Steel) | `#003366` | Night riding, high-tech aesthetics |
-| `0x02` | **Minimalist Mono** | `#000000` | `#FFFFFF` (White) | `#555555` (Gray) | `#222222` | Maximum contrast, OLED power saving |
-| `0x03` | **Solar Amber** | `#0C0800` | `#FFAA00` (Amber) | `#4E3600` (Gold) | `#332200` | Heavy rain, dense fog, glare reduction |
-| `0x04` | **Forest Green** | `#040C06` | `#00FF66` (Neon) | `#0E3B1C` (Pine) | `#002B11` | Off-road trail riding & enduro |
-| `0x05` | **Stealth Crimson** | `#0C0202` | `#FF2A2A` (Red) | `#4A0E0E` (Wine) | `#2B0000` | Dark night riding (preserves night vision) |
+To protect AMOLED panels from burn-in and conserve power during stops without breaking development or ride sessions:
+- **Inactivity / Manual Sleep**: Turns off the display panel (`display_hal` sleep/panel-off) while keeping **USB-JTAG**, **touch / button wake interrupts**, and the **BLE GATT connection** alive.
+- **Instant Wake**: Any touch gesture, button press, or incoming active navigation event immediately restores the panel to the active screen with zero BLE re-pairing delay.
 
 ---
 
-## 📁 5. Storage & Naming Architecture
+## 5. Visual Design System & Color Themes
 
-### 5.1. Uploaded GPX Tracks (`/tracks/`)
-- **Metadata Extraction**: Parsed by [`GpxParser.ts`](file:///C:/Users/abdka/Development/Arahin/src/lib/engine/GpxParser.ts) from XML tags (`<trk><name>`, `<rte><name>`, or `<metadata><name>`).
-- **Fallback Rule**: Sanitizes raw file basename without `.gpx` (e.g. `bromo_loop_2026.gpx` $\rightarrow$ `"Bromo Loop 2026"`).
-- **BLE Transfer**: Transmitted via Opcode `0xFD` inside the 42-byte `SavedRouteHeader` struct (`char name[32]`).
-- **Hardware Storage**: Saved in SPI Flash as `/tracks/track_<routeId>.bin`.
-
-### 5.2. Onboard Recorded Ride Logs (`/logs/`)
-- **Hardware Creation**: Generated by [`GpsLogger.cpp`](file:///C:/Users/abdka/Development/Arahin/hardware/esp32/src/GpsLogger.cpp) as `/logs/ride_<unixTimestamp>.bin`.
-- **PWA Sync**: Transferred in 128-byte binary chunks via Opcode `0xFE` and stored in IndexedDB as `esp32_ride_<unixTimestamp>.bin`.
-- **UI Presentation**: Displayed in the companion app as formatted local time: `Ride • Oct 5, 2026, 14:28 (14.2 km, 482 pts)`.
-- **Strava / GPX Export**: Serialized as standard XML file: `Arahin_Ride_YYYY-MM-DD_HHMM.gpx`.
+| Opcode (`0xFF 0x02`) | Theme | Primary Accent | Best Use Case |
+| :---: | :--- | :---: | :--- |
+| `0x01` | **Neon Cyan** | `#00F0FF` | Night riding, high-contrast urban streets |
+| `0x02` | **Minimalist Mono** | `#FFFFFF` | Direct sunlight legibility, lowest AMOLED draw |
+| `0x03` | **Solar Amber** | `#FFAA00` | Rain, fog, glare reduction (also used for Look-Ahead modal) |
+| `0x04` | **Forest Green** | `#00FF66` | Off-road / trail riding |
+| `0x05` | **Stealth Crimson** | `#FF2A2A` | Pitch-dark rural riding (preserves night vision) |
 
 ---
 
-## ⚡ 6. Companion PWA Integration & Mirroring
+## 6. Companion PWA Mirroring
 
-The Arahin Web PWA (`src/lib/components/HudCanvas.svelte`) provides pixel-accurate simulation and mirroring of the GC9A01 circular display:
-
-1. **Circular Bezel Clipping**: CSS `clip-path: circle(50%)` with simulated hardware bezel ticks.
-2. **Real-Time BLE Telemetry Sync**: 1Hz bidirectional sync of phone battery, HUD battery, GPS speed, motorcycle accumulator voltage, and route vectors.
-3. **Offline Storage Cache**: IndexedDB multi-store architecture with FIFO recycling (preserving favorites and unsynced logs).
-4. **Standalone Route Push & Pull**: Two-way synchronization of planned routes to the HUD and recorded rides from the HUD.
+The PWA's `src/lib/components/HudCanvas.svelte` mirrors the HUD layout, theme, TBT dock, and Look-Ahead state in real time over Web Bluetooth (`0xFF 0x01..0x07`), allowing riders to configure and preview the display from their phone before riding.

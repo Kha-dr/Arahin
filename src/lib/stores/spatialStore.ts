@@ -873,6 +873,38 @@ export async function loadRoute(
 }
 
 /**
+ * Clears the active route, stops any running simulation, resets navigation state,
+ * and immediately sends an empty/standby frame to a connected ESP32 HUD.
+ */
+export function clearRoute(): void {
+  if (get(telemetry).isSimulating) {
+    telemetryService.stopSimulation();
+  }
+  resetLookAhead();
+  currentRoute.set(null);
+  routeError.set(null);
+  lastSentTbtState = null;
+  breadcrumbs.set([]);
+
+  const cfg = get(hudConfig);
+  if (cfg.navigationMode === 'compass') {
+    hudConfig.update((c) => ({ ...c, navigationMode: 'route' }));
+  }
+
+  if (get(bleService.metrics).status === 'connected') {
+    const emptyVec = new Uint8Array(0);
+    const emptyInter = new Uint8Array(0);
+    const emptyTbt = new Uint8Array([0x00]); // Explicit TBT CLEARED byte per BlePacketProtocol.encodeTbtDeltaPacket
+    if (get(hudConfig).bleMode === 'combined') {
+      const emptyFrame = BlePacketProtocol.encodeCombinedFrame(emptyVec, emptyInter, emptyTbt);
+      bleService.sendCombinedFrame(emptyFrame).catch(() => {});
+    } else {
+      bleService.sendSeparatePackets(emptyVec, emptyInter, emptyTbt).catch(() => {});
+    }
+  }
+}
+
+/**
  * Set a direct target waypoint for Compass / Off-Road navigation without querying routing APIs.
  */
 export function setCompassWaypoint(destination: LatLng, name = 'Target Waypoint') {

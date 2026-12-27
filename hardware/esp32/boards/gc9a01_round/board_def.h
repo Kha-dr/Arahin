@@ -42,6 +42,7 @@ extern "C" {
 #define BOARD_HAS_STATUS_LED            0
 #define BOARD_HAS_BATTERY_ADC           0
 #define BOARD_HAS_CHARGE_DETECT         0
+#define BOARD_HAS_GNSS                  0
 
 // Pins whose output/wake configuration must remain untouched during light sleep
 #define BOARD_LIGHT_SLEEP_KEEP_PINS { \

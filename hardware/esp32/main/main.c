@@ -10,6 +10,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/task.h"
+#include "gnss_hal.h"
 #include "hud_ui.h"
 #include "input_hal.h"
 #include "nvs_flash.h"
@@ -19,6 +20,7 @@ static const char *TAG = "arahin_main";
 
 #define INPUT_EVENT_QUEUE_DEPTH  16U
 #define TELEMETRY_INTERVAL_MS    30000U
+#define GNSS_POLL_INTERVAL_MS    1000U
 #define LOOP_POLL_MS             20U
 #define IDLE_DIM_DISCONN_MS      60000U   /* 60s disconnected -> dim 15% */
 #define IDLE_SLEEP_DISCONN_MS    180000U  /* 3m disconnected -> full light sleep */
@@ -401,6 +403,24 @@ static void handle_options_input(const arahin_input_event_t *evt)
     }
 }
 
+static void handle_standby_input(const arahin_input_event_t *evt)
+{
+    switch (evt->signal) {
+    case ARAHIN_SIGNAL_SWITCH_DASHBOARD:
+    case ARAHIN_SIGNAL_PREV_SCREEN:
+        action_switch_screen(evt);
+        break;
+    case ARAHIN_SIGNAL_CYCLE_THEME:
+        action_cycle_theme(evt->param1, evt->param2);
+        break;
+    case ARAHIN_SIGNAL_STEP_BRIGHTNESS:
+        action_step_brightness(evt->param1, evt->param2);
+        break;
+    default:
+        break;
+    }
+}
+
 static void handle_input_event(const arahin_input_event_t *evt)
 {
     switch (evt->type) {
@@ -420,6 +440,9 @@ static void handle_input_event(const arahin_input_event_t *evt)
             break;
         case HUD_SCREEN_OPTIONS:
             handle_options_input(evt);
+            break;
+        case HUD_SCREEN_STANDBY:
+            handle_standby_input(evt);
             break;
         default:
             break;
@@ -490,17 +513,20 @@ void app_main(void)
     );
     configASSERT(s_ble_queue != NULL && s_input_queue != NULL);
 
-    /* 8. Input HAL & BLE GATT server */
+    /* 8. Input HAL, optional GNSS HAL & BLE GATT server */
     input_hal_init(s_input_queue);
     sync_input_mode_for_screen();
+    (void)gnss_hal_init();
     ESP_ERROR_CHECK(ble_arahin_init(s_ble_queue));
 
     ESP_LOGI(TAG, "Arahin firmware ready (%s, wake=%d)",
              BOARD_NAME, (int)power_mgr_get_wakeup_cause());
 
     TickType_t last_telemetry_tick = xTaskGetTickCount();
+    TickType_t last_gnss_tick = last_telemetry_tick;
     s_last_activity_tick = last_telemetry_tick;
     const TickType_t telemetry_period_ticks = pdMS_TO_TICKS(TELEMETRY_INTERVAL_MS);
+    const TickType_t gnss_period_ticks = pdMS_TO_TICKS(GNSS_POLL_INTERVAL_MS);
 
     /* Single deterministic FSM dispatch loop */
     for (;;) {
@@ -533,8 +559,22 @@ void app_main(void)
         }
 
         TickType_t now = xTaskGetTickCount();
-        uint32_t idle_ms = (uint32_t)((now - s_last_activity_tick) * portTICK_PERIOD_MS);
         bool connected = ble_arahin_is_connected();
+
+        if (!connected && (now - last_gnss_tick) >= gnss_period_ticks) {
+            last_gnss_tick = now;
+            if (gnss_hal_has_fix()) {
+                arahin_telemetry_sync_t gnss_tel;
+                if (gnss_hal_get_telemetry(&gnss_tel)) {
+                    hud_ui_update_telemetry(&gnss_tel);
+                    if (gnss_tel.speed_kmh_x10 >= 30U) {
+                        note_activity();
+                    }
+                }
+            }
+        }
+
+        uint32_t idle_ms = (uint32_t)((now - s_last_activity_tick) * portTICK_PERIOD_MS);
 
         if (connected) {
             if (!s_display_sleeping && idle_ms >= IDLE_SLEEP_CONN_MS) {

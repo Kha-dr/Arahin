@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { currentRoute, exportCurrentGpx, downloadGpxFile, breadcrumbs, backtrackTrail } from '../stores/spatialStore';
+  import { currentRoute, clearRoute, exportCurrentGpx, downloadGpxFile, breadcrumbs, backtrackTrail } from '../stores/spatialStore';
   import { t } from '../stores/localeStore';
 
   export let onOpenFullMap: () => void = () => {};
@@ -50,6 +50,11 @@
         <button class="m3-full-map-btn" on:click={onOpenFullMap} title={$t.map.fullRouteModal}>
           <span class="material-symbols-outlined">map</span>
           <span>{$t.map.fullRouteModal}</span>
+        </button>
+
+        <button class="m3-icon-btn m3-clear-route-btn" on:click={clearRoute} title={$t.map.clearRoute}>
+          <span class="material-symbols-outlined">close</span>
+          <span>{$t.map.clearRoute}</span>
         </button>
       </div>
     </div>
@@ -205,6 +210,17 @@
 
   .m3-icon-btn .material-symbols-outlined {
     font-size: 16px;
+  }
+
+  .m3-clear-route-btn {
+    border-color: rgba(234, 67, 53, 0.35);
+    color: var(--md-sys-color-on-surface-variant);
+  }
+
+  .m3-clear-route-btn:hover {
+    background: rgba(234, 67, 53, 0.14);
+    border-color: #ea4335;
+    color: #f28b82;
   }
 
   .m3-full-map-btn {

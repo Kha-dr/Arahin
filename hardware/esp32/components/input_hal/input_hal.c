@@ -53,6 +53,7 @@ static QueueHandle_t s_out_queue = NULL;
 static QueueHandle_t s_btn_raw_queue = NULL;
 static btn_state_t s_btns[BTN_COUNT];
 static volatile bool s_instant_tap = false;
+static bool s_single_btn_nav_mode = false;
 
 void input_hal_set_instant_tap(bool enable)
 {
@@ -75,6 +76,12 @@ static void emit_event(arahin_input_event_type_t type, arahin_kilas_signal_t sig
         ESP_LOGW(TAG, "Input event queue full, dropping type=%d sig=0x%02X",
                  (int)type, (unsigned)signal);
     }
+}
+
+void input_hal_emit(arahin_input_event_type_t type, arahin_kilas_signal_t signal,
+                    uint16_t param1, uint16_t param2)
+{
+    emit_event(type, signal, param1, param2);
 }
 
 static void IRAM_ATTR button_isr_handler(void *arg)
@@ -146,11 +153,13 @@ static void button_task(void *arg)
                     } else if (held_us >= BTN_LONG_PRESS_US) {
                         boot_tap_pending = false;
                         emit_event(INPUT_EVT_SIGNAL, ARAHIN_SIGNAL_CYCLE_THEME, 0, 0);
-                    } else if (s_btns[BTN_ID_PWR].enabled) {
+                    } else if (!s_single_btn_nav_mode && s_btns[BTN_ID_PWR].enabled) {
                         emit_event(INPUT_EVT_SIGNAL, ARAHIN_SIGNAL_STEP_BRIGHTNESS, 0, 0);
                     } else if (boot_tap_pending && raw.ts_us <= boot_tap_deadline_us) {
                         boot_tap_pending = false;
-                        emit_event(INPUT_EVT_SIGNAL, ARAHIN_SIGNAL_TOGGLE_TBT, 0, 0);
+                        emit_event(INPUT_EVT_SIGNAL,
+                                   s_single_btn_nav_mode ? ARAHIN_SIGNAL_RECENTER_GPS : ARAHIN_SIGNAL_TOGGLE_TBT,
+                                   0, 0);
                     } else {
                         boot_tap_pending = true;
                         boot_tap_deadline_us = raw.ts_us + BTN_DOUBLE_CLICK_US;
@@ -178,7 +187,9 @@ static void button_task(void *arg)
 
         if (boot_tap_pending && !s_btns[BTN_ID_BOOT].stable_pressed && now_us >= boot_tap_deadline_us) {
             boot_tap_pending = false;
-            emit_event(INPUT_EVT_SIGNAL, ARAHIN_SIGNAL_STEP_BRIGHTNESS, 0, 0);
+            emit_event(INPUT_EVT_SIGNAL,
+                       s_single_btn_nav_mode ? ARAHIN_SIGNAL_SWITCH_DASHBOARD : ARAHIN_SIGNAL_STEP_BRIGHTNESS,
+                       0, 0);
         }
     }
 }
@@ -448,7 +459,7 @@ static void touch_task(void *arg)
     }
 }
 
-static esp_err_t touch_hal_init(void)
+esp_err_t input_hal_start_cst9217_touch(void)
 {
     const i2c_master_bus_config_t bus_cfg = {
         .i2c_port = TOUCH_I2C_PORT,
@@ -513,22 +524,24 @@ static esp_err_t touch_hal_init(void)
              BOARD_TOUCH_I2C_SCL_PIN, BOARD_TOUCH_INT_PIN, BOARD_TOUCH_RST_PIN);
     return ESP_OK;
 }
+#else
+esp_err_t input_hal_start_cst9217_touch(void)
+{
+    return ESP_ERR_NOT_SUPPORTED;
+}
 #endif // BOARD_HAS_TOUCH
 
-esp_err_t input_hal_init(QueueHandle_t event_queue)
+esp_err_t input_hal_start_default_buttons(bool single_button_nav_mode)
 {
-    if (event_queue == NULL) {
-        return ESP_ERR_INVALID_ARG;
-    }
-    if (s_out_queue != NULL) {
+    s_single_btn_nav_mode = single_button_nav_mode;
+
+    if (s_btn_raw_queue != NULL) {
         return ESP_OK;
     }
 
-    s_out_queue = event_queue;
     s_btn_raw_queue = xQueueCreate(BTN_RAW_QUEUE_DEPTH, sizeof(btn_raw_evt_t));
     if (s_btn_raw_queue == NULL) {
         ESP_LOGE(TAG, "Failed to create button raw queue");
-        s_out_queue = NULL;
         return ESP_ERR_NO_MEM;
     }
 
@@ -556,12 +569,35 @@ esp_err_t input_hal_init(QueueHandle_t event_queue)
         return ESP_ERR_NO_MEM;
     }
 
+    ESP_LOGI(TAG, "Default buttons started (BOOT=%d, PWR=%d, single_nav=%d)",
+             BOARD_BTN_BOOT_PIN, BOARD_BTN_PWR_PIN, single_button_nav_mode ? 1 : 0);
+    return ESP_OK;
+}
+
+esp_err_t __attribute__((weak)) board_input_init(void)
+{
+    (void)input_hal_start_default_buttons(!BOARD_HAS_TOUCH);
 #if BOARD_HAS_TOUCH
-    ret = touch_hal_init();
+    (void)input_hal_start_cst9217_touch();
+#endif
+    return ESP_OK;
+}
+
+esp_err_t input_hal_init(QueueHandle_t event_queue)
+{
+    if (event_queue == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (s_out_queue != NULL) {
+        return ESP_OK;
+    }
+
+    s_out_queue = event_queue;
+    esp_err_t ret = board_input_init();
     if (ret != ESP_OK) {
+        s_out_queue = NULL;
         return ret;
     }
-#endif
 
     ESP_LOGI(TAG, "Input HAL initialized (BOOT=%d, PWR=%d, touch=%d)",
              BOARD_BTN_BOOT_PIN, BOARD_BTN_PWR_PIN, BOARD_HAS_TOUCH);
