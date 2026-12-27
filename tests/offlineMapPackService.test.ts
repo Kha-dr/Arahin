@@ -3,6 +3,9 @@ import assert from 'node:assert/strict';
 import { get } from 'svelte/store';
 import {
   computeBbox,
+  enumerateTilesForBbox,
+  estimateOfflineTiles,
+  OFFLINE_TILES_CACHE_NAME,
   OpfsPmtilesSource,
   OfflineMapPackService,
   offlineMapPackService,
@@ -94,6 +97,50 @@ describe('OfflineMapPackService', () => {
     it('exports a working singleton instance', () => {
       assert.ok(offlineMapPackService instanceof OfflineMapPackService);
       assert.equal(typeof get(offlineMapPackService.state).routingMode, 'string');
+    });
+  });
+
+  describe('enumerateTilesForBbox & estimateOfflineTiles', () => {
+    it('exports the expected offline tile cache name', () => {
+      assert.equal(OFFLINE_TILES_CACHE_NAME, 'arahin-offline-tiles-v1');
+    });
+
+    it('enumerates valid Web Mercator slippy-map tiles for a small bbox across z11-z15', () => {
+      const bbox = computeBbox({ lat: -6.2088, lng: 106.8456 }, 2);
+      const tiles = enumerateTilesForBbox(bbox, 11, 15);
+      assert.ok(tiles.length > 0 && tiles.length <= 600);
+      assert.ok(tiles.some((t) => t.z === 11));
+      assert.ok(tiles.some((t) => t.z === 15));
+      for (const tile of tiles) {
+        const maxIndex = 2 ** tile.z - 1;
+        assert.ok(tile.x >= 0 && tile.x <= maxIndex);
+        assert.ok(tile.y >= 0 && tile.y <= maxIndex);
+      }
+    });
+
+    it('steps down maxZoom to stay within the 600-tile cap for larger areas', () => {
+      const largeBbox = computeBbox({ lat: -6.2088, lng: 106.8456 }, 15);
+      const tiles = enumerateTilesForBbox(largeBbox, 11, 15);
+      const estimate = estimateOfflineTiles(largeBbox, 11, 15);
+
+      assert.ok(tiles.length > 0 && tiles.length <= 600);
+      assert.equal(estimate.tileCount, tiles.length);
+      assert.ok(estimate.maxZoomUsed < 15);
+      assert.ok(estimate.maxZoomUsed >= 11);
+      assert.equal(
+        estimate.estMb,
+        Math.round(((estimate.tileCount * 25) / 1024) * 100) / 100
+      );
+    });
+
+    it('returns empty tiles and zero estimate for inverted bbox', () => {
+      const tiles = enumerateTilesForBbox([10, 20, 5, 15], 11, 15);
+      assert.deepEqual(tiles, []);
+      assert.deepEqual(estimateOfflineTiles([10, 20, 5, 15], 11, 15), {
+        tileCount: 0,
+        estMb: 0,
+        maxZoomUsed: 11
+      });
     });
   });
 });

@@ -4,6 +4,7 @@
   import type * as LeafletTypes from 'leaflet';
   import {
     computeBbox,
+    estimateOfflineTiles,
     offlineMapPackService,
     type RoutingProviderMode
   } from '../services/OfflineMapPackService';
@@ -37,12 +38,16 @@
   let selectedCenter: LatLng = { ...DEFAULT_CENTER };
   let selectedRadiusKm = 5;
   let regionName = '';
+  let includeMapTiles = true;
 
   $: areaSideKm = selectedRadiusKm * 2;
   $: areaKm2 = areaSideKm * areaSideKm;
   $: estimatedMb = areaKm2 * 0.018;
   $: estimatedSizeLabel =
     estimatedMb >= 10 ? `~${Math.round(estimatedMb)} MB` : `~${estimatedMb.toFixed(1)} MB`;
+  $: selectedBbox = computeBbox(selectedCenter, selectedRadiusKm);
+  $: tileEstimate = estimateOfflineTiles(selectedBbox, 11, 15);
+  $: tileEstimateLabel = `~${tileEstimate.tileCount} ${$t.offlineMaps.tilesUnit} · ~${tileEstimate.estMb.toFixed(1)} MB`;
   $: isLargeArea = selectedRadiusKm > 10;
   $: defaultRegionLabel = `Area ${areaSideKm}x${areaSideKm}km (${selectedCenter.lat.toFixed(3)}, ${selectedCenter.lng.toFixed(3)})`;
 
@@ -233,7 +238,8 @@
       await offlineMapPackService.downloadAreaRoadGraph(
         selectedCenter,
         selectedRadiusKm,
-        label
+        label,
+        includeMapTiles
       );
       regionName = '';
     } catch {
@@ -417,6 +423,17 @@
             />
           </div>
 
+          <label class="tile-checkbox-row">
+            <input
+              type="checkbox"
+              bind:checked={includeMapTiles}
+              class="tile-checkbox"
+              disabled={$packState.isDownloading}
+            />
+            <span class="tile-checkbox-text">{$t.offlineMaps.includeMapTilesLabel}</span>
+            <span class="tile-estimate-pill">{tileEstimateLabel}</span>
+          </label>
+
           <input
             type="text"
             bind:value={regionName}
@@ -461,7 +478,14 @@
               {#each $packState.graphPacks as pack (pack.id)}
                 <li class="pack-item">
                   <div class="pack-info">
-                    <span class="pack-name">{pack.name}</span>
+                    <div class="pack-name-row">
+                      <span class="pack-name">{pack.name}</span>
+                      {#if pack.cachedTilesCount && pack.cachedTilesCount > 0}
+                        <span class="tile-badge">
+                          {pack.cachedTilesCount} {$t.offlineMaps.tilesUnit}
+                        </span>
+                      {/if}
+                    </div>
                     <span class="pack-meta">
                       {pack.nodeCount.toLocaleString()} {$t.offlineMaps.nodes} ·
                       {pack.edgeCount.toLocaleString()} {$t.offlineMaps.edges} ·
@@ -1013,6 +1037,51 @@
     background: rgba(16, 185, 129, 0.18);
     color: #10b981;
     border: 1px solid rgba(16, 185, 129, 0.4);
+  }
+
+  .tile-badge {
+    font-size: 0.66rem;
+    font-weight: 700;
+    padding: 2px 7px;
+    border-radius: 9999px;
+    background: rgba(56, 189, 248, 0.15);
+    color: #38bdf8;
+    border: 1px solid rgba(56, 189, 248, 0.35);
+    white-space: nowrap;
+  }
+
+  .tile-checkbox-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    padding: 8px 10px;
+    border-radius: 10px;
+    background: var(--md-sys-color-surface-container, #1e293b);
+    border: 1px solid var(--md-sys-color-outline-variant, #334155);
+    cursor: pointer;
+    font-size: 0.78rem;
+  }
+
+  .tile-checkbox {
+    accent-color: #00e5ff;
+    width: 15px;
+    height: 15px;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+
+  .tile-checkbox-text {
+    flex: 1;
+    font-weight: 600;
+    color: var(--md-sys-color-on-surface, #f8fafc);
+  }
+
+  .tile-estimate-pill {
+    font-family: var(--md-sys-typescale-font-mono, monospace);
+    font-size: 0.71rem;
+    color: var(--md-sys-color-primary, #38bdf8);
+    white-space: nowrap;
   }
 
   .icon-delete-btn {

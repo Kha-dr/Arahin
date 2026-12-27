@@ -269,6 +269,8 @@ export interface TranslationDictionary {
     areaSizeLabel: string;
     estSizeLabel: string;
     largeAreaWarn: string;
+    includeMapTilesLabel: string;
+    tilesUnit: string;
     regionNameLabel: string;
     downloadSelectedArea: string;
     importGraph: string;
@@ -561,6 +563,8 @@ export const translations: Record<SupportedLocale, TranslationDictionary> = {
       areaSizeLabel: 'Ukuran Area',
       estSizeLabel: 'Perkiraan',
       largeAreaWarn: 'Area besar (Overpass lebih lambat di kota padat)',
+      includeMapTilesLabel: 'Sertakan Visual Peta Offline (z11–z15)',
+      tilesUnit: 'tile',
       regionNameLabel: 'Nama wilayah (opsional)',
       downloadSelectedArea: 'Unduh Area Terpilih',
       importGraph: 'Impor .geojson / .json',
@@ -851,6 +855,8 @@ export const translations: Record<SupportedLocale, TranslationDictionary> = {
       areaSizeLabel: 'Box Size',
       estSizeLabel: 'Est. size',
       largeAreaWarn: 'Large area (Overpass may be slower in dense cities)',
+      includeMapTilesLabel: 'Include Offline Map Visuals (z11–z15)',
+      tilesUnit: 'tiles',
       regionNameLabel: 'Region name (optional)',
       downloadSelectedArea: 'Download Selected Area',
       importGraph: 'Import .geojson / .json',

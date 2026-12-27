@@ -6,6 +6,8 @@
 import { build, files, version } from '$service-worker';
 
 const CACHE_NAME = `arahin-cache-${version}`;
+const OFFLINE_TILES_CACHE = 'arahin-offline-tiles-v1';
+const TILE_CACHE = 'arahin-tiles-v1';
 const ASSETS = [...build, ...files];
 
 const sw = self as unknown as ServiceWorkerGlobalScope;
@@ -30,7 +32,7 @@ sw.addEventListener('activate', (event) => {
       caches.keys().then((keys) => {
         return Promise.all(
           keys.map((key) => {
-            if (key !== CACHE_NAME) {
+            if (key !== CACHE_NAME && key !== OFFLINE_TILES_CACHE && key !== TILE_CACHE) {
               return caches.delete(key);
             }
           })
@@ -58,25 +60,26 @@ sw.addEventListener('fetch', (event) => {
   }
 
   // Check if request is for map tiles (OpenStreetMap)
-  const isMapTile = url.hostname.includes('openstreetmap.org');
-
-  if (isMapTile) {
-    const TILE_CACHE = 'arahin-tiles-v1';
+  if (url.hostname.endsWith('tile.openstreetmap.org')) {
     event.respondWith(
-      caches.open(TILE_CACHE).then(async (cache) => {
-        const cached = await cache.match(event.request);
-        if (cached) return cached;
+      (async () => {
+        const offlineCache = await caches.open(OFFLINE_TILES_CACHE);
+        const offlineCached = await offlineCache.match(event.request);
+        if (offlineCached) return offlineCached;
+
+        const visitedCache = await caches.open(TILE_CACHE);
         try {
           const fresh = await fetch(event.request);
           if (fresh.ok) {
-            cache.put(event.request, fresh.clone());
+            visitedCache.put(event.request, fresh.clone());
           }
           return fresh;
         } catch {
-          // Return transparent 1x1 png if offline and tile not cached
-          return cached || new Response('', { status: 200, headers: { 'Content-Type': 'image/png' } });
+          // Fallback to previously visited tile or transparent 1x1 png if offline
+          const visitedCached = await visitedCache.match(event.request);
+          return visitedCached || new Response('', { status: 200, headers: { 'Content-Type': 'image/png' } });
         }
-      })
+      })()
     );
     return;
   }

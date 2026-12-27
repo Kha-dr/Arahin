@@ -22,6 +22,7 @@ export interface RoadGraphPackMeta {
   edgeCount: number;
   bounds: [number, number, number, number];
   createdAt: number;
+  cachedTilesCount?: number;
 }
 
 export interface OfflineMapPackState {
@@ -44,10 +45,15 @@ interface PersistedIndex {
   graphPacks: RoadGraphPackMeta[];
 }
 
+export const OFFLINE_TILES_CACHE_NAME = 'arahin-offline-tiles-v1';
+
 const STORAGE_INDEX_KEY = 'arahin_offline_map_packs_v1';
 const PMTILES_DIR = 'arahin-pmtiles';
 const GRAPHS_DIR = 'arahin-graphs';
 const MAX_CACHED_GRAPHS = 2;
+const MAX_OFFLINE_TILES = 600;
+const AVG_OFFLINE_TILE_KB = 25;
+const MAX_MERCATOR_LAT = 85.05112878;
 
 const OVERPASS_ENDPOINTS = [
   'https://overpass-api.de/api/interpreter',
@@ -79,6 +85,99 @@ export function computeBbox(
   const east = Math.min(180, center.lng + lngDelta);
 
   return [south, west, north, east];
+}
+
+function lngToTileX(lng: number, z: number): number {
+  const n = 2 ** z;
+  const clampedLng = Math.max(-180, Math.min(180, lng));
+  const x = Math.floor(((clampedLng + 180) / 360) * n);
+  return Math.max(0, Math.min(n - 1, x));
+}
+
+function latToTileY(lat: number, z: number): number {
+  const n = 2 ** z;
+  const clampedLat = Math.max(-MAX_MERCATOR_LAT, Math.min(MAX_MERCATOR_LAT, lat));
+  const latRad = (clampedLat * Math.PI) / 180;
+  const y = Math.floor(
+    ((1 - Math.log(Math.tan(latRad) + 1 / Math.cos(latRad)) / Math.PI) / 2) * n
+  );
+  return Math.max(0, Math.min(n - 1, y));
+}
+
+function enumerateTilesWithMeta(
+  bbox: [number, number, number, number],
+  minZoom = 11,
+  maxZoom = 15
+): { tiles: Array<{ z: number; x: number; y: number }>; maxZoomUsed: number } {
+  const safeMinZoom = Math.max(0, Math.min(19, Math.floor(minZoom)));
+  const safeMaxZoom = Math.max(safeMinZoom, Math.min(19, Math.floor(maxZoom)));
+  const [south, west, north, east] = bbox;
+
+  if (
+    !Number.isFinite(south) ||
+    !Number.isFinite(west) ||
+    !Number.isFinite(north) ||
+    !Number.isFinite(east) ||
+    north < south ||
+    east < west
+  ) {
+    return { tiles: [], maxZoomUsed: safeMinZoom };
+  }
+
+  let effectiveMaxZoom = safeMaxZoom;
+  while (effectiveMaxZoom > safeMinZoom) {
+    let total = 0;
+    for (let z = safeMinZoom; z <= effectiveMaxZoom; z++) {
+      const xMin = lngToTileX(west, z);
+      const xMax = lngToTileX(east, z);
+      const yMin = latToTileY(north, z);
+      const yMax = latToTileY(south, z);
+      total += (xMax - xMin + 1) * (yMax - yMin + 1);
+    }
+    if (total <= MAX_OFFLINE_TILES) break;
+    effectiveMaxZoom--;
+  }
+
+  const tiles: Array<{ z: number; x: number; y: number }> = [];
+  for (let z = safeMinZoom; z <= effectiveMaxZoom && tiles.length < MAX_OFFLINE_TILES; z++) {
+    const xMin = lngToTileX(west, z);
+    const xMax = lngToTileX(east, z);
+    const yMin = latToTileY(north, z);
+    const yMax = latToTileY(south, z);
+    for (let x = xMin; x <= xMax && tiles.length < MAX_OFFLINE_TILES; x++) {
+      for (let y = yMin; y <= yMax && tiles.length < MAX_OFFLINE_TILES; y++) {
+        tiles.push({ z, x, y });
+      }
+    }
+  }
+
+  return { tiles, maxZoomUsed: effectiveMaxZoom };
+}
+
+/**
+ * Enumerate Web Mercator slippy-map XYZ tiles for a [south, west, north, east] bbox,
+ * stepping down maxZoom as needed so total tile count stays capped at 600.
+ */
+export function enumerateTilesForBbox(
+  bbox: [number, number, number, number],
+  minZoom = 11,
+  maxZoom = 15
+): Array<{ z: number; x: number; y: number }> {
+  return enumerateTilesWithMeta(bbox, minZoom, maxZoom).tiles;
+}
+
+/**
+ * Estimate offline tile count, storage footprint (~25 KB/tile), and effective max zoom.
+ */
+export function estimateOfflineTiles(
+  bbox: [number, number, number, number],
+  minZoom = 11,
+  maxZoom = 15
+): { tileCount: number; estMb: number; maxZoomUsed: number } {
+  const { tiles, maxZoomUsed } = enumerateTilesWithMeta(bbox, minZoom, maxZoom);
+  const tileCount = tiles.length;
+  const estMb = Math.round(((tileCount * AVG_OFFLINE_TILE_KB) / 1024) * 100) / 100;
+  return { tileCount, estMb, maxZoomUsed };
 }
 
 /**
@@ -468,15 +567,101 @@ export class OfflineMapPackService {
     return this.readFileFromOpfs(PMTILES_DIR, meta.fileName);
   }
 
+  async downloadAreaMapTiles(
+    bbox: [number, number, number, number],
+    minZoom = 11,
+    maxZoom = 15
+  ): Promise<number> {
+    if (typeof caches === 'undefined' || typeof fetch === 'undefined') {
+      return 0;
+    }
+
+    const tiles = enumerateTilesForBbox(bbox, minZoom, maxZoom);
+    if (tiles.length === 0) return 0;
+
+    const manageDownloadingFlag = !this.currentState.isDownloading;
+    if (manageDownloadingFlag) {
+      this.updateState({
+        isDownloading: true,
+        downloadProgress: 0,
+        downloadLabel: `Caching map visuals (0/${tiles.length} tiles)...`,
+        lastError: null
+      });
+    }
+
+    let cache: Cache;
+    try {
+      cache = await caches.open(OFFLINE_TILES_CACHE_NAME);
+    } catch {
+      if (manageDownloadingFlag) {
+        this.updateState({
+          isDownloading: false,
+          downloadProgress: 0,
+          downloadLabel: ''
+        });
+      }
+      return 0;
+    }
+
+    let nextIndex = 0;
+    let processed = 0;
+    let cachedCount = 0;
+    const concurrency = Math.min(4, tiles.length);
+
+    const worker = async () => {
+      while (nextIndex < tiles.length) {
+        const i = nextIndex++;
+        const { z, x, y } = tiles[i];
+        const url = `https://tile.openstreetmap.org/${z}/${x}/${y}.png`;
+        try {
+          const existing = await cache.match(url);
+          if (existing) {
+            cachedCount++;
+          } else {
+            const response = await fetch(url);
+            if (response.ok) {
+              await cache.put(url, response);
+              cachedCount++;
+            }
+          }
+        } catch {
+          // Skip individual tile failures so offline/partial networks still cache available tiles
+        } finally {
+          processed++;
+          this.updateState({
+            downloadProgress: Math.min(99, Math.round((processed / tiles.length) * 100)),
+            downloadLabel: `Caching map visuals (${processed}/${tiles.length} tiles)...`
+          });
+        }
+      }
+    };
+
+    try {
+      await Promise.all(Array.from({ length: concurrency }, () => worker()));
+    } finally {
+      if (manageDownloadingFlag) {
+        this.updateState({
+          isDownloading: false,
+          downloadProgress: 100,
+          downloadLabel: ''
+        });
+      }
+    }
+
+    return cachedCount;
+  }
+
   async downloadAreaRoadGraph(
     center: LatLng,
     radiusKm: number,
-    name: string
+    name: string,
+    includeMapTiles = false
   ): Promise<RoadGraphPackMeta> {
     const id = generateId('graph');
     const fileName = `${id}.json`;
     const packName = name.trim() || 'Offline Road Graph';
-    const [s, w, n, e] = computeBbox(center, radiusKm);
+    const bbox = computeBbox(center, radiusKm);
+    const [s, w, n, e] = bbox;
 
     this.updateState({
       isDownloading: true,
@@ -528,6 +713,16 @@ export class OfflineMapPackService {
       });
 
       const meta = await this.saveRoadGraphToOpfs(graph, fileName);
+
+      if (includeMapTiles) {
+        const cachedTilesCount = await this.downloadAreaMapTiles(bbox, 11, 15);
+        meta.cachedTilesCount = cachedTilesCount;
+        const graphPacks = this.currentState.graphPacks.map((g) =>
+          g.id === meta.id ? { ...g, cachedTilesCount } : g
+        );
+        this.updateState({ graphPacks });
+        this.persistIndex();
+      }
 
       this.updateState({
         isDownloading: false,
