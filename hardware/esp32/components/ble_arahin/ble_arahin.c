@@ -43,12 +43,17 @@ static const ble_uuid128_t s_control_chr_uuid =
     BLE_UUID128_INIT(0x14, 0x12, 0x8a, 0x76, 0x04, 0xd1, 0x6c, 0x4f,
                      0x7e, 0x53, 0xf2, 0xe8, 0x05, 0x00, 0xb1, 0x19);
 
+static const ble_uuid128_t s_ota_chr_uuid =
+    BLE_UUID128_INIT(0x14, 0x12, 0x8a, 0x76, 0x04, 0xd1, 0x6c, 0x4f,
+                     0x7e, 0x53, 0xf2, 0xe8, 0x06, 0x00, 0xb1, 0x19);
+
 typedef enum {
     ARAHIN_CHR_COMBINED = 1,
     ARAHIN_CHR_VECTOR,
     ARAHIN_CHR_INTERSECTION,
     ARAHIN_CHR_TBT,
     ARAHIN_CHR_CONTROL,
+    ARAHIN_CHR_OTA,
 } arahin_chr_id_t;
 
 /* -------------------------------------------------------------------------- */
@@ -61,6 +66,10 @@ static uint8_t s_own_addr_type = 0;
 static uint16_t s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
 static uint16_t s_control_val_handle = 0;
 static bool s_notify_enabled = false;
+static uint16_t s_ota_val_handle = 0;
+static bool s_ota_notify_enabled = false;
+static uint16_t s_conn_mtu = 23U;
+static ble_arahin_ota_rx_cb_t s_ota_rx_cb = NULL;
 static portMUX_TYPE s_state_mux = portMUX_INITIALIZER_UNLOCKED;
 
 /* Static buffers used strictly on the single NimBLE host task */
@@ -220,6 +229,17 @@ static int ble_arahin_gatt_access(uint16_t conn_handle, uint16_t attr_handle,
             return 0;
         }
 
+        case ARAHIN_CHR_OTA: {
+            ble_arahin_ota_rx_cb_t cb;
+            taskENTER_CRITICAL(&s_state_mux);
+            cb = s_ota_rx_cb;
+            taskEXIT_CRITICAL(&s_state_mux);
+            if (cb != NULL && copied_len > 0U) {
+                cb(s_rx_buf, copied_len);
+            }
+            return 0;
+        }
+
         default:
             return BLE_ATT_ERR_UNLIKELY;
     }
@@ -257,6 +277,14 @@ static const struct ble_gatt_chr_def s_gatt_chars[] = {
         .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_WRITE |
                  BLE_GATT_CHR_F_WRITE_NO_RSP | BLE_GATT_CHR_F_NOTIFY,
         .val_handle = &s_control_val_handle,
+    },
+    {
+        .uuid = &s_ota_chr_uuid.u,
+        .access_cb = ble_arahin_gatt_access,
+        .arg = (void *)(uintptr_t)ARAHIN_CHR_OTA,
+        .flags = BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_WRITE_NO_RSP |
+                 BLE_GATT_CHR_F_NOTIFY,
+        .val_handle = &s_ota_val_handle,
     },
     { 0 },
 };
@@ -319,6 +347,8 @@ static int ble_arahin_gap_event(struct ble_gap_event *event, void *arg)
                 taskENTER_CRITICAL(&s_state_mux);
                 s_conn_handle = event->connect.conn_handle;
                 s_notify_enabled = false;
+                s_ota_notify_enabled = false;
+                s_conn_mtu = 23U;
                 taskEXIT_CRITICAL(&s_state_mux);
 
                 memset(&s_nav_state, 0, sizeof(s_nav_state));
@@ -349,6 +379,8 @@ static int ble_arahin_gap_event(struct ble_gap_event *event, void *arg)
             taskENTER_CRITICAL(&s_state_mux);
             s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
             s_notify_enabled = false;
+            s_ota_notify_enabled = false;
+            s_conn_mtu = 23U;
             taskEXIT_CRITICAL(&s_state_mux);
 
             memset(&s_nav_state, 0, sizeof(s_nav_state));
@@ -386,10 +418,19 @@ static int ble_arahin_gap_event(struct ble_gap_event *event, void *arg)
                         desc);
                     (void)send_control_notify(desc, desc_len);
                 }
+            } else if (event->subscribe.attr_handle == s_ota_val_handle) {
+                bool enabled = (event->subscribe.cur_notify != 0);
+                taskENTER_CRITICAL(&s_state_mux);
+                s_ota_notify_enabled = enabled;
+                taskEXIT_CRITICAL(&s_state_mux);
+                ESP_LOGI(TAG, "OTA notify %s", enabled ? "enabled" : "disabled");
             }
             return 0;
 
         case BLE_GAP_EVENT_MTU:
+            taskENTER_CRITICAL(&s_state_mux);
+            s_conn_mtu = event->mtu.value;
+            taskEXIT_CRITICAL(&s_state_mux);
             ESP_LOGI(TAG, "MTU updated conn=%u mtu=%u",
                      event->mtu.conn_handle, event->mtu.value);
             return 0;
@@ -451,7 +492,7 @@ esp_err_t ble_arahin_init(QueueHandle_t event_queue)
     ble_hs_cfg.sync_cb = ble_arahin_on_sync;
     ble_hs_cfg.gatts_register_cb = NULL;
 
-    (void)ble_att_set_preferred_mtu(247);
+    (void)ble_att_set_preferred_mtu(512);
 
     ble_svc_gap_init();
     ble_svc_gatt_init();
@@ -520,4 +561,54 @@ esp_err_t ble_arahin_disconnect(void)
 
     int rc = ble_gap_terminate(handle, BLE_ERR_REM_USER_CONN_TERM);
     return (rc == 0) ? ESP_OK : ESP_FAIL;
+}
+
+void ble_arahin_set_ota_rx_cb(ble_arahin_ota_rx_cb_t cb)
+{
+    taskENTER_CRITICAL(&s_state_mux);
+    s_ota_rx_cb = cb;
+    taskEXIT_CRITICAL(&s_state_mux);
+}
+
+esp_err_t ble_arahin_send_ota_notify(const uint8_t *payload, size_t len)
+{
+    if (!s_initialized || payload == NULL || len == 0U) {
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    uint16_t conn_handle;
+    bool notify_enabled;
+    uint16_t val_handle;
+
+    taskENTER_CRITICAL(&s_state_mux);
+    conn_handle = s_conn_handle;
+    notify_enabled = s_ota_notify_enabled;
+    val_handle = s_ota_val_handle;
+    taskEXIT_CRITICAL(&s_state_mux);
+
+    if (conn_handle == BLE_HS_CONN_HANDLE_NONE || !notify_enabled || val_handle == 0U) {
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    struct os_mbuf *om = ble_hs_mbuf_from_flat(payload, (uint16_t)len);
+    if (om == NULL) {
+        return ESP_ERR_NO_MEM;
+    }
+
+    int rc = ble_gatts_notify_custom(conn_handle, val_handle, om);
+    if (rc != 0) {
+        ESP_LOGW(TAG, "OTA ble_gatts_notify_custom failed rc=%d", rc);
+        return ESP_FAIL;
+    }
+
+    return ESP_OK;
+}
+
+uint16_t ble_arahin_get_mtu(void)
+{
+    uint16_t mtu;
+    taskENTER_CRITICAL(&s_state_mux);
+    mtu = s_conn_mtu;
+    taskEXIT_CRITICAL(&s_state_mux);
+    return mtu;
 }

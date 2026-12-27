@@ -42,7 +42,7 @@ extern "C" {
 #endif
 
 #ifndef FW_MIN
-#define FW_MIN 0U
+#define FW_MIN 1U
 #endif
 
 #ifndef FW_PAT
@@ -357,6 +357,27 @@ esp_err_t ble_arahin_send_telemetry(uint8_t batt_pct, uint8_t flags);
  * @brief Disconnect the active BLE central if connected.
  */
 esp_err_t ble_arahin_disconnect(void);
+
+/**
+ * @brief Callback invoked from the NimBLE host task when data is written to OTA_CHAR.
+ *        Must be non-blocking (enqueue to a worker task).
+ */
+typedef void (*ble_arahin_ota_rx_cb_t)(const uint8_t *data, size_t len);
+
+/**
+ * @brief Register the inbound OTA_CHAR write callback.
+ */
+void ble_arahin_set_ota_rx_cb(ble_arahin_ota_rx_cb_t cb);
+
+/**
+ * @brief Send an outbound notification on OTA_CHAR.
+ */
+esp_err_t ble_arahin_send_ota_notify(const uint8_t *payload, size_t len);
+
+/**
+ * @brief Return the negotiated ATT MTU for the active BLE connection (default 23).
+ */
+uint16_t ble_arahin_get_mtu(void);
 
 #endif /* ESP_PLATFORM && !ARAHIN_HOST_TEST */
 

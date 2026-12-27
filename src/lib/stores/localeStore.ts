@@ -42,6 +42,22 @@ export interface TranslationDictionary {
     guideAndroid: string;
     guideIos: string;
     modalTitle: string;
+    ota: {
+      title: string;
+      currentVersion: string;
+      latestVersion: string;
+      upToDate: string;
+      updateAvailable: string;
+      startUpdate: string;
+      flashLocalBin: string;
+      cancel: string;
+      checking: string;
+      flashing: string;
+      verifying: string;
+      rebooting: string;
+      done: string;
+      unsupported: string;
+    };
   };
   hud: {
     vectorPreview: string;
@@ -281,7 +297,23 @@ export const translations: Record<SupportedLocale, TranslationDictionary> = {
       guideScan: 'Klik Pindai & Sambungkan Kilas dan pilih perangkat dari popup browser.',
       guideAndroid: 'Android & PC: Didukung langsung di Google Chrome & Edge melalui HTTPS.',
       guideIos: 'iPhone / iOS: Web Bluetooth membutuhkan browser gratis Bluefy.',
-      modalTitle: 'Display Kilas Arahin'
+      modalTitle: 'Display Kilas Arahin',
+      ota: {
+        title: 'Firmware OTA',
+        currentVersion: 'Versi Saat Ini',
+        latestVersion: 'Versi Terbaru',
+        upToDate: 'Sudah Terbaru',
+        updateAvailable: 'Pembaruan Tersedia',
+        startUpdate: 'Perbarui Firmware',
+        flashLocalBin: 'Local .bin',
+        cancel: 'Batal',
+        checking: 'Memeriksa pembaruan...',
+        flashing: 'Mengirim firmware...',
+        verifying: 'Memverifikasi SHA-256...',
+        rebooting: 'Memulai ulang perangkat...',
+        done: 'Pembaruan selesai!',
+        unsupported: 'Tidak didukung pada firmware saat ini'
+      }
     },
     hud: {
       vectorPreview: 'Pratinjau Vektor HUD',
@@ -519,7 +551,23 @@ export const translations: Record<SupportedLocale, TranslationDictionary> = {
       guideScan: 'Click Scan & Connect Kilas and select your device from the browser popup.',
       guideAndroid: 'Android & PC: Supported natively in Google Chrome & Edge over HTTPS.',
       guideIos: 'iPhone / iOS: Web Bluetooth requires the free Bluefy browser.',
-      modalTitle: 'Kilas Arahin Display'
+      modalTitle: 'Kilas Arahin Display',
+      ota: {
+        title: 'Firmware OTA',
+        currentVersion: 'Current Version',
+        latestVersion: 'Latest Version',
+        upToDate: 'Up to date',
+        updateAvailable: 'Update Available',
+        startUpdate: 'Update Firmware',
+        flashLocalBin: 'Local .bin',
+        cancel: 'Cancel',
+        checking: 'Checking for updates...',
+        flashing: 'Flashing firmware...',
+        verifying: 'Verifying SHA-256...',
+        rebooting: 'Rebooting device...',
+        done: 'Update complete!',
+        unsupported: 'Not supported on current firmware'
+      }
     },
     hud: {
       vectorPreview: 'HUD Vector Preview',

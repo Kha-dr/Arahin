@@ -103,6 +103,7 @@ static lv_obj_t *s_screen_nav = NULL;
 static lv_obj_t *s_screen_dash = NULL;
 static lv_obj_t *s_screen_options = NULL;
 static lv_obj_t *s_screen_standby = NULL;
+static lv_obj_t *s_screen_ota = NULL;
 
 static lv_obj_t *s_bg_overlay = NULL;
 static lv_obj_t *s_bezel_ring = NULL;
@@ -1010,6 +1011,11 @@ static void refresh_status_pill_locked(void)
         return;
     }
 
+    if (s_active_screen == HUD_SCREEN_OTA) {
+        lv_obj_add_flag(s_status_pill, LV_OBJ_FLAG_HIDDEN);
+        return;
+    }
+
     const hud_theme_palette_t *t = &s_themes[s_theme_idx];
 
     if (s_toast_active && s_toast_buf[0] != '\0') {
@@ -1208,7 +1214,7 @@ static void refresh_look_ahead_visuals_locked(void)
 
 static void set_screen_locked(hud_screen_t screen)
 {
-    if ((unsigned)screen > (unsigned)HUD_SCREEN_STANDBY) {
+    if ((unsigned)screen > (unsigned)HUD_SCREEN_OTA) {
         return;
     }
 
@@ -1241,6 +1247,13 @@ static void set_screen_locked(hud_screen_t screen)
             lv_obj_remove_flag(s_screen_standby, LV_OBJ_FLAG_HIDDEN);
         } else {
             lv_obj_add_flag(s_screen_standby, LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+    if (s_screen_ota != NULL) {
+        if (screen == HUD_SCREEN_OTA) {
+            lv_obj_remove_flag(s_screen_ota, LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_obj_add_flag(s_screen_ota, LV_OBJ_FLAG_HIDDEN);
         }
     }
 
@@ -1612,6 +1625,12 @@ static void build_hud_scene(lv_obj_t *root)
         lv_obj_add_flag(s_screen_standby, LV_OBJ_FLAG_HIDDEN);
     }
 
+    /* Screen 5: Wireless BLE OTA Progress Screen */
+    s_screen_ota = hud_screen_ota_create(root, &s_themes[s_theme_idx]);
+    if (s_screen_ota != NULL) {
+        lv_obj_add_flag(s_screen_ota, LV_OBJ_FLAG_HIDDEN);
+    }
+
     /* 6. Top-Center Status / Look-Ahead / Toast Pill (drawn above all 3 screens) */
     s_status_pill = lv_obj_create(root);
     lv_obj_set_size(s_status_pill, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
@@ -1719,7 +1738,7 @@ esp_err_t hud_ui_init(lv_display_t *disp)
 
 void hud_ui_set_screen(hud_screen_t screen)
 {
-    if (!s_initialized || (unsigned)screen > (unsigned)HUD_SCREEN_STANDBY || !lvgl_port_lock(0)) {
+    if (!s_initialized || (unsigned)screen > (unsigned)HUD_SCREEN_OTA || !lvgl_port_lock(0)) {
         return;
     }
 
@@ -1739,29 +1758,9 @@ void hud_ui_next_screen(int delta)
     }
 
     if (!s_ble_connected) {
-#if BOARD_HAS_GNSS
-        static const hud_screen_t k_standalone_screens[3] = {
-            HUD_SCREEN_STANDBY,
-            HUD_SCREEN_DASH,
-            HUD_SCREEN_OPTIONS,
-        };
-        int cur = 0;
-        for (int i = 0; i < 3; i++) {
-            if (k_standalone_screens[i] == s_active_screen) {
-                cur = i;
-                break;
-            }
-        }
-        int next = (cur + delta) % 3;
-        if (next < 0) {
-            next += 3;
-        }
-        set_screen_locked(k_standalone_screens[next]);
-#else
         set_screen_locked((s_active_screen == HUD_SCREEN_STANDBY)
                               ? HUD_SCREEN_OPTIONS
                               : HUD_SCREEN_STANDBY);
-#endif
     } else {
         int cur = (s_active_screen == HUD_SCREEN_STANDBY) ? 0 : (int)s_active_screen;
         int next = (cur + delta) % 3;
@@ -2352,4 +2351,15 @@ const char *hud_ui_get_theme_name(void)
 bool hud_ui_is_tbt_visible(void)
 {
     return !s_tbt_user_hidden;
+}
+
+void hud_ui_update_ota_progress(uint8_t percent, uint32_t received_kb,
+                                uint32_t total_kb, const char *status_text)
+{
+    if (!s_initialized || !lvgl_port_lock(0)) {
+        return;
+    }
+
+    hud_screen_ota_update(percent, received_kb, total_kb, status_text);
+    lvgl_port_unlock();
 }

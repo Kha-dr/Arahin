@@ -1,6 +1,7 @@
-# ESP-IDF Partition Table for ESP32-S3 (8MB base, auto-expanded to 16MB by package_firmware.py)
+# ESP-IDF Dual-OTA Partition Table (fits 4MB, 8MB, and 16MB flash)
 # Name,     Type, SubType, Offset,   Size,     Flags
 nvs,        data, nvs,     ,         24K,
+otadata,    data, ota,     ,         8K,
 phy_init,   data, phy,     ,         4K,
-factory,    app,  factory, ,         2M,
-storage,    data, fat,     ,         6080K,
+ota_0,      app,  ota_0,   ,         1920K,
+ota_1,      app,  ota_1,   ,         1920K,

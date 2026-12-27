@@ -547,23 +547,6 @@ void board_light_sleep_pins_init(void);
 #endif
 #endif
 
-// Onboard GNSS
-#ifndef BOARD_HAS_GNSS
-#define BOARD_HAS_GNSS 0
-#endif
-#ifndef BOARD_GNSS_UART_NUM
-#define BOARD_GNSS_UART_NUM 1
-#endif
-#ifndef BOARD_GNSS_TX_PIN
-#define BOARD_GNSS_TX_PIN -1
-#endif
-#ifndef BOARD_GNSS_RX_PIN
-#define BOARD_GNSS_RX_PIN -1
-#endif
-#ifndef BOARD_GNSS_BAUD
-#define BOARD_GNSS_BAUD 115200
-#endif
-
 #ifdef __cplusplus
 }
 #endif

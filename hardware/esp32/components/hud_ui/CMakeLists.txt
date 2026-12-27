@@ -4,6 +4,7 @@ idf_component_register(
         "hud_screen_dash.c"
         "hud_screen_options.c"
         "hud_screen_standby.c"
+        "hud_screen_ota.c"
     INCLUDE_DIRS
         "include"
     REQUIRES

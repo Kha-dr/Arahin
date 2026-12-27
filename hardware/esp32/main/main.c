@@ -7,20 +7,20 @@
 #include "display_hal.h"
 #include "esp_err.h"
 #include "esp_log.h"
+#include "esp_ota_ops.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/task.h"
-#include "gnss_hal.h"
 #include "hud_ui.h"
 #include "input_hal.h"
 #include "nvs_flash.h"
+#include "ota_mgr.h"
 #include "power_mgr.h"
 
 static const char *TAG = "arahin_main";
 
 #define INPUT_EVENT_QUEUE_DEPTH  16U
 #define TELEMETRY_INTERVAL_MS    30000U
-#define GNSS_POLL_INTERVAL_MS    1000U
 #define LOOP_POLL_MS             20U
 #define IDLE_DIM_DISCONN_MS      60000U   /* 60s disconnected -> dim 15% */
 #define IDLE_SLEEP_DISCONN_MS    180000U  /* 3m disconnected -> full light sleep */
@@ -211,16 +211,23 @@ static void handle_ble_event(const arahin_ble_event_t *evt)
         break;
 
     case ARAHIN_BLE_EVT_DISCONNECTED:
+        ota_mgr_on_ble_disconnected();
         s_app_state = APP_STATE_STANDBY;
         hud_ui_set_ble_connected(false);
         ESP_LOGI(TAG, "State -> STANDBY (BLE disconnected)");
         break;
 
     case ARAHIN_BLE_EVT_NAV_UPDATE:
+        if (ota_mgr_is_active()) {
+            break;
+        }
         hud_ui_update_nav(&evt->nav);
         break;
 
     case ARAHIN_BLE_EVT_CONTROL_CMD:
+        if (ota_mgr_is_active()) {
+            break;
+        }
         switch (evt->control.opcode) {
         case ARAHIN_CTRL_OP_BRIGHTNESS:
             s_brightness_pct = (evt->control.brightness_pct > 100U)
@@ -423,6 +430,11 @@ static void handle_standby_input(const arahin_input_event_t *evt)
 
 static void handle_input_event(const arahin_input_event_t *evt)
 {
+    if (ota_mgr_is_active()) {
+        note_activity();
+        return;
+    }
+
     switch (evt->type) {
     case INPUT_EVT_SIGNAL:
         if (s_display_sleeping) {
@@ -513,20 +525,27 @@ void app_main(void)
     );
     configASSERT(s_ble_queue != NULL && s_input_queue != NULL);
 
-    /* 8. Input HAL, optional GNSS HAL & BLE GATT server */
+    /* 8. Input HAL, BLE GATT server & Wireless OTA manager */
     input_hal_init(s_input_queue);
     sync_input_mode_for_screen();
-    (void)gnss_hal_init();
     ESP_ERROR_CHECK(ble_arahin_init(s_ble_queue));
+    ESP_ERROR_CHECK(ota_mgr_init());
+
+    /* 9. Confirm running firmware image valid to cancel OTA rollback */
+    esp_err_t ota_valid_err = esp_ota_mark_app_valid_cancel_rollback();
+    if (ota_valid_err == ESP_OK) {
+        ESP_LOGI(TAG, "OTA image marked valid (rollback cancelled)");
+    } else {
+        ESP_LOGW(TAG, "esp_ota_mark_app_valid_cancel_rollback returned %s",
+                 esp_err_to_name(ota_valid_err));
+    }
 
     ESP_LOGI(TAG, "Arahin firmware ready (%s, wake=%d)",
              BOARD_NAME, (int)power_mgr_get_wakeup_cause());
 
     TickType_t last_telemetry_tick = xTaskGetTickCount();
-    TickType_t last_gnss_tick = last_telemetry_tick;
     s_last_activity_tick = last_telemetry_tick;
     const TickType_t telemetry_period_ticks = pdMS_TO_TICKS(TELEMETRY_INTERVAL_MS);
-    const TickType_t gnss_period_ticks = pdMS_TO_TICKS(GNSS_POLL_INTERVAL_MS);
 
     /* Single deterministic FSM dispatch loop */
     for (;;) {
@@ -545,7 +564,9 @@ void app_main(void)
                 } else {
                     if (has_nav_update) {
                         note_activity();
-                        hud_ui_update_nav(&s_latest_nav);
+                        if (!ota_mgr_is_active()) {
+                            hud_ui_update_nav(&s_latest_nav);
+                        }
                         has_nav_update = false;
                     }
                     handle_ble_event(&s_ble_evt);
@@ -554,25 +575,18 @@ void app_main(void)
 
             if (has_nav_update) {
                 note_activity();
-                hud_ui_update_nav(&s_latest_nav);
+                if (!ota_mgr_is_active()) {
+                    hud_ui_update_nav(&s_latest_nav);
+                }
             }
+        }
+
+        if (ota_mgr_is_active()) {
+            note_activity();
         }
 
         TickType_t now = xTaskGetTickCount();
         bool connected = ble_arahin_is_connected();
-
-        if (!connected && (now - last_gnss_tick) >= gnss_period_ticks) {
-            last_gnss_tick = now;
-            if (gnss_hal_has_fix()) {
-                arahin_telemetry_sync_t gnss_tel;
-                if (gnss_hal_get_telemetry(&gnss_tel)) {
-                    hud_ui_update_telemetry(&gnss_tel);
-                    if (gnss_tel.speed_kmh_x10 >= 30U) {
-                        note_activity();
-                    }
-                }
-            }
-        }
 
         uint32_t idle_ms = (uint32_t)((now - s_last_activity_tick) * portTICK_PERIOD_MS);
 

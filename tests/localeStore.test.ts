@@ -21,11 +21,24 @@ describe('LocaleStore & i18n Tests', () => {
         `Subkeys for section "${section}" must be identical between Indonesian and English`
       );
 
-      // Verify no empty translation values
-      for (const key of idSubkeys) {
-        assert.ok(idSection[key].length > 0, `id.${section}.${key} must not be empty`);
-        assert.ok(enSection[key].length > 0, `en.${section}.${key} must not be empty`);
-      }
+      // Verify identical structure & non-empty leaf values (supports nested objects like ble.ota)
+      const verifyTree = (idNode: Record<string, any>, enNode: Record<string, any>, prefix: string) => {
+        const idNodeKeys = Object.keys(idNode).sort();
+        const enNodeKeys = Object.keys(enNode).sort();
+        assert.deepEqual(idNodeKeys, enNodeKeys, `Keys under "${prefix}" must match between id and en`);
+        for (const key of idNodeKeys) {
+          const idVal = idNode[key];
+          const enVal = enNode[key];
+          if (typeof idVal === 'object' && idVal !== null) {
+            assert.equal(typeof enVal, 'object', `en.${prefix}.${key} must be an object`);
+            verifyTree(idVal, enVal, `${prefix}.${key}`);
+          } else {
+            assert.ok(typeof idVal === 'string' && idVal.length > 0, `id.${prefix}.${key} must not be empty`);
+            assert.ok(typeof enVal === 'string' && enVal.length > 0, `en.${prefix}.${key} must not be empty`);
+          }
+        }
+      };
+      verifyTree(idSection, enSection, section);
     }
   });
 

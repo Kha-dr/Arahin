@@ -8,8 +8,16 @@
   export let onClose: () => void;
 
   const bleMetrics = bleService.metrics;
+  const otaState = bleService.otaState;
 
   let isConnecting = false;
+  let otaFileInput: HTMLInputElement | null = null;
+
+  $: isOtaTransferring =
+    $otaState.phase === 'downloading' ||
+    $otaState.phase === 'flashing' ||
+    $otaState.phase === 'verifying' ||
+    $otaState.phase === 'rebooting';
 
   async function handleConnect() {
     isConnecting = true;
@@ -22,6 +30,27 @@
 
   async function handleDisconnect() {
     await bleService.disconnect();
+  }
+
+  async function handleStartOta() {
+    await bleService.startOtaUpdate();
+  }
+
+  function handlePickLocalBin() {
+    otaFileInput?.click();
+  }
+
+  async function handleLocalBinSelected(e: Event) {
+    const input = e.currentTarget as HTMLInputElement;
+    const file = input.files?.[0];
+    input.value = '';
+    if (file) {
+      await bleService.startOtaUpdate(file);
+    }
+  }
+
+  async function handleAbortOta() {
+    await bleService.abortOtaUpdate();
   }
 
   function handleKeydown(e: KeyboardEvent) {
@@ -130,6 +159,104 @@
                 <span class="stat-name">{$t.ble.compression}</span>
               </div>
             </div>
+          </div>
+
+          <!-- WIRELESS FIRMWARE OTA CARD -->
+          <div class="m3-card ota-card">
+            <div class="ota-header">
+              <span class="card-section-title">{$t.ble.ota.title}</span>
+              {#if !$otaState.supported}
+                <span class="ota-badge ota-badge-muted">{$t.ble.ota.unsupported}</span>
+              {:else if $otaState.phase === 'checking'}
+                <span class="ota-badge ota-badge-muted">{$t.ble.ota.checking}</span>
+              {:else if $otaState.phase === 'done'}
+                <span class="ota-badge ota-badge-ok">{$t.ble.ota.done}</span>
+              {:else if $otaState.updateAvailable}
+                <span class="ota-badge ota-badge-update">{$t.ble.ota.updateAvailable}</span>
+              {:else}
+                <span class="ota-badge ota-badge-ok">{$t.ble.ota.upToDate}</span>
+              {/if}
+            </div>
+
+            <div class="ota-version-row">
+              <span class="ota-version-item">
+                {$t.ble.ota.currentVersion}:
+                <strong>{$otaState.currentVersion ? `v${$otaState.currentVersion}` : '—'}</strong>
+              </span>
+              {#if $otaState.supported && $otaState.latestVersion}
+                <span class="ota-version-item">
+                  {$t.ble.ota.latestVersion}:
+                  <strong>v{$otaState.latestVersion}</strong>
+                </span>
+              {/if}
+            </div>
+
+            {#if $otaState.error}
+              <div class="error-banner ota-error">
+                <span class="material-symbols-outlined">error</span>
+                <span>{$otaState.error}</span>
+              </div>
+            {/if}
+
+            {#if $otaState.supported}
+              {#if isOtaTransferring}
+                <div class="ota-progress-block">
+                  <div class="ota-progress-meta">
+                    <span class="ota-phase-label">
+                      {#if $otaState.phase === 'downloading'}
+                        {$t.ble.ota.flashing}
+                      {:else if $otaState.phase === 'flashing'}
+                        {$t.ble.ota.flashing}
+                      {:else if $otaState.phase === 'verifying'}
+                        {$t.ble.ota.verifying}
+                      {:else if $otaState.phase === 'rebooting'}
+                        {$t.ble.ota.rebooting}
+                      {/if}
+                    </span>
+                    <span class="ota-progress-stats">
+                      {$otaState.percent}%{#if $otaState.speedKbps > 0} · {$otaState.speedKbps} KB/s{/if}
+                    </span>
+                  </div>
+                  <div class="ota-progress-track">
+                    <div class="ota-progress-fill" style="width: {$otaState.percent}%"></div>
+                  </div>
+                  {#if $otaState.phase !== 'rebooting'}
+                    <div class="ota-actions">
+                      <button class="m3-button m3-button-tonal ota-btn-sm" on:click={handleAbortOta}>
+                        <span class="material-symbols-outlined">close</span>
+                        <span>{$t.ble.ota.cancel}</span>
+                      </button>
+                    </div>
+                  {/if}
+                </div>
+              {:else}
+                <div class="ota-actions">
+                  <button
+                    class="m3-button m3-button-filled ota-btn-sm"
+                    on:click={handleStartOta}
+                    disabled={$otaState.phase === 'checking' || !$otaState.latestVersion}
+                  >
+                    <span class="material-symbols-outlined">system_update</span>
+                    <span>{$t.ble.ota.startUpdate}</span>
+                  </button>
+                  <button
+                    class="m3-button m3-button-text ota-btn-sm"
+                    on:click={handlePickLocalBin}
+                    disabled={$otaState.phase === 'checking'}
+                  >
+                    <span class="material-symbols-outlined">upload_file</span>
+                    <span>{$t.ble.ota.flashLocalBin}</span>
+                  </button>
+                  <input
+                    bind:this={otaFileInput}
+                    type="file"
+                    accept=".bin"
+                    class="ota-file-input"
+                    on:change={handleLocalBinSelected}
+                  />
+                </div>
+              {/if}
+            {/if}
           </div>
         {/if}
 
@@ -446,5 +573,123 @@
   .m3-icon-button:hover {
     background: rgba(255, 255, 255, 0.08);
     color: var(--md-sys-color-on-surface, #f8fafc);
+  }
+
+  /* Wireless OTA Card */
+  .ota-card {
+    gap: 10px;
+  }
+
+  .ota-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .ota-badge {
+    font-size: 0.72rem;
+    font-weight: 600;
+    padding: 3px 9px;
+    border-radius: 9999px;
+  }
+
+  .ota-badge-update {
+    background: rgba(56, 189, 248, 0.18);
+    color: #38bdf8;
+    border: 1px solid rgba(56, 189, 248, 0.35);
+  }
+
+  .ota-badge-ok {
+    background: rgba(16, 185, 129, 0.16);
+    color: #34d399;
+    border: 1px solid rgba(16, 185, 129, 0.35);
+  }
+
+  .ota-badge-muted {
+    background: rgba(148, 163, 184, 0.15);
+    color: #94a3b8;
+    border: 1px solid rgba(148, 163, 184, 0.25);
+  }
+
+  .ota-version-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    font-size: 0.82rem;
+    color: var(--md-sys-color-on-surface-variant, #94a3b8);
+    flex-wrap: wrap;
+  }
+
+  .ota-version-item strong {
+    color: var(--md-sys-color-on-surface, #f8fafc);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .ota-error {
+    padding: 8px 10px;
+    font-size: 0.78rem;
+  }
+
+  .ota-progress-block {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .ota-progress-meta {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 0.8rem;
+    color: var(--md-sys-color-on-surface, #f8fafc);
+  }
+
+  .ota-progress-stats {
+    font-variant-numeric: tabular-nums;
+    color: var(--md-sys-color-primary, #38bdf8);
+    font-weight: 600;
+  }
+
+  .ota-progress-track {
+    width: 100%;
+    height: 8px;
+    border-radius: 9999px;
+    background: var(--md-sys-color-surface-container, #1e293b);
+    overflow: hidden;
+  }
+
+  .ota-progress-fill {
+    height: 100%;
+    background: var(--md-sys-color-primary, #38bdf8);
+    border-radius: 9999px;
+    transition: width 0.15s ease;
+  }
+
+  .ota-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .ota-btn-sm {
+    padding: 7px 14px;
+    font-size: 0.82rem;
+  }
+
+  .ota-btn-sm .material-symbols-outlined {
+    font-size: 18px;
+  }
+
+  .ota-btn-sm:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+
+  .ota-file-input {
+    display: none;
   }
 </style>

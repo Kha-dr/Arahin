@@ -596,6 +596,7 @@ export class BlePacketProtocol {
     if (known) {
       return {
         ...known,
+        hardwareTypeId: typeCode,
         width: transmittedWidth > 0 ? transmittedWidth : known.width,
         height: transmittedHeight > 0 ? transmittedHeight : known.height,
         protocolVersion,
@@ -609,6 +610,7 @@ export class BlePacketProtocol {
       const height = (bytes[4] << 8) | bytes[5];
       return {
         displayType: 'CUSTOM',
+        hardwareTypeId: typeCode,
         shape: width === height ? 'circle' : 'cube',
         width,
         height,
@@ -1083,6 +1085,122 @@ export class BlePacketProtocol {
       name
     };
   }
+
+  /**
+   * Encodes BLE OTA BEGIN command (39 bytes):
+   * [0x01, total_size_u32_be(4), chunk_size_u16_be(2), sha256(32)]
+   */
+  static encodeOtaBegin(totalSize: number, chunkSize: number, sha256: Uint8Array): Uint8Array {
+    if (!sha256 || sha256.length !== 32) {
+      throw new RangeError('OTA SHA-256 digest must be exactly 32 bytes');
+    }
+    const packet = new Uint8Array(39);
+    const size = Math.max(0, Math.floor(totalSize)) >>> 0;
+    const chunk = Math.max(0, Math.min(0xFFFF, Math.floor(chunkSize)));
+    packet[0] = OTA_CMD.BEGIN;
+    packet[1] = (size >>> 24) & 0xFF;
+    packet[2] = (size >>> 16) & 0xFF;
+    packet[3] = (size >>> 8) & 0xFF;
+    packet[4] = size & 0xFF;
+    packet[5] = (chunk >>> 8) & 0xFF;
+    packet[6] = chunk & 0xFF;
+    packet.set(sha256, 7);
+    return packet;
+  }
+
+  /**
+   * Encodes BLE OTA DATA command (3..512 bytes):
+   * [0x02, seq_u16_be(2), payload(1..N)]
+   */
+  static encodeOtaData(seq: number, payload: Uint8Array): Uint8Array {
+    const seqNum = Math.max(0, Math.floor(seq)) & 0xFFFF;
+    const packet = new Uint8Array(3 + payload.length);
+    packet[0] = OTA_CMD.DATA;
+    packet[1] = (seqNum >>> 8) & 0xFF;
+    packet[2] = seqNum & 0xFF;
+    packet.set(payload, 3);
+    return packet;
+  }
+
+  /**
+   * Encodes BLE OTA END command (1 byte): [0x03]
+   */
+  static encodeOtaEnd(): Uint8Array {
+    return new Uint8Array([OTA_CMD.END]);
+  }
+
+  /**
+   * Encodes BLE OTA ABORT command (1 byte): [0x04]
+   */
+  static encodeOtaAbort(): Uint8Array {
+    return new Uint8Array([OTA_CMD.ABORT]);
+  }
+
+  /**
+   * Decodes inbound BLE OTA notification packet from ESP32 on OTA_CHAR.
+   */
+  static decodeOtaResponse(bytes: Uint8Array): OtaResponse | null {
+    if (!bytes || bytes.length < 2) {
+      return null;
+    }
+    switch (bytes[0]) {
+      case OTA_RSP.BEGIN_ACK:
+        if (bytes.length < 4) return null;
+        return {
+          type: 'begin_ack',
+          status: bytes[1],
+          maxChunk: (bytes[2] << 8) | bytes[3]
+        };
+      case OTA_RSP.PROGRESS_ACK:
+        if (bytes.length < 6) return null;
+        return {
+          type: 'progress_ack',
+          status: bytes[1],
+          receivedBytes: (((bytes[2] << 24) | (bytes[3] << 16) | (bytes[4] << 8) | bytes[5]) >>> 0)
+        };
+      case OTA_RSP.END_ACK:
+        return {
+          type: 'end_ack',
+          status: bytes[1]
+        };
+      case OTA_RSP.ABORT_ACK:
+        return {
+          type: 'abort_ack',
+          status: bytes[1]
+        };
+      default:
+        return null;
+    }
+  }
+
+  /**
+   * Compares two semantic version strings (e.g. "1.2.3", "v1.10.0").
+   * Returns -1 if a < b, 0 if a === b, 1 if a > b.
+   */
+  static compareSemver(a: string, b: string): number {
+    const parse = (v: string): number[] =>
+      v
+        .trim()
+        .replace(/^v/i, '')
+        .split('-')[0]
+        .split('+')[0]
+        .split('.')
+        .map((part) => {
+          const n = parseInt(part, 10);
+          return Number.isFinite(n) && n >= 0 ? n : 0;
+        });
+
+    const pa = parse(a || '0.0.0');
+    const pb = parse(b || '0.0.0');
+    const len = Math.max(pa.length, pb.length, 3);
+    for (let i = 0; i < len; i++) {
+      const na = pa[i] ?? 0;
+      const nb = pb[i] ?? 0;
+      if (na < nb) return -1;
+      if (na > nb) return 1;
+    }
+    return 0;
+  }
 }
 
 export interface TelemetrySyncData {
@@ -1155,6 +1273,7 @@ export type TouchEventPacket = KilasSignalPacket;
 
 export interface HardwareDisplayDescriptor {
   displayType: 'GC9A01_ROUND' | 'GC9A01_TOUCH' | 'SSD1306_OLED' | 'ST7789_RECT' | 'WAVESHARE_AMOLED_175' | 'CUSTOM';
+  hardwareTypeId?: number;
   shape: 'circle' | 'cube';
   width: number;
   height: number;
@@ -1169,6 +1288,7 @@ export interface HardwareDisplayDescriptor {
 export const HARDWARE_DISPLAY_TYPES: Record<number, HardwareDisplayDescriptor> = {
   0x00: {
     displayType: 'GC9A01_ROUND',
+    hardwareTypeId: 0x00,
     shape: 'circle',
     width: 240,
     height: 240,
@@ -1178,6 +1298,7 @@ export const HARDWARE_DISPLAY_TYPES: Record<number, HardwareDisplayDescriptor> =
   },
   0x01: {
     displayType: 'SSD1306_OLED',
+    hardwareTypeId: 0x01,
     shape: 'cube',
     width: 128,
     height: 64,
@@ -1187,6 +1308,7 @@ export const HARDWARE_DISPLAY_TYPES: Record<number, HardwareDisplayDescriptor> =
   },
   0x02: {
     displayType: 'ST7789_RECT',
+    hardwareTypeId: 0x02,
     shape: 'cube',
     width: 240,
     height: 240,
@@ -1196,6 +1318,7 @@ export const HARDWARE_DISPLAY_TYPES: Record<number, HardwareDisplayDescriptor> =
   },
   0x03: {
     displayType: 'GC9A01_TOUCH',
+    hardwareTypeId: 0x03,
     shape: 'circle',
     width: 240,
     height: 240,
@@ -1205,6 +1328,7 @@ export const HARDWARE_DISPLAY_TYPES: Record<number, HardwareDisplayDescriptor> =
   },
   0x04: {
     displayType: 'WAVESHARE_AMOLED_175',
+    hardwareTypeId: 0x04,
     shape: 'circle',
     width: 466,
     height: 466,
@@ -1214,6 +1338,36 @@ export const HARDWARE_DISPLAY_TYPES: Record<number, HardwareDisplayDescriptor> =
   }
 };
 
+export const OTA_CMD = {
+  BEGIN: 0x01,
+  DATA: 0x02,
+  END: 0x03,
+  ABORT: 0x04,
+} as const;
+
+export const OTA_RSP = {
+  BEGIN_ACK: 0x81,
+  PROGRESS_ACK: 0x82,
+  END_ACK: 0x83,
+  ABORT_ACK: 0x84,
+} as const;
+
+export const OTA_STATUS = {
+  OK: 0x00,
+  ERR_STATE: 0x01,
+  ERR_SIZE: 0x02,
+  ERR_SEQ: 0x03,
+  ERR_FLASH: 0x04,
+  ERR_SHA256: 0x05,
+  ERR_FINALIZE: 0x06,
+} as const;
+
+export type OtaResponse =
+  | { type: 'begin_ack'; status: number; maxChunk: number }
+  | { type: 'progress_ack'; status: number; receivedBytes: number }
+  | { type: 'end_ack'; status: number }
+  | { type: 'abort_ack'; status: number };
+
 export const BLE_GATT_UUIDS = {
   SERVICE: '19b10000-e8f2-537e-4f6c-d104768a1214',
   COMBINED_CHAR: '19b10001-e8f2-537e-4f6c-d104768a1214',
@@ -1221,5 +1375,6 @@ export const BLE_GATT_UUIDS = {
   INTERSECTION_CHAR: '19b10003-e8f2-537e-4f6c-d104768a1214',
   TBT_CHAR: '19b10004-e8f2-537e-4f6c-d104768a1214',
   CONTROL_CHAR: '19b10005-e8f2-537e-4f6c-d104768a1214',
+  OTA_CHAR: '19b10006-e8f2-537e-4f6c-d104768a1214',
 } as const;
 

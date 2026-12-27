@@ -8,16 +8,13 @@
 
 ## 1. 4-Screen Architecture & State Transitions
 
-The firmware implements a clean 4-screen state machine split into **Disconnected** and **Connected (Tethered)** states, with capability-driven screens (e.g., Standalone GPS Bike Dash is available only when `BOARD_HAS_GNSS=1`).
+The firmware implements a clean 4-screen state machine split into **Disconnected** and **Connected (Tethered)** states.
 
 ```mermaid
 stateDiagram-v2
     state "Disconnected" as Disc {
         [*] --> StandbyQR: Boot
-        StandbyQR --> StandaloneDash: Swipe / Nav (BOARD_HAS_GNSS)
-        StandaloneDash --> StandbyQR: Swipe / Nav
         StandbyQR --> OptionsDisc: Swipe / Nav
-        StandaloneDash --> OptionsDisc: Swipe / Nav
         OptionsDisc --> StandbyQR: Back / Exit
     }
 
@@ -45,10 +42,7 @@ stateDiagram-v2
    - Header: **`KILAS ARAHIN`**.
    - Center: High-contrast scannable **QR code** (links directly to the Arahin PWA) with clean quiet zone.
    - Footer: **`BLE: Arahin-HUD`** status label and subtle navigation hint.
-2. **Standalone GPS Bike Dash** *(only on `BOARD_HAS_GNSS=1` boards, e.g. `waveshare_s3_amoled_175`)*
-   - Uses onboard UART GNSS (`gnss_hal`) without a phone connected.
-   - Displays live GPS speed, satellite/fix status, elapsed ride time, and trip distance using the Bike Computer Dash layout.
-3. **Options**
+2. **Options**
    - Accessible while disconnected so riders can adjust Brightness, Theme, Rotation, or view About before pairing.
 
 ---
@@ -68,7 +62,7 @@ stateDiagram-v2
   - Switches the HUD chrome into a high-visibility **amber modal state** and **hides TBT and compass overlays** so the full viewport is dedicated to the scrubbed 3D road geometry and look-ahead distance indicator.
 
 #### Screen 2: Bike Computer Dash (`ui_dash`)
-- **Spread Header**: Balanced top status arc with clock/time, BLE/GNSS state, and battery telemetry.
+- **Spread Header**: Balanced top status arc with clock/time, BLE state, and battery telemetry.
 - **Outer Bezel Ticks**: Radial tick ring around the circular display perimeter for instant speed/cadence visual framing.
 - **Primary Readout**:
   - **96px Speed** display when riding / speed telemetry is active.
@@ -95,7 +89,7 @@ Touch gestures enforce a **2:1 cardinal axis lock** (`|dx| >= 2*|dy|` for horizo
 
 | Gesture | Standby QR | 3D Vector HUD | Look-Ahead (Modal) | Bike Computer Dash | Options |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **Swipe Left / Right** | Cycle Standby ↔ Standalone Dash ↔ Options | Toggle HUD ↔ Bike Dash | Scrub Look-Ahead back / forward | Toggle Bike Dash ↔ HUD / Options | Adjust value / Navigate back |
+| **Swipe Left / Right** | Cycle Standby ↔ Options | Toggle HUD ↔ Bike Dash | Scrub Look-Ahead back / forward | Toggle Bike Dash ↔ HUD / Options | Adjust value / Navigate back |
 | **Swipe Up / Down** | Cycle disconnected views | Scrub / Secondary view action | Adjust Look-Ahead range | Open Options / Return to HUD | Scroll menu items up / down |
 | **Single Tap** | Wake / Focus | Toggle Look-Ahead modal | Exit Look-Ahead modal | Reset / Cycle secondary metric | Activate / cycle selected option |
 

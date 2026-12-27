@@ -16,6 +16,7 @@ typedef enum {
     HUD_SCREEN_DASH    = 1,
     HUD_SCREEN_OPTIONS = 2,
     HUD_SCREEN_STANDBY = 3,
+    HUD_SCREEN_OTA     = 4,
 } hud_screen_t;
 
 typedef enum {
@@ -147,6 +148,12 @@ const char *hud_ui_get_theme_name(void);
  * @brief Return whether the Turn-by-Turn dock is currently enabled by the user.
  */
 bool hud_ui_is_tbt_visible(void);
+
+/**
+ * @brief Update the wireless BLE OTA progress screen (percent, KB transferred, status text).
+ */
+void hud_ui_update_ota_progress(uint8_t percent, uint32_t received_kb,
+                                uint32_t total_kb, const char *status_text);
 
 #ifdef __cplusplus
 }

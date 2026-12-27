@@ -48,13 +48,6 @@ extern "C" {
 #define BOARD_PMU_I2C_SCL_PIN           14
 #define BOARD_PMU_I2C_ADDR              0x34
 
-// Onboard GNSS (Quectel LC76G on -G variant via UART1)
-#define BOARD_HAS_GNSS                  1
-#define BOARD_GNSS_UART_NUM             1
-#define BOARD_GNSS_TX_PIN               17
-#define BOARD_GNSS_RX_PIN               18
-#define BOARD_GNSS_BAUD                 115200
-
 // Buttons & Optional Peripherals
 #define BOARD_BTN_BOOT_PIN              0
 #define BOARD_HAS_PWR_BTN               0

@@ -20,7 +20,6 @@ flowchart LR
         U["4-Screen LVGL UI\n(ui_hud, ui_dash, ui_options, ui_standby)"]
         D["display_hal\n(QSPI / SPI / I2C)"]
         I["input_hal\n(Touch / 1-Btn / 2-Btn)"]
-        G["gnss_hal (optional)\n(BOARD_HAS_GNSS)"]
     end
 
     R --> E --> P
@@ -29,7 +28,6 @@ flowchart LR
     U --> D
     I -- "arahin_kilas_signal_t" --> U
     I -- "0xBB upstream" --> B
-    G -. "Standalone Speed / Fix" .-> U
     F -. "USB-C ROM Flash (0x0)" .-> FW
 ```
 
@@ -45,12 +43,11 @@ Core firmware (`main/`) never hardcodes pins, panel controllers, or touch/button
 
 | Layer | Files / Symbols | Responsibility |
 | :--- | :--- | :--- |
-| **Board Definition** | `boards/<id>/board_def.h` | Declares display dimensions, bus type (QSPI/SPI/I2C), GPIOs, `BOARD_DISP_SW_ROTATE`, `BOARD_HAS_TOUCH`, `BOARD_HAS_GNSS`, and capability flags. |
+| **Board Definition** | `boards/<id>/board_def.h` | Declares display dimensions, bus type (QSPI/SPI/I2C), GPIOs, `BOARD_DISP_SW_ROTATE`, `BOARD_HAS_TOUCH`, and capability flags. |
 | **Board Hooks** | `boards/<id>/board.c` | Implements optional weak hooks: `board_power_early_init()` (PMIC/rail/expander bring-up before display init) and `board_input_init()` (registers board-owned touch, 1-button, or 2-button drivers). |
 | **Config Facade** | `main/board_config.h` | Includes the active `board_def.h` and provides safe defaults for optional features. |
 | **Display HAL** | `main/display_hal.*` | Initializes QSPI/SPI/I2C `esp_lcd` panel + LVGL v9 display driver, brightness control, sleep/panel-off, and per-board rotation (`BOARD_DISP_SW_ROTATE` for panels requiring software rotation vs. hardware MADCTL). |
 | **Input HAL** | `main/input_hal.*` | Decouples hardware events from UI/BLE. Board drivers emit abstract `arahin_kilas_signal_t` gestures/commands; core firmware dispatches them to the active screen or forwards upstream over BLE. |
-| **GNSS HAL (Optional)** | `main/gnss_hal.*` | Compiled when `BOARD_HAS_GNSS=1`. Parses UART NMEA for Level-1 standalone speed, fix status, and trip telemetry when no phone is connected. |
 
 ---
 
@@ -58,10 +55,10 @@ Core firmware (`main/`) never hardcodes pins, panel controllers, or touch/button
 
 ### Current Supported Boards
 
-| Board ID | MCU | Display | Input | GNSS | Notes |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| `waveshare_s3_amoled_175` | ESP32-S3 | 1.75" 466×466 CO5300 QSPI AMOLED | CST9217 capacitive touch (I2C) | LC76G onboard UART GNSS | Flagship round AMOLED target; full 4-screen UX, standalone GPS Bike Dash, software rotation support. |
-| `gc9a01_round` | ESP32 / ESP32-S3 | 1.28" 240×240 GC9A01 SPI IPS | 1-button (BOOT GPIO) | None (optional external) | Compact round IPS reference target; 1-button short/double/long-press navigation across all screens. |
+| Board ID | MCU | Display | Input | Notes |
+| :--- | :--- | :--- | :--- | :--- |
+| `waveshare_s3_amoled_175` | ESP32-S3 | 1.75" 466×466 CO5300 QSPI AMOLED | CST9217 capacitive touch (I2C) | Flagship round AMOLED target; full 4-screen UX (disconnected Standby ↔ Options), software rotation support. |
+| `gc9a01_round` | ESP32 / ESP32-S3 | 1.28" 240×240 GC9A01 SPI IPS | 1-button (BOOT GPIO) | Compact round IPS reference target; 1-button short/double/long-press navigation across all screens. |
 
 ### Planned Ultra-Budget Targets
 
@@ -78,7 +75,7 @@ Arahin uses a single custom NimBLE GATT service with compact binary frames desig
 
 ### 4.1. Hardware Descriptor (`0xAA`, Device → PWA)
 Sent on connection or read via characteristic so the PWA adapts projection resolution and feature gating to the connected board:
-- Header `0xAA`, display width/height, shape/tier flags, firmware major/minor/patch, and capability bitmask (touch, GNSS, rotation, theme support).
+- Header `0xAA`, display width/height, shape/tier flags, firmware major/minor/patch, and capability bitmask (touch, rotation, theme support).
 
 ### 4.2. Navigation Frames (PWA → Device)
 Packed sequentially into a single binary payload with section flags:

@@ -80,7 +80,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--sync-web",
         action="store_true",
-        help="Copy boards.json and merged 0x0 factory binary to ../../static/firmware/",
+        help="Copy boards.json, merged 0x0 factory binary, OTA binary, and ota_manifest.json to ../../static/firmware/",
     )
     return parser.parse_args(argv)
 
@@ -226,7 +226,71 @@ def resolve_flash_segments(build_dir: Path) -> list[str]:
     ]
 
 
-def sync_to_web(firmware_dir: Path, factory_bin: Path) -> None:
+def read_firmware_version(firmware_dir: Path, fallback: str = "1.1.0") -> str:
+    header = firmware_dir / "components" / "ble_arahin" / "include" / "ble_arahin.h"
+    if not header.is_file():
+        return fallback
+    try:
+        text = header.read_text(encoding="utf-8")
+        maj = re.search(r"#define\s+FW_MAJ\s+(\d+)", text)
+        min_ = re.search(r"#define\s+FW_MIN\s+(\d+)", text)
+        pat = re.search(r"#define\s+FW_PAT\s+(\d+)", text)
+        if maj and min_ and pat:
+            return f"{int(maj.group(1))}.{int(min_.group(1))}.{int(pat.group(1))}"
+    except Exception as exc:
+        sys.stderr.write(f"[package_firmware] Failed to read firmware version from {header}: {exc}\n")
+    return fallback
+
+
+def update_ota_manifest(
+    firmware_dir: Path,
+    build_dir: Path,
+    board_id: str,
+    board_entry: dict | None,
+    ota_bin: Path,
+) -> Path:
+    web_manifest_path = (firmware_dir / ".." / ".." / "static" / "firmware" / "ota_manifest.json").resolve()
+    build_manifest_path = build_dir / "ota_manifest.json"
+
+    boards_map: dict[str, dict] = {}
+    for candidate in (web_manifest_path, build_manifest_path):
+        if candidate.is_file():
+            try:
+                data = json.loads(candidate.read_text(encoding="utf-8"))
+                if isinstance(data, dict) and isinstance(data.get("boards"), dict):
+                    boards_map.update(data["boards"])
+            except Exception as exc:
+                sys.stderr.write(f"[package_firmware] Failed to parse {candidate}: {exc}\n")
+
+    ota_bytes = ota_bin.read_bytes()
+    sha256_hex = hashlib.sha256(ota_bytes).hexdigest()
+    version = read_firmware_version(firmware_dir)
+
+    boards_map[board_id] = {
+        "id": board_id,
+        "name": (board_entry.get("name") if board_entry else None) or board_id,
+        "hardware_type_id": board_entry.get("hardware_type_id") if board_entry else None,
+        "version": version,
+        "ota_bin": ota_bin.name,
+        "size": len(ota_bytes),
+        "sha256": sha256_hex,
+    }
+
+    manifest = {"boards": boards_map}
+    build_manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    print(
+        f"[package_firmware] Updated {build_manifest_path.name}: "
+        f"{board_id} v{version} ({len(ota_bytes)} bytes, sha256={sha256_hex[:12]}...)"
+    )
+    return build_manifest_path
+
+
+def sync_to_web(
+    firmware_dir: Path,
+    factory_bin: Path,
+    ota_bin: Path | None = None,
+    ota_manifest: Path | None = None,
+) -> None:
     web_fw_dir = (firmware_dir / ".." / ".." / "static" / "firmware").resolve()
     web_fw_dir.mkdir(parents=True, exist_ok=True)
 
@@ -238,7 +302,19 @@ def sync_to_web(firmware_dir: Path, factory_bin: Path) -> None:
     bin_dst = web_fw_dir / factory_bin.name
     shutil.copy2(boards_src, boards_dst)
     shutil.copy2(factory_bin, bin_dst)
-    print(f"[package_firmware] Synced {boards_dst} and {bin_dst}")
+    synced = [str(boards_dst), str(bin_dst)]
+
+    if ota_bin and ota_bin.is_file():
+        ota_dst = web_fw_dir / ota_bin.name
+        shutil.copy2(ota_bin, ota_dst)
+        synced.append(str(ota_dst))
+
+    if ota_manifest and ota_manifest.is_file():
+        manifest_dst = web_fw_dir / ota_manifest.name
+        shutil.copy2(ota_manifest, manifest_dst)
+        synced.append(str(manifest_dst))
+
+    print(f"[package_firmware] Synced {', '.join(synced)}")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -368,10 +444,28 @@ def main(argv: list[str] | None = None) -> int:
         target_factory_bin = target_build_dir / output_name
         shutil.copy2(factory_bin, target_factory_bin)
 
-    if args.sync_web:
-        sync_to_web(firmware_dir, factory_bin)
+    app_bin = find_bin(search_dir, APP_BIN_NAME)
+    ota_bin_name = f"arahin_{board_id}_ota.bin"
+    ota_bin = build_dir / ota_bin_name
+    if app_bin.resolve() != ota_bin.resolve():
+        shutil.copy2(app_bin, ota_bin)
+    if build_dir != target_build_dir and target_build_dir.is_dir():
+        target_ota_bin = target_build_dir / ota_bin_name
+        if app_bin.resolve() != target_ota_bin.resolve():
+            shutil.copy2(app_bin, target_ota_bin)
 
-    print(f"[package_firmware] Finished: {factory_bin.name}")
+    ota_manifest = update_ota_manifest(
+        firmware_dir=firmware_dir,
+        build_dir=build_dir,
+        board_id=board_id,
+        board_entry=board_entry,
+        ota_bin=ota_bin,
+    )
+
+    if args.sync_web:
+        sync_to_web(firmware_dir, factory_bin, ota_bin=ota_bin, ota_manifest=ota_manifest)
+
+    print(f"[package_firmware] Finished: {factory_bin.name}, {ota_bin.name}")
     return 0
 
 
