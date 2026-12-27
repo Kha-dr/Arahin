@@ -30,10 +30,9 @@ This roadmap tracks what is **built and working today**, what is **planned next*
 - **Ultra-Budget Board Profiles**
   - `esp32_c3_tft_240`: ESP32-C3 + 240×240 GC9A01 / ST7789 SPI display (~$4 BOM) with 1-button / 2-button input.
   - `esp32_c3_oled_128x64`: ESP32-C3 + 0.96" SSD1306 128×64 I2C OLED (~$3.30 BOM) with a dedicated compact 1-bit HUD layout.
-- **12V Motorcycle Power Cable & Stator Protection**
-  - Inline protected 12V → 5V USB-C power module compatible with any off-the-shelf ESP32 HUD board (see [`hardware/HARDWARE_MASTER_CHECKLIST.md`](../hardware/HARDWARE_MASTER_CHECKLIST.md#2--automotive-electrical--power-supply-12v-stator-protection)):
-    - Load-dump TVS clamp (`SMAJ24A` / `SMBJ24A`), reverse-polarity Schottky (`SS34` / `B340A`), and 1A resettable PPTC fuse.
-    - Wide-input automotive buck regulator (`≥40V` input, e.g. `LM5008` / `TPS5430` / `MP1584EN`) with clean 5.0V output and input/output filtering (`100µF 50V`, `22µF` + `0.1µF`).
+- **12V Motorcycle Power Dock & Stator Protection**
+  - Full circuit plan, waterproofing guide & budget BOM (~$6.50 DIY / ~$14–$18 mini-PCB) in [`docs/POWER_DOCK_PLAN.md`](POWER_DOCK_PLAN.md).
+  - Direct **5V pogo-pin / magnetic dock** power feed into the HUD (`5V` + `GND` pads, no exposed USB-C port on the handlebar) supplied by an ignition-switched (`ACC`) under-fairing 12V → 5V protected buck (`SMBJ24A` TVS, `SS34` Schottky, `1A` PPTC, `XL7015` 80V buck).
 - **Real-World Road-Test Tuning**
   - Sunlight legibility, vibration/gloved touch threshold tuning, and BLE reconnect resilience across ignition cycles.
 
