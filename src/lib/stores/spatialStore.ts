@@ -872,6 +872,84 @@ export async function loadRoute(
   }
 }
 
+const DEFAULT_WAYPOINT_FALLBACK: LatLng = { lat: -6.175392, lng: 106.827153 };
+
+function formatCoordLabel(point: LatLng): string {
+  return `Destination (${point.lat.toFixed(4)}, ${point.lng.toFixed(4)})`;
+}
+
+/**
+ * Append a new destination stop at the end of the active route, promoting the
+ * previous destination to an intermediate waypoint.
+ */
+export async function appendRouteStop(point: LatLng, label?: string): Promise<boolean> {
+  const cur = get(currentRoute);
+  const curTel = get(telemetry);
+  const cfg = get(hudConfig);
+  const destLabel = label || formatCoordLabel(point);
+
+  if (!cur || cfg.navigationMode === 'compass' || !cur.points?.length) {
+    return await loadRoute(
+      curTel.currentLocation || DEFAULT_WAYPOINT_FALLBACK,
+      point,
+      'My Location',
+      destLabel,
+      curTel.heading
+    );
+  }
+
+  const nextWaypoints = [...(cur.waypoints ?? []), cur.destination];
+  const origin = curTel.isTracking && curTel.currentLocation ? curTel.currentLocation : cur.origin;
+  return await loadRoute(origin, point, cur.originName, destLabel, curTel.heading, false, nextWaypoints);
+}
+
+/**
+ * Insert an intermediate stop (via waypoint) before the current destination.
+ */
+export async function addViaRouteStop(point: LatLng): Promise<boolean> {
+  const cur = get(currentRoute);
+  const curTel = get(telemetry);
+  const cfg = get(hudConfig);
+
+  if (!cur || cfg.navigationMode === 'compass' || !cur.points?.length) {
+    return await loadRoute(
+      curTel.currentLocation || DEFAULT_WAYPOINT_FALLBACK,
+      point,
+      'My Location',
+      formatCoordLabel(point),
+      curTel.heading
+    );
+  }
+
+  const nextWaypoints = [...(cur.waypoints ?? []), point];
+  const origin = curTel.isTracking && curTel.currentLocation ? curTel.currentLocation : cur.origin;
+  return await loadRoute(origin, cur.destination, cur.originName, cur.destinationName, curTel.heading, false, nextWaypoints);
+}
+
+/**
+ * Remove an intermediate waypoint by index and recalculate the route.
+ */
+export async function removeRouteStop(index: number): Promise<boolean> {
+  const cur = get(currentRoute);
+  const curTel = get(telemetry);
+
+  if (!cur || !cur.waypoints || index < 0 || index >= cur.waypoints.length) {
+    return false;
+  }
+
+  const remaining = cur.waypoints.filter((_, i) => i !== index);
+  const origin = curTel.isTracking && curTel.currentLocation ? curTel.currentLocation : cur.origin;
+  return await loadRoute(
+    origin,
+    cur.destination,
+    cur.originName,
+    cur.destinationName,
+    curTel.heading,
+    false,
+    remaining.length > 0 ? remaining : undefined
+  );
+}
+
 /**
  * Clears the active route, stops any running simulation, resets navigation state,
  * and immediately sends an empty/standby frame to a connected ESP32 HUD.

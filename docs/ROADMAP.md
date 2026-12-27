@@ -48,4 +48,5 @@ These tracks are intentionally deferred until the core firmware and budget hardw
 
 - **Native Android & iOS Apps (CapacitorJS)** — Parked in [`docs/future/CAPACITOR_PLAN.md`](future/CAPACITOR_PLAN.md). Covers Android Foreground Service, Doze exemption, native CoreBluetooth for iOS, adaptive GPS polling, and Play Store / App Store publishing.
 - **Custom Motorcycle PCB, 12V Protection & IP67 Enclosure** — Parked in [`docs/future/HARDWARE_PLAN.md`](future/HARDWARE_PLAN.md). Covers automotive 12V load-dump TVS protection, buck regulator, 12V accu voltage divider, LOCA optical bonding, and CNC/PETG handlebar enclosures.
+  - *Parked CAD / PCB Tooling Stack*: **12V→5V magnetic pogo mini-PCB + 3D dock** via `tscircuit` (TSX → JLCPCB Gerbers/BOM/CPL) + `sculta` (headless Rust CAD → 3MF/STL/STEP); **36mm ESP32-S3 custom PCB + CNC pod** via `atopile` (`.ato` → LCSC BOM + KiCad export) + `sculta` + final KiCad layout polish.
 - **Commercial Provisioning & Hardware Security** — ESP32 Secure Boot v2 (RSA-3072), AES-256 Flash Encryption, Secure Download Mode, factory eFuse provisioning scripts, and two-tier hardware feature gating.

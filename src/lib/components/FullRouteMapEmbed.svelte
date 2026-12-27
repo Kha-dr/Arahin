@@ -19,7 +19,18 @@
   import 'maplibre-gl/dist/maplibre-gl.css';
   import { PMTiles } from 'pmtiles';
   import type { StyleSpecification, LayerSpecification } from 'maplibre-gl';
-  import { currentRoute, telemetry, getDeviceGpsLocation, breadcrumbs, setCompassWaypoint, loadRoute, hudConfig } from '../stores/spatialStore';
+  import {
+    currentRoute,
+    telemetry,
+    getDeviceGpsLocation,
+    breadcrumbs,
+    setCompassWaypoint,
+    loadRoute,
+    appendRouteStop,
+    addViaRouteStop,
+    removeRouteStop,
+    hudConfig
+  } from '../stores/spatialStore';
   import { offlineMapPackService, OpfsPmtilesSource } from '../services/OfflineMapPackService';
   import { appTheme } from '../stores/themeStore';
   import { t } from '../stores/localeStore';
@@ -40,13 +51,288 @@
   let breadcrumbsPolyline: L.Polyline | null = null;
   let originMarker: L.Marker | null = null;
   let destMarker: L.Marker | null = null;
+  let waypointMarkers: L.Marker[] = [];
   let vehicleMarker: L.Marker | null = null;
+  let mlMarkers: maplibregl.Marker[] = [];
+  let mlPopup: maplibregl.Popup | null = null;
   let isFollowVehicle = true;
   let isQueryingGps = false;
 
   $: activePmtilesId = $packState.activePmtilesId;
   $: isOfflineVectorMode = !!activePmtilesId;
   $: hasGpsLoaded = !!($telemetry.currentLocation || $currentRoute);
+
+  function createMaterialIcon(name: string, className: string): HTMLSpanElement {
+    const icon = document.createElement('span');
+    icon.className = `material-symbols-outlined ${className}`;
+    icon.textContent = name;
+    return icon;
+  }
+
+  function createPopupCloseButton(onClose: () => void): HTMLButtonElement {
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'm3-popup-close-btn';
+    closeBtn.setAttribute('aria-label', 'Close');
+    closeBtn.appendChild(createMaterialIcon('close', 'm3-popup-close-icon'));
+    closeBtn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      onClose();
+    });
+    return closeBtn;
+  }
+
+  function createPopupActionButton(
+    iconName: string,
+    label: string,
+    variantClass: string,
+    onClick: () => void | Promise<void>
+  ): HTMLButtonElement {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `m3-popup-btn ${variantClass}`;
+    btn.appendChild(createMaterialIcon(iconName, 'm3-popup-btn-icon'));
+
+    const textSpan = document.createElement('span');
+    textSpan.className = 'm3-popup-btn-label';
+    textSpan.textContent = label;
+    btn.appendChild(textSpan);
+
+    btn.addEventListener('click', async (ev) => {
+      ev.stopPropagation();
+      if (btn.disabled) return;
+      btn.disabled = true;
+      try {
+        await onClick();
+      } finally {
+        btn.disabled = false;
+      }
+    });
+    return btn;
+  }
+
+  function buildMapClickPopupContent(
+    lat: number,
+    lng: number,
+    onClose: () => void
+  ): HTMLDivElement {
+    const root = document.createElement('div');
+    root.className = 'm3-map-popup';
+
+    const header = document.createElement('div');
+    header.className = 'm3-popup-header';
+
+    const titleRow = document.createElement('div');
+    titleRow.className = 'm3-popup-title-row';
+    titleRow.appendChild(createMaterialIcon('location_on', 'm3-popup-pin-icon'));
+
+    const coords = document.createElement('span');
+    coords.className = 'm3-popup-coords';
+    coords.textContent = `${lat.toFixed(5)}, ${lng.toFixed(5)}`;
+    titleRow.appendChild(coords);
+
+    header.appendChild(titleRow);
+    header.appendChild(createPopupCloseButton(onClose));
+    root.appendChild(header);
+
+    const actions = document.createElement('div');
+    actions.className = 'm3-popup-actions';
+
+    const hasActiveRoadRoute =
+      $hudConfig.navigationMode !== 'compass' &&
+      !!($currentRoute && $currentRoute.points && $currentRoute.points.length > 0);
+
+    const triggerNewRoute = async () => {
+      const origin = $telemetry.currentLocation || { lat: -6.175392, lng: 106.827153 };
+      await loadRoute(
+        origin,
+        { lat, lng },
+        'My Location',
+        `Destination (${lat.toFixed(4)}, ${lng.toFixed(4)})`,
+        $telemetry.heading
+      );
+      onClose();
+    };
+
+    const triggerCompass = () => {
+      setCompassWaypoint({ lat, lng }, `Target (${lat.toFixed(4)}, ${lng.toFixed(4)})`);
+      onClose();
+    };
+
+    if (hasActiveRoadRoute) {
+      actions.appendChild(
+        createPopupActionButton(
+          'add_location_alt',
+          $t.map.addNextStop,
+          'm3-popup-btn-primary-cyan',
+          async () => {
+            await appendRouteStop({ lat, lng });
+            onClose();
+          }
+        )
+      );
+      actions.appendChild(
+        createPopupActionButton(
+          'alt_route',
+          $t.map.addViaStop,
+          'm3-popup-btn-tonal-amber',
+          async () => {
+            await addViaRouteStop({ lat, lng });
+            onClose();
+          }
+        )
+      );
+      actions.appendChild(
+        createPopupActionButton(
+          'directions',
+          $t.map.newRouteHere,
+          'm3-popup-btn-outlined-blue',
+          triggerNewRoute
+        )
+      );
+      actions.appendChild(
+        createPopupActionButton(
+          'explore',
+          $t.map.setCompassTarget,
+          'm3-popup-btn-tonal-emerald',
+          triggerCompass
+        )
+      );
+    } else {
+      actions.appendChild(
+        createPopupActionButton(
+          'directions',
+          $t.map.routeHere,
+          'm3-popup-btn-primary-blue',
+          triggerNewRoute
+        )
+      );
+      actions.appendChild(
+        createPopupActionButton(
+          'explore',
+          $t.map.setCompassTarget,
+          'm3-popup-btn-tonal-emerald',
+          triggerCompass
+        )
+      );
+    }
+
+    root.appendChild(actions);
+    return root;
+  }
+
+  function buildStopPopupContent(
+    idx: number,
+    lat: number,
+    lng: number,
+    onClose: () => void
+  ): HTMLDivElement {
+    const root = document.createElement('div');
+    root.className = 'm3-map-popup m3-stop-popup';
+
+    const header = document.createElement('div');
+    header.className = 'm3-popup-header';
+
+    const titleRow = document.createElement('div');
+    titleRow.className = 'm3-popup-title-row';
+
+    const badge = document.createElement('span');
+    badge.className = 'm3-stop-badge';
+    badge.textContent = String(idx + 1);
+    titleRow.appendChild(badge);
+
+    const title = document.createElement('span');
+    title.className = 'm3-popup-stop-title';
+    title.textContent = `${$t.map.stopLabel} ${idx + 1}`;
+    titleRow.appendChild(title);
+
+    header.appendChild(titleRow);
+    header.appendChild(createPopupCloseButton(onClose));
+    root.appendChild(header);
+
+    const coords = document.createElement('div');
+    coords.className = 'm3-popup-coords';
+    coords.textContent = `${lat.toFixed(5)}, ${lng.toFixed(5)}`;
+    root.appendChild(coords);
+
+    const actions = document.createElement('div');
+    actions.className = 'm3-popup-actions';
+    actions.appendChild(
+      createPopupActionButton(
+        'delete',
+        $t.map.removeStop,
+        'm3-popup-btn-tonal-red',
+        async () => {
+          await removeRouteStop(idx);
+          onClose();
+        }
+      )
+    );
+    root.appendChild(actions);
+    return root;
+  }
+
+  function buildEndpointPopupContent(
+    badgeLabel: string,
+    badgeColor: string,
+    titleText: string,
+    subtitleText: string,
+    onClose?: () => void
+  ): HTMLDivElement {
+    const root = document.createElement('div');
+    root.className = 'm3-map-popup m3-endpoint-popup';
+
+    const header = document.createElement('div');
+    header.className = 'm3-popup-header';
+
+    const titleRow = document.createElement('div');
+    titleRow.className = 'm3-popup-title-row';
+
+    const badge = document.createElement('span');
+    badge.className = 'm3-endpoint-badge';
+    badge.style.background = badgeColor;
+    badge.style.color = badgeColor === '#00e676' ? '#041e24' : '#ffffff';
+    badge.textContent = badgeLabel;
+    titleRow.appendChild(badge);
+
+    const title = document.createElement('span');
+    title.className = 'm3-popup-stop-title';
+    title.textContent = titleText;
+    titleRow.appendChild(title);
+
+    header.appendChild(titleRow);
+    if (onClose) {
+      header.appendChild(createPopupCloseButton(onClose));
+    }
+    root.appendChild(header);
+
+    const subtitle = document.createElement('div');
+    subtitle.className = 'm3-popup-subtitle';
+    subtitle.textContent = subtitleText;
+    root.appendChild(subtitle);
+
+    return root;
+  }
+
+  function createMapLibrePinElement(color: string, label: string): HTMLDivElement {
+    const wrapper = document.createElement('div');
+    wrapper.className = 'm3-ml-pin-wrapper';
+
+    const pin = document.createElement('div');
+    pin.className = 'm3-map-pin-shape';
+    pin.style.background = color;
+    if (color === '#00e676') {
+      pin.style.color = '#041e24';
+    }
+
+    const span = document.createElement('span');
+    span.className = 'm3-map-pin-label';
+    span.textContent = label;
+
+    pin.appendChild(span);
+    wrapper.appendChild(pin);
+    return wrapper;
+  }
 
   function createCustomIcon(color: string, label: string): L.DivIcon {
     return L.divIcon({
@@ -123,42 +409,8 @@
 
     // Allow clicking / tapping anywhere on map to drop target pin
     map.on('click', (e: L.LeafletMouseEvent) => {
-      const lat = e.latlng.lat;
-      const lng = e.latlng.lng;
-      const coordStr = `${lat.toFixed(5)}, ${lng.toFixed(5)}`;
-
-      const popupContent = document.createElement('div');
-      popupContent.style.cssText = 'padding: 4px; min-width: 140px; font-family: sans-serif;';
-      popupContent.innerHTML = `
-        <div style="font-weight: 700; font-size: 11px; margin-bottom: 6px; color: #0f172a;">
-          📍 ${coordStr}
-        </div>
-        <div style="display: flex; gap: 6px; flex-direction: column;">
-          <button id="btn-set-compass" style="
-            background: #00e676; color: #000000; border: none; padding: 6px 10px; border-radius: 4px;
-            font-weight: 800; font-size: 10px; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 4px;
-          ">
-            🧭 Set Compass Target
-          </button>
-          <button id="btn-set-route" style="
-            background: #1a73e8; color: #ffffff; border: none; padding: 6px 10px; border-radius: 4px;
-            font-weight: 700; font-size: 10px; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 4px;
-          ">
-            🛣️ Route Here
-          </button>
-        </div>
-      `;
-
-      popupContent.querySelector('#btn-set-compass')?.addEventListener('click', () => {
-        setCompassWaypoint({ lat, lng }, `Target (${lat.toFixed(4)}, ${lng.toFixed(4)})`);
-        map?.closePopup();
-      });
-
-      popupContent.querySelector('#btn-set-route')?.addEventListener('click', async () => {
-        const origin = $telemetry.currentLocation || { lat: -6.175392, lng: 106.827153 };
-        await loadRoute(origin, { lat, lng }, 'My Location', `Destination (${lat.toFixed(4)}, ${lng.toFixed(4)})`, $telemetry.heading);
-        map?.closePopup();
-      });
+      const { lat, lng } = e.latlng;
+      const popupContent = buildMapClickPopupContent(lat, lng, () => map?.closePopup());
 
       if (map) {
         L.popup({ closeButton: false, offset: [0, -10] })
@@ -202,6 +454,10 @@
       map.removeLayer(destMarker);
       destMarker = null;
     }
+    for (const marker of waypointMarkers) {
+      map.removeLayer(marker);
+    }
+    waypointMarkers = [];
 
     const isCompassMode = $hudConfig.navigationMode === 'compass';
 
@@ -213,7 +469,16 @@
           icon: createCustomIcon('#00e676', '⚑')
         })
           .addTo(map)
-          .bindPopup(`<strong>Off-Road Waypoint</strong><br/>${$currentRoute.destinationName || 'Target'}`);
+          .bindPopup(
+            buildEndpointPopupContent(
+              '⚑',
+              '#00e676',
+              'Off-Road Waypoint',
+              $currentRoute.destinationName || 'Target',
+              () => map?.closePopup()
+            ),
+            { closeButton: false }
+          );
 
         if ($telemetry.currentLocation) {
           routePolyline = L.polyline(
@@ -260,7 +525,31 @@
         icon: createCustomIcon('#10b981', 'A')
       })
         .addTo(map)
-        .bindPopup(`<strong>Origin</strong><br/>${$currentRoute.originName || 'Starting Point'}`);
+        .bindPopup(
+          buildEndpointPopupContent(
+            'A',
+            '#10b981',
+            'Origin',
+            $currentRoute.originName || 'Starting Point',
+            () => map?.closePopup()
+          ),
+          { closeButton: false }
+        );
+
+      // Intermediate Waypoint Stop Pins (1, 2, 3...)
+      if ($currentRoute.waypoints?.length) {
+        $currentRoute.waypoints.forEach((wp, idx) => {
+          if (!map) return;
+          const marker = L.marker([wp.lat, wp.lng], {
+            icon: createCustomIcon('#f59e0b', String(idx + 1))
+          }).addTo(map);
+          marker.bindPopup(
+            buildStopPopupContent(idx, wp.lat, wp.lng, () => map?.closePopup()),
+            { closeButton: false }
+          );
+          waypointMarkers.push(marker);
+        });
+      }
 
       // Destination Pin (B)
       const destNode = $currentRoute.points[$currentRoute.points.length - 1];
@@ -268,7 +557,16 @@
         icon: createCustomIcon('#ea4335', 'B')
       })
         .addTo(map)
-        .bindPopup(`<strong>Destination</strong><br/>${$currentRoute.destinationName || 'End Point'}`);
+        .bindPopup(
+          buildEndpointPopupContent(
+            'B',
+            '#ea4335',
+            'Destination',
+            $currentRoute.destinationName || 'End Point',
+            () => map?.closePopup()
+          ),
+          { closeButton: false }
+        );
 
       // Fit bounds nicely with padding
       if (!isFollowVehicle || !$telemetry.currentLocation) {
@@ -305,6 +603,10 @@
 
   function destroyLeafletMap() {
     if (map) {
+      for (const marker of waypointMarkers) {
+        map.removeLayer(marker);
+      }
+      waypointMarkers = [];
       map.remove();
       map = null;
       tileLayer = null;
@@ -318,6 +620,14 @@
   }
 
   function destroyMapLibreMap() {
+    for (const marker of mlMarkers) {
+      marker.remove();
+    }
+    mlMarkers = [];
+    if (mlPopup) {
+      mlPopup.remove();
+      mlPopup = null;
+    }
     if (mlMap) {
       mlMap.remove();
       mlMap = null;
@@ -593,6 +903,21 @@
 
     mlMap.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'bottom-right');
 
+    mlMap.on('click', (e) => {
+      if (seq !== mlInitSeq || !mlMap) return;
+      if (mlPopup) {
+        mlPopup.remove();
+        mlPopup = null;
+      }
+      const popup = new maplibregl.Popup({ closeButton: false, offset: 12 });
+      const content = buildMapClickPopupContent(e.lngLat.lat, e.lngLat.lng, () => {
+        popup.remove();
+        if (mlPopup === popup) mlPopup = null;
+      });
+      popup.setLngLat(e.lngLat).setDOMContent(content).addTo(mlMap);
+      mlPopup = popup;
+    });
+
     mlMap.on('load', () => {
       if (seq !== mlInitSeq || !mlMap) return;
       mlLoaded = true;
@@ -602,29 +927,107 @@
     });
   }
 
+  function addMapLibreMarker(
+    lng: number,
+    lat: number,
+    color: string,
+    label: string,
+    buildPopup: (onClose: () => void) => HTMLDivElement
+  ) {
+    if (!mlMap) return;
+    const popup = new maplibregl.Popup({ closeButton: false, offset: 14 });
+    const content = buildPopup(() => {
+      popup.remove();
+      if (mlPopup === popup) mlPopup = null;
+    });
+    popup.setDOMContent(content);
+
+    const pinEl = createMapLibrePinElement(color, label);
+    pinEl.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      if (!mlMap) return;
+      if (mlPopup && mlPopup !== popup) {
+        mlPopup.remove();
+      }
+      if (popup.isOpen()) {
+        popup.remove();
+        mlPopup = null;
+      } else {
+        popup.setLngLat([lng, lat]).addTo(mlMap);
+        mlPopup = popup;
+      }
+    });
+
+    const marker = new maplibregl.Marker({ element: pinEl, anchor: 'bottom' })
+      .setLngLat([lng, lat])
+      .addTo(mlMap);
+    mlMarkers.push(marker);
+  }
+
   function updateMapLibreRoute() {
     if (!mlMap || !mlLoaded) return;
     const src = mlMap.getSource('arahin-route') as maplibregl.GeoJSONSource | undefined;
     if (!src) return;
 
+    for (const marker of mlMarkers) {
+      marker.remove();
+    }
+    mlMarkers = [];
+
     const isCompassMode = $hudConfig.navigationMode === 'compass';
     const coords: [number, number][] = [];
 
     if (isCompassMode) {
-      if (
-        $telemetry.currentLocation &&
-        $currentRoute?.destination &&
-        $currentRoute.destination.lat !== 0
-      ) {
-        coords.push(
-          [$telemetry.currentLocation.lng, $telemetry.currentLocation.lat],
-          [$currentRoute.destination.lng, $currentRoute.destination.lat]
+      if ($currentRoute?.destination && $currentRoute.destination.lat !== 0) {
+        const dest = $currentRoute.destination;
+        addMapLibreMarker(dest.lng, dest.lat, '#00e676', '⚑', (onClose) =>
+          buildEndpointPopupContent(
+            '⚑',
+            '#00e676',
+            'Off-Road Waypoint',
+            $currentRoute?.destinationName || 'Target',
+            onClose
+          )
         );
+        if ($telemetry.currentLocation) {
+          coords.push(
+            [$telemetry.currentLocation.lng, $telemetry.currentLocation.lat],
+            [dest.lng, dest.lat]
+          );
+        }
       }
     } else if ($currentRoute?.points?.length) {
       for (const p of $currentRoute.points) {
         coords.push([p.lng, p.lat]);
       }
+
+      const originNode = $currentRoute.points[0];
+      addMapLibreMarker(originNode.lng, originNode.lat, '#10b981', 'A', (onClose) =>
+        buildEndpointPopupContent(
+          'A',
+          '#10b981',
+          'Origin',
+          $currentRoute?.originName || 'Starting Point',
+          onClose
+        )
+      );
+
+      for (const [idx, wp] of ($currentRoute.waypoints ?? []).entries()) {
+        addMapLibreMarker(wp.lng, wp.lat, '#f59e0b', String(idx + 1), (onClose) =>
+          buildStopPopupContent(idx, wp.lat, wp.lng, onClose)
+        );
+      }
+
+      const destNode = $currentRoute.points[$currentRoute.points.length - 1];
+      addMapLibreMarker(destNode.lng, destNode.lat, '#ea4335', 'B', (onClose) =>
+        buildEndpointPopupContent(
+          'B',
+          '#ea4335',
+          'Destination',
+          $currentRoute?.destinationName || 'End Point',
+          onClose
+        )
+      );
     }
 
     src.setData({
@@ -847,6 +1250,9 @@
       <span class="m3-card-title">
         {$hudConfig.navigationMode === 'compass' ? 'Tactical Trail & Compass Map' : $t.map.titleOverview}
       </span>
+      {#if $currentRoute?.waypoints?.length}
+        <span class="stops-count-badge">+{$currentRoute.waypoints.length} {$t.map.stopLabel}</span>
+      {/if}
       {#if isOfflineVectorMode}
         <span class="offline-vector-badge">{$t.offlineMaps.offlineVectorBadge}</span>
       {/if}
@@ -961,6 +1367,17 @@
     background: rgba(16, 185, 129, 0.18);
     color: #10b981;
     border: 1px solid rgba(16, 185, 129, 0.4);
+  }
+
+  .stops-count-badge {
+    font-family: var(--md-sys-typescale-font-mono);
+    font-size: 9px;
+    font-weight: 800;
+    padding: 2px 6px;
+    border-radius: var(--md-shape-corner-extra-small);
+    background: rgba(245, 158, 11, 0.18);
+    color: #f59e0b;
+    border: 1px solid rgba(245, 158, 11, 0.42);
   }
 
   .sim-pulse-badge {
@@ -1152,5 +1569,320 @@
 
   :global(.osm-dark-tiles) {
     filter: invert(100%) hue-rotate(180deg) brightness(95%) contrast(90%);
+  }
+
+  /* MapLibre custom pin DOM structure */
+  .map-viewport-wrapper :global(.m3-ml-pin-wrapper) {
+    width: 26px;
+    height: 26px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+  }
+
+  .map-viewport-wrapper :global(.m3-map-pin-shape) {
+    width: 26px;
+    height: 26px;
+    border-radius: 50% 50% 50% 0;
+    transform: rotate(-45deg);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border: 2px solid #ffffff;
+    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.4);
+    color: #ffffff;
+    font-weight: 800;
+    font-size: 11px;
+    font-family: 'Roboto', sans-serif;
+  }
+
+  .map-viewport-wrapper :global(.m3-map-pin-label) {
+    transform: rotate(45deg);
+    line-height: 1;
+  }
+
+  /* M3 Theme-aware Popup Shell (Leaflet & MapLibre) */
+  .map-viewport-wrapper :global(.leaflet-popup-content-wrapper),
+  .map-viewport-wrapper :global(.maplibregl-popup-content) {
+    background: var(--md-sys-color-surface-container-high, #1e2430);
+    color: var(--md-sys-color-on-surface, #f8fafc);
+    border: 1px solid var(--md-sys-color-outline-variant, rgba(148, 163, 184, 0.25));
+    border-radius: 14px;
+    padding: 0;
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.36);
+  }
+
+  .map-viewport-wrapper :global(.leaflet-popup-content) {
+    margin: 0;
+    width: auto !important;
+  }
+
+  .map-viewport-wrapper :global(.leaflet-popup-tip) {
+    background: var(--md-sys-color-surface-container-high, #1e2430);
+    border: 1px solid var(--md-sys-color-outline-variant, rgba(148, 163, 184, 0.25));
+    box-shadow: none;
+  }
+
+  .map-viewport-wrapper :global(.maplibregl-popup-anchor-top .maplibregl-popup-tip),
+  .map-viewport-wrapper :global(.maplibregl-popup-anchor-top-left .maplibregl-popup-tip),
+  .map-viewport-wrapper :global(.maplibregl-popup-anchor-top-right .maplibregl-popup-tip) {
+    border-bottom-color: var(--md-sys-color-surface-container-high, #1e2430);
+  }
+
+  .map-viewport-wrapper :global(.maplibregl-popup-anchor-bottom .maplibregl-popup-tip),
+  .map-viewport-wrapper :global(.maplibregl-popup-anchor-bottom-left .maplibregl-popup-tip),
+  .map-viewport-wrapper :global(.maplibregl-popup-anchor-bottom-right .maplibregl-popup-tip) {
+    border-top-color: var(--md-sys-color-surface-container-high, #1e2430);
+  }
+
+  .map-viewport-wrapper :global(.maplibregl-popup-anchor-left .maplibregl-popup-tip) {
+    border-right-color: var(--md-sys-color-surface-container-high, #1e2430);
+  }
+
+  .map-viewport-wrapper :global(.maplibregl-popup-anchor-right .maplibregl-popup-tip) {
+    border-left-color: var(--md-sys-color-surface-container-high, #1e2430);
+  }
+
+  /* Redesigned M3 Popup Content */
+  .map-viewport-wrapper :global(.m3-map-popup) {
+    padding: 10px 11px 11px;
+    min-width: 210px;
+    max-width: 255px;
+    font-family: var(--md-sys-typescale-font-brand, 'Roboto', sans-serif);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .map-viewport-wrapper :global(.m3-endpoint-popup) {
+    min-width: 170px;
+    gap: 5px;
+  }
+
+  .map-viewport-wrapper :global(.m3-popup-header) {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .map-viewport-wrapper :global(.m3-popup-title-row) {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    flex: 1;
+  }
+
+  .map-viewport-wrapper :global(.m3-popup-pin-icon) {
+    font-size: 16px;
+    color: var(--md-sys-color-primary, #38bdf8);
+    flex-shrink: 0;
+  }
+
+  .map-viewport-wrapper :global(.m3-popup-coords) {
+    font-family: var(--md-sys-typescale-font-mono, monospace);
+    font-size: 10.5px;
+    font-weight: 600;
+    color: var(--md-sys-color-on-surface-variant, #94a3b8);
+    background: var(--md-sys-color-surface-container, rgba(15, 23, 42, 0.4));
+    border: 1px solid var(--md-sys-color-outline-variant, rgba(148, 163, 184, 0.22));
+    padding: 2px 7px;
+    border-radius: 6px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .map-viewport-wrapper :global(.m3-stop-badge),
+  .map-viewport-wrapper :global(.m3-endpoint-badge) {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    font-size: 11px;
+    font-weight: 800;
+    flex-shrink: 0;
+  }
+
+  .map-viewport-wrapper :global(.m3-stop-badge) {
+    background: #f59e0b;
+    color: #1f1300;
+  }
+
+  .map-viewport-wrapper :global(.m3-popup-stop-title) {
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--md-sys-color-on-surface, #f8fafc);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .map-viewport-wrapper :global(.m3-popup-subtitle) {
+    font-size: 11px;
+    color: var(--md-sys-color-on-surface-variant, #94a3b8);
+    line-height: 1.35;
+  }
+
+  .map-viewport-wrapper :global(.m3-popup-close-btn) {
+    width: 24px;
+    height: 24px;
+    border-radius: 50%;
+    border: none;
+    background: transparent;
+    color: var(--md-sys-color-on-surface-variant, #94a3b8);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    flex-shrink: 0;
+    padding: 0;
+    transition: background 0.15s ease, color 0.15s ease;
+  }
+
+  .map-viewport-wrapper :global(.m3-popup-close-btn:hover) {
+    background: var(--md-sys-color-surface-container-highest, rgba(148, 163, 184, 0.2));
+    color: var(--md-sys-color-on-surface, #f8fafc);
+  }
+
+  .map-viewport-wrapper :global(.m3-popup-close-icon) {
+    font-size: 15px;
+  }
+
+  .map-viewport-wrapper :global(.m3-popup-actions) {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .map-viewport-wrapper :global(.m3-popup-btn) {
+    height: 35px;
+    padding: 0 11px;
+    border-radius: 10px;
+    border: 1px solid transparent;
+    display: flex;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 8px;
+    font-family: inherit;
+    font-size: 11.5px;
+    font-weight: 700;
+    letter-spacing: 0.15px;
+    cursor: pointer;
+    transition: transform 0.1s ease, filter 0.15s ease, background 0.15s ease, border-color 0.15s ease;
+    text-align: left;
+    width: 100%;
+  }
+
+  .map-viewport-wrapper :global(.m3-popup-btn:active) {
+    transform: scale(0.98);
+  }
+
+  .map-viewport-wrapper :global(.m3-popup-btn:disabled) {
+    opacity: 0.55;
+    cursor: wait;
+  }
+
+  .map-viewport-wrapper :global(.m3-popup-btn-icon) {
+    font-size: 17px;
+    flex-shrink: 0;
+  }
+
+  .map-viewport-wrapper :global(.m3-popup-btn-label) {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .map-viewport-wrapper :global(.m3-popup-btn-primary-cyan) {
+    background: #00e5ff;
+    color: #041e24;
+    border-color: rgba(0, 229, 255, 0.65);
+  }
+
+  .map-viewport-wrapper :global(.m3-popup-btn-primary-cyan:hover) {
+    filter: brightness(1.06);
+  }
+
+  .map-viewport-wrapper :global(.m3-popup-btn-primary-blue) {
+    background: #1a73e8;
+    color: #ffffff;
+    border-color: rgba(26, 115, 232, 0.75);
+  }
+
+  .map-viewport-wrapper :global(.m3-popup-btn-primary-blue:hover) {
+    filter: brightness(1.08);
+  }
+
+  .map-viewport-wrapper :global(.m3-popup-btn-tonal-amber) {
+    background: rgba(245, 158, 11, 0.16);
+    color: #fbbf24;
+    border-color: rgba(245, 158, 11, 0.42);
+  }
+
+  .map-viewport-wrapper :global(.m3-popup-btn-tonal-amber:hover) {
+    background: rgba(245, 158, 11, 0.25);
+  }
+
+  .map-viewport-wrapper :global(.m3-popup-btn-outlined-blue) {
+    background: rgba(26, 115, 232, 0.14);
+    color: #60a5fa;
+    border-color: rgba(59, 130, 246, 0.42);
+  }
+
+  .map-viewport-wrapper :global(.m3-popup-btn-outlined-blue:hover) {
+    background: rgba(26, 115, 232, 0.24);
+  }
+
+  .map-viewport-wrapper :global(.m3-popup-btn-tonal-emerald) {
+    background: rgba(0, 230, 118, 0.14);
+    color: #00e676;
+    border-color: rgba(0, 230, 118, 0.38);
+  }
+
+  .map-viewport-wrapper :global(.m3-popup-btn-tonal-emerald:hover) {
+    background: rgba(0, 230, 118, 0.24);
+  }
+
+  .map-viewport-wrapper :global(.m3-popup-btn-tonal-red) {
+    background: rgba(239, 68, 68, 0.16);
+    color: #f87171;
+    border-color: rgba(239, 68, 68, 0.42);
+  }
+
+  .map-viewport-wrapper :global(.m3-popup-btn-tonal-red:hover) {
+    background: rgba(239, 68, 68, 0.26);
+  }
+
+  :global([data-theme='light']) .map-viewport-wrapper :global(.m3-popup-btn-tonal-amber) {
+    background: rgba(245, 158, 11, 0.14);
+    color: #b45309;
+    border-color: rgba(217, 119, 6, 0.4);
+  }
+
+  :global([data-theme='light']) .map-viewport-wrapper :global(.m3-popup-btn-outlined-blue) {
+    background: rgba(26, 115, 232, 0.1);
+    color: #1d4ed8;
+    border-color: rgba(26, 115, 232, 0.35);
+  }
+
+  :global([data-theme='light']) .map-viewport-wrapper :global(.m3-popup-btn-tonal-emerald) {
+    background: rgba(16, 185, 129, 0.14);
+    color: #047857;
+    border-color: rgba(5, 150, 105, 0.38);
+  }
+
+  :global([data-theme='light']) .map-viewport-wrapper :global(.m3-popup-btn-tonal-red) {
+    background: rgba(239, 68, 68, 0.12);
+    color: #b91c1c;
+    border-color: rgba(220, 38, 38, 0.38);
+  }
+
+  :global([data-theme='light']) .stops-count-badge {
+    color: #b45309;
   }
 </style>

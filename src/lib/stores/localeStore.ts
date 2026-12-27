@@ -84,6 +84,13 @@ export interface TranslationDictionary {
     totalNodes: string;
     fullRouteModal: string;
     clearRoute: string;
+    setCompassTarget: string;
+    routeHere: string;
+    newRouteHere: string;
+    addNextStop: string;
+    addViaStop: string;
+    removeStop: string;
+    stopLabel: string;
   };
   telemetry: {
     heading: string;
@@ -377,7 +384,14 @@ export const translations: Record<SupportedLocale, TranslationDictionary> = {
       estTime: 'EST. WAKTU TEMPUH',
       totalNodes: 'TOTAL TITIK',
       fullRouteModal: 'PETA RUTE LENGKAP',
-      clearRoute: 'Hapus Rute'
+      clearRoute: 'Hapus Rute',
+      setCompassTarget: 'Target Kompas',
+      routeHere: 'Rute ke Sini',
+      newRouteHere: 'Rute Baru ke Sini',
+      addNextStop: '+ Lanjutkan ke Sini',
+      addViaStop: '+ Sisipkan Singgah',
+      removeStop: 'Hapus Titik',
+      stopLabel: 'Singgah'
     },
     telemetry: {
       heading: 'ARAH',
@@ -669,7 +683,14 @@ export const translations: Record<SupportedLocale, TranslationDictionary> = {
       estTime: 'EST. TRAVEL TIME',
       totalNodes: 'TOTAL NODES',
       fullRouteModal: 'FULL ROUTE MAP',
-      clearRoute: 'Clear Route'
+      clearRoute: 'Clear Route',
+      setCompassTarget: 'Set Compass Target',
+      routeHere: 'Route Here',
+      newRouteHere: 'New Route Here',
+      addNextStop: '+ Extend Destination',
+      addViaStop: '+ Add Stop (Via)',
+      removeStop: 'Remove Stop',
+      stopLabel: 'Stop'
     },
     telemetry: {
       heading: 'HEADING',

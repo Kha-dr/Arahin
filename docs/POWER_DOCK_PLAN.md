@@ -149,3 +149,10 @@ Put one tiny **`SS14` Schottky diode** in series between the HUD's `5V` pogo pad
    - Key ON → HUD boots to Standby QR in ~1.5s and auto-connects to PWA.
    - Rev engine to 6,000+ RPM → confirm stable 5.0V output with no HUD flicker or reboot.
    - Key OFF → HUD powers down cleanly; handlebar dock reads `0.00V`.
+
+---
+
+## 6. Parked CAD & Mini-PCB Tooling (When Moving Beyond DIY)
+
+- **Mini-PCB (`12V → 5V` Protection + Buck)**: [`tscircuit`](https://tscircuit.com) (TypeScript/TSX Hardware-as-Code → direct JLCPCB Gerber + BOM + CPL export, zero KiCad install required).
+- **3D-Printed Case & Magnetic Pogo Dock**: [`sculta`](https://github.com/wrong-nebula/sculta) (headless Rust CAD → watertight 3MF/STL/STEP + SVG blueprints).

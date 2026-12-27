@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { currentRoute, clearRoute, exportCurrentGpx, downloadGpxFile, breadcrumbs, backtrackTrail } from '../stores/spatialStore';
+  import { currentRoute, clearRoute, exportCurrentGpx, downloadGpxFile, breadcrumbs, backtrackTrail, removeRouteStop } from '../stores/spatialStore';
   import { t } from '../stores/localeStore';
 
   export let onOpenFullMap: () => void = () => {};
@@ -84,12 +84,22 @@
               <div class="marker-dot waypoint-dot"></div>
               <div class="marker-line"></div>
             </div>
-            <div class="timeline-content">
-              <div class="point-label">Stop {wpIdx + 1} (Waypoint)</div>
-              <div class="point-name">Waypoint {wpIdx + 1}</div>
-              <div class="point-coords">
-                {wp.lat.toFixed(5)}, {wp.lng.toFixed(5)}
+            <div class="timeline-content waypoint-row">
+              <div class="waypoint-info">
+                <div class="point-label">{$t.map.stopLabel} {wpIdx + 1} (Waypoint)</div>
+                <div class="point-name">Waypoint {wpIdx + 1}</div>
+                <div class="point-coords">
+                  {wp.lat.toFixed(5)}, {wp.lng.toFixed(5)}
+                </div>
               </div>
+              <button
+                class="m3-remove-stop-btn"
+                title={$t.map.removeStop}
+                aria-label={$t.map.removeStop}
+                on:click={() => removeRouteStop(wpIdx)}
+              >
+                <span class="material-symbols-outlined">close</span>
+              </button>
             </div>
           </div>
         {/each}
@@ -302,10 +312,50 @@
   }
 
   .timeline-content {
+    flex: 1;
     display: flex;
     flex-direction: column;
     gap: 2px;
     padding-bottom: 6px;
+  }
+
+  .waypoint-row {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .waypoint-info {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .m3-remove-stop-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 26px;
+    height: 26px;
+    padding: 0;
+    flex-shrink: 0;
+    background: var(--md-sys-color-surface-container-high);
+    border: 1px solid var(--md-sys-color-outline-variant);
+    border-radius: var(--md-shape-corner-full);
+    color: var(--md-sys-color-on-surface-variant);
+    cursor: pointer;
+    transition: all 0.2s cubic-bezier(0.2, 0, 0, 1);
+  }
+
+  .m3-remove-stop-btn:hover {
+    background: rgba(234, 67, 53, 0.14);
+    border-color: #ea4335;
+    color: #f28b82;
+  }
+
+  .m3-remove-stop-btn .material-symbols-outlined {
+    font-size: 15px;
   }
 
   .point-label {

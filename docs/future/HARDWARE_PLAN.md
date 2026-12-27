@@ -169,3 +169,8 @@ The pin allocation for the **Waveshare 1.28" Board** and the **Custom PCB (Track
 ### Action Items for Step 1 (Immediate Next Steps):
 1. **Flash Firmware**: Run `pio run -e esp32_gc9a01_touch -t upload` on the Waveshare board.
 2. **Verify Power & BLE**: Power via the 12V TVS buck harness and confirm BLE pairing with the Arahin PWA.
+
+### Parked CAD & PCB Tooling Stack (Track B):
+- **Schematic & LCSC BOM**: [`atopile`](https://atopile.io) (`.ato` Hardware-as-Code with compile-time voltage/divider checks → exports native KiCad project).
+- **Enclosure & Handlebar Mount**: [`sculta`](https://github.com/wrong-nebula/sculta) (headless Rust CAD → 3MF/STL for Track A PETG pod & STEP for Track B CNC 6061 aluminum shell).
+- **Final 36mm 4-Layer Circular Layout**: Manual RF/SPI routing polish in **KiCad**.
