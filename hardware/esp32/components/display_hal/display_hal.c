@@ -101,7 +101,11 @@ static esp_err_t apply_brightness_hw(uint8_t pct)
     }
     uint8_t level = (uint8_t)(((uint16_t)pct * 255U) / 100U);
     uint32_t qspi_cmd = (DISPLAY_QSPI_CMD_WR << 24) | (DISPLAY_DCS_WRDISBV << 8);
+    bool locked = (s_lv_disp != NULL) ? lvgl_port_lock(0) : false;
     esp_err_t ret = esp_lcd_panel_io_tx_param(s_io_handle, (int)qspi_cmd, &level, sizeof(level));
+    if (locked) {
+        lvgl_port_unlock();
+    }
     if (ret != ESP_OK) {
         ESP_LOGE(TAG, "DCS brightness write failed: %s", esp_err_to_name(ret));
     }
@@ -413,7 +417,11 @@ esp_err_t display_hal_set_sleep(bool sleep)
         if (ret != ESP_OK) {
             ESP_LOGW(TAG, "Sleep dim failed: %s", esp_err_to_name(ret));
         }
+        bool locked = (s_lv_disp != NULL) ? lvgl_port_lock(0) : false;
         ret = esp_lcd_panel_disp_on_off(s_panel_handle, false);
+        if (locked) {
+            lvgl_port_unlock();
+        }
         if (ret != ESP_OK) {
             ESP_LOGE(TAG, "Display off failed: %s", esp_err_to_name(ret));
         }
@@ -421,7 +429,11 @@ esp_err_t display_hal_set_sleep(bool sleep)
     }
 
     s_sleeping = false;
+    bool locked = (s_lv_disp != NULL) ? lvgl_port_lock(0) : false;
     ret = esp_lcd_panel_disp_on_off(s_panel_handle, true);
+    if (locked) {
+        lvgl_port_unlock();
+    }
     if (ret != ESP_OK) {
         ESP_LOGE(TAG, "Display on failed: %s", esp_err_to_name(ret));
         return ret;

@@ -563,8 +563,8 @@ void app_main(void)
                     has_nav_update = true;
                 } else {
                     if (has_nav_update) {
-                        note_activity();
-                        if (!ota_mgr_is_active()) {
+                        if (!s_display_sleeping && !ota_mgr_is_active()) {
+                            note_activity();
                             hud_ui_update_nav(&s_latest_nav);
                         }
                         has_nav_update = false;
@@ -574,8 +574,8 @@ void app_main(void)
             } while (xQueueReceive(s_ble_queue, &s_ble_evt, 0) == pdTRUE);
 
             if (has_nav_update) {
-                note_activity();
-                if (!ota_mgr_is_active()) {
+                if (!s_display_sleeping && !ota_mgr_is_active()) {
+                    note_activity();
                     hud_ui_update_nav(&s_latest_nav);
                 }
             }

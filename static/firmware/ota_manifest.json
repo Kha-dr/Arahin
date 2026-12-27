@@ -4,10 +4,10 @@
       "id": "waveshare_s3_amoled_175",
       "name": "Waveshare ESP32-S3-Touch-AMOLED-1.75",
       "hardware_type_id": 4,
-      "version": "1.1.0",
+      "version": "1.1.1",
       "ota_bin": "arahin_waveshare_s3_amoled_175_ota.bin",
-      "size": 1080368,
-      "sha256": "947ce1faad585531ac03e433e242a96616bedc88d4b517385a9cd54daf6a238f"
+      "size": 1080496,
+      "sha256": "7f2992a356f975a17a091249aafc04be98d769a71511d9f45583c585b5a0dca3"
     }
   }
 }
