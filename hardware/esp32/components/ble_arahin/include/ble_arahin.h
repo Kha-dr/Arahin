@@ -46,7 +46,7 @@ extern "C" {
 #endif
 
 #ifndef FW_PAT
-#define FW_PAT 1U
+#define FW_PAT 2U
 #endif
 
 #define ARAHIN_BLE_PROTOCOL_VERSION   0x01U

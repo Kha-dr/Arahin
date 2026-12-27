@@ -281,10 +281,15 @@ bool arahin_proto_decode_combined(const uint8_t *data, size_t len, arahin_nav_st
 
     uint8_t updated = 0U;
 
+    const bool is_route_clear = (len_a == 0U && len_b == 0U && len_c == 1U && sec_c[0] == 0x00U);
+
     if (len_a > 0U) {
         if (!arahin_proto_decode_vector(sec_a, len_a, &tmp_vec)) {
             return false;
         }
+        updated |= ARAHIN_UPDATE_VECTOR;
+    } else if (is_route_clear) {
+        tmp_vec.count = 0U;
         updated |= ARAHIN_UPDATE_VECTOR;
     }
 
@@ -293,8 +298,8 @@ bool arahin_proto_decode_combined(const uint8_t *data, size_t len, arahin_nav_st
             return false;
         }
         updated |= ARAHIN_UPDATE_INTERSECTIONS;
-    } else if (len_a > 0U) {
-        /* Active road frame with 0 intersection branches clears prior branches */
+    } else if (len_a > 0U || is_route_clear) {
+        /* Active road frame with 0 branches, or explicit route clear, clears prior branches */
         tmp_int.count = 0U;
         updated |= ARAHIN_UPDATE_INTERSECTIONS;
     }

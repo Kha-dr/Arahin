@@ -22,6 +22,10 @@ This roadmap tracks what is **built and working today**, what is **planned next*
   - Browser-based `0x0` merged-binary USB-C flashing directly from the PWA for initial bootstrap.
   - Dual `ota_0` / `ota_1` ESP-IDF partition table (fits 4 MB / 8 MB / 16 MB flash) with automatic rollback on failed boot.
   - SHA-256 verified wireless chunked BLE OTA (`OTA_CHAR` `19b10006-...`) from the PWA Bluetooth modal with `ota_manifest.json` version check, local `.bin` upload, and on-device progress screen.
+- **Offline Open-Source Maps & In-Phone Offline Routing**
+  - `MapLibre GL JS` + `PMTiles` vector tile rendering directly from browser OPFS (`OpfsPmtilesSource`) with dark/light styling and zero-regression Leaflet online fallback.
+  - In-phone `OfflineGraphRouter` (A* shortest-path routing, Turn-by-Turn maneuver synthesis, and ghost intersection extraction) backed by downloadable/importable OPFS road graphs.
+  - Unlimited-waypoint open-source OSRM / BRouter routing alongside `Auto`, `Open-Source OSM`, `Offline Only`, and `Google` routing modes.
 
 ---
 

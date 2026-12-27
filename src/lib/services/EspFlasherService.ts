@@ -206,7 +206,7 @@ export class EspFlasherService {
     }
 
     onLog(`Fetching firmware binary from ${url}...`);
-    const res = await fetch(url);
+    const res = await fetch(url, { cache: 'no-store' });
     if (!res.ok) {
       throw new Error(`Failed to fetch firmware binary from ${url}: HTTP ${res.status} ${res.statusText}`);
     }

@@ -255,6 +255,42 @@ export interface TranslationDictionary {
     iosStep1: string;
     iosStep2: string;
   };
+  offlineMaps: {
+    title: string;
+    topBarTooltip: string;
+    routingEngineTitle: string;
+    modeAuto: string;
+    modeOpenSource: string;
+    modeOffline: string;
+    modeGoogle: string;
+    roadGraphsTitle: string;
+    roadGraphsDesc: string;
+    pickerHint: string;
+    areaSizeLabel: string;
+    estSizeLabel: string;
+    largeAreaWarn: string;
+    regionNameLabel: string;
+    downloadSelectedArea: string;
+    importGraph: string;
+    noGraphs: string;
+    nodes: string;
+    edges: string;
+    vectorMapsTitle: string;
+    vectorMapsDesc: string;
+    importPmtiles: string;
+    downloadUrlToggle: string;
+    urlPlaceholder: string;
+    packNamePlaceholder: string;
+    downloadBtn: string;
+    noPmtiles: string;
+    activeBadge: string;
+    useOnlineTiles: string;
+    opfsPersisted: string;
+    opfsStandard: string;
+    opfsUnsupported: string;
+    offlineVectorBadge: string;
+    deletePack: string;
+  };
 }
 
 export const translations: Record<SupportedLocale, TranslationDictionary> = {
@@ -510,6 +546,42 @@ export const translations: Record<SupportedLocale, TranslationDictionary> = {
       iosTitle: 'Pasang di iPhone / iPad',
       iosStep1: '1. Ketuk tombol Bagikan (Share) di menu bawah Safari.',
       iosStep2: '2. Gulir ke bawah lalu pilih "Tambah ke Layar Utama" (Add to Home Screen).'
+    },
+    offlineMaps: {
+      title: 'Peta & Routing Offline',
+      topBarTooltip: 'Manajer Peta & Routing Offline',
+      routingEngineTitle: 'Mesin Routing',
+      modeAuto: 'Otomatis',
+      modeOpenSource: 'OSM Open-Source (∞ Titik)',
+      modeOffline: 'Offline Saja',
+      modeGoogle: 'Google',
+      roadGraphsTitle: 'Grafik Jalan Offline (OPFS)',
+      roadGraphsDesc: 'Routing & rerouting 100% di HP tanpa internet.',
+      pickerHint: 'Geser atau ketuk peta untuk memilih area',
+      areaSizeLabel: 'Ukuran Area',
+      estSizeLabel: 'Perkiraan',
+      largeAreaWarn: 'Area besar (Overpass lebih lambat di kota padat)',
+      regionNameLabel: 'Nama wilayah (opsional)',
+      downloadSelectedArea: 'Unduh Area Terpilih',
+      importGraph: 'Impor .geojson / .json',
+      noGraphs: 'Belum ada grafik jalan tersimpan. Unduh area sekitar atau impor file GeoJSON.',
+      nodes: 'simpul',
+      edges: 'ruas',
+      vectorMapsTitle: 'Peta Vektor Offline (.pmtiles)',
+      vectorMapsDesc: 'Render peta vektor lokal langsung dari OPFS.',
+      importPmtiles: 'Impor .pmtiles',
+      downloadUrlToggle: 'Unduh dari URL',
+      urlPlaceholder: 'https://contoh.com/wilayah.pmtiles',
+      packNamePlaceholder: 'Nama paket peta (opsional)',
+      downloadBtn: 'Unduh',
+      noPmtiles: 'Belum ada paket .pmtiles tersimpan.',
+      activeBadge: 'Aktif',
+      useOnlineTiles: 'Gunakan Peta Online',
+      opfsPersisted: 'OPFS Persisten',
+      opfsStandard: 'OPFS Aktif',
+      opfsUnsupported: 'OPFS Tidak Didukung',
+      offlineVectorBadge: 'VEKTOR OFFLINE',
+      deletePack: 'Hapus paket'
     }
   },
   en: {
@@ -764,6 +836,42 @@ export const translations: Record<SupportedLocale, TranslationDictionary> = {
       iosTitle: 'Install on iPhone / iPad',
       iosStep1: '1. Tap the Share button in the bottom Safari menu.',
       iosStep2: '2. Scroll down and tap "Add to Home Screen".'
+    },
+    offlineMaps: {
+      title: 'Offline Maps & Routing',
+      topBarTooltip: 'Offline Maps & Routing Manager',
+      routingEngineTitle: 'Routing Engine',
+      modeAuto: 'Auto',
+      modeOpenSource: 'Open-Source OSM (∞ Waypoints)',
+      modeOffline: 'Offline Only',
+      modeGoogle: 'Google',
+      roadGraphsTitle: 'Offline Road Graphs (OPFS)',
+      roadGraphsDesc: '100% in-phone offline routing & automatic rerouting.',
+      pickerHint: 'Pan or tap map to position area',
+      areaSizeLabel: 'Box Size',
+      estSizeLabel: 'Est. size',
+      largeAreaWarn: 'Large area (Overpass may be slower in dense cities)',
+      regionNameLabel: 'Region name (optional)',
+      downloadSelectedArea: 'Download Selected Area',
+      importGraph: 'Import .geojson / .json',
+      noGraphs: 'No road graphs saved yet. Download your current area or import a GeoJSON file.',
+      nodes: 'nodes',
+      edges: 'edges',
+      vectorMapsTitle: 'Offline Vector Maps (.pmtiles)',
+      vectorMapsDesc: 'Render vector map tiles locally straight from OPFS.',
+      importPmtiles: 'Import .pmtiles',
+      downloadUrlToggle: 'Download URL',
+      urlPlaceholder: 'https://example.com/region.pmtiles',
+      packNamePlaceholder: 'Pack name (optional)',
+      downloadBtn: 'Download',
+      noPmtiles: 'No .pmtiles packs saved yet.',
+      activeBadge: 'Active',
+      useOnlineTiles: 'Use Online Tiles',
+      opfsPersisted: 'OPFS Persisted',
+      opfsStandard: 'OPFS Ready',
+      opfsUnsupported: 'OPFS Unsupported',
+      offlineVectorBadge: 'OFFLINE VECTOR',
+      deletePack: 'Delete pack'
     }
   }
 };

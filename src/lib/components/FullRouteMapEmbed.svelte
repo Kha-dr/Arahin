@@ -1,12 +1,39 @@
+<script context="module" lang="ts">
+  import * as maplibregl from 'maplibre-gl';
+  import { Protocol } from 'pmtiles';
+
+  let sharedPmtilesProtocol: Protocol | null = null;
+
+  function ensurePmtilesProtocol(): Protocol {
+    if (!sharedPmtilesProtocol) {
+      sharedPmtilesProtocol = new Protocol();
+      maplibregl.addProtocol('pmtiles', sharedPmtilesProtocol.tile);
+    }
+    return sharedPmtilesProtocol;
+  }
+</script>
+
 <script lang="ts">
   import { onMount, onDestroy } from 'svelte';
   import L from 'leaflet';
+  import 'maplibre-gl/dist/maplibre-gl.css';
+  import { PMTiles } from 'pmtiles';
+  import type { StyleSpecification, LayerSpecification } from 'maplibre-gl';
   import { currentRoute, telemetry, getDeviceGpsLocation, breadcrumbs, setCompassWaypoint, loadRoute, hudConfig } from '../stores/spatialStore';
+  import { offlineMapPackService, OpfsPmtilesSource } from '../services/OfflineMapPackService';
   import { appTheme } from '../stores/themeStore';
   import { t } from '../stores/localeStore';
 
+  const packState = offlineMapPackService.state;
+
   let mapContainer: HTMLDivElement;
+  let maplibreContainer: HTMLDivElement;
   let map: L.Map | null = null;
+  let mlMap: maplibregl.Map | null = null;
+  let mlLoaded = false;
+  let mlActivePackId: string | null = null;
+  let mlActiveTheme: string | null = null;
+  let mlInitSeq = 0;
   let tileLayer: L.TileLayer | null = null;
   let routePolyline: L.Polyline | null = null;
   let casingPolyline: L.Polyline | null = null;
@@ -17,6 +44,8 @@
   let isFollowVehicle = true;
   let isQueryingGps = false;
 
+  $: activePmtilesId = $packState.activePmtilesId;
+  $: isOfflineVectorMode = !!activePmtilesId;
   $: hasGpsLoaded = !!($telemetry.currentLocation || $currentRoute);
 
   function createCustomIcon(color: string, label: string): L.DivIcon {
@@ -274,7 +303,417 @@
     }
   }
 
+  function destroyLeafletMap() {
+    if (map) {
+      map.remove();
+      map = null;
+      tileLayer = null;
+      routePolyline = null;
+      casingPolyline = null;
+      breadcrumbsPolyline = null;
+      originMarker = null;
+      destMarker = null;
+      vehicleMarker = null;
+    }
+  }
+
+  function destroyMapLibreMap() {
+    if (mlMap) {
+      mlMap.remove();
+      mlMap = null;
+    }
+    mlLoaded = false;
+    mlActivePackId = null;
+  }
+
+  function buildOfflineStyle(
+    pmtilesKey: string,
+    isLight: boolean,
+    vectorLayerIds: string[],
+    isRaster: boolean
+  ): StyleSpecification {
+    const layers: LayerSpecification[] = [
+      {
+        id: 'background',
+        type: 'background',
+        paint: {
+          'background-color': isLight ? '#eef2f6' : '#0f172a'
+        }
+      }
+    ];
+
+    if (isRaster) {
+      layers.push({
+        id: 'offline-raster',
+        type: 'raster',
+        source: 'offline-tiles'
+      });
+    } else {
+      const ids =
+        vectorLayerIds.length > 0
+          ? vectorLayerIds
+          : ['earth', 'landcover', 'landuse', 'water', 'buildings', 'building', 'roads', 'transportation'];
+
+      for (const layerId of ids) {
+        const lower = layerId.toLowerCase();
+        if (lower.includes('water')) {
+          layers.push({
+            id: `v-water-${layerId}`,
+            type: 'fill',
+            source: 'offline-tiles',
+            'source-layer': layerId,
+            paint: {
+              'fill-color': isLight ? '#a5d8ff' : '#1e3a5f',
+              'fill-opacity': 0.85
+            }
+          });
+        } else if (
+          lower.includes('earth') ||
+          lower.includes('land') ||
+          lower.includes('park') ||
+          lower.includes('natural')
+        ) {
+          layers.push({
+            id: `v-land-${layerId}`,
+            type: 'fill',
+            source: 'offline-tiles',
+            'source-layer': layerId,
+            paint: {
+              'fill-color': isLight ? '#e2e8f0' : '#162032',
+              'fill-opacity': 0.55
+            }
+          });
+        } else if (lower.includes('building')) {
+          layers.push({
+            id: `v-bldg-${layerId}`,
+            type: 'fill',
+            source: 'offline-tiles',
+            'source-layer': layerId,
+            paint: {
+              'fill-color': isLight ? '#cbd5e1' : '#1e293b',
+              'fill-opacity': 0.75
+            }
+          });
+        } else if (
+          lower.includes('road') ||
+          lower.includes('transport') ||
+          lower.includes('street') ||
+          lower.includes('highway')
+        ) {
+          layers.push({
+            id: `v-road-${layerId}`,
+            type: 'line',
+            source: 'offline-tiles',
+            'source-layer': layerId,
+            layout: {
+              'line-cap': 'round',
+              'line-join': 'round'
+            },
+            paint: {
+              'line-color': isLight ? '#64748b' : '#475569',
+              'line-width': ['interpolate', ['linear'], ['zoom'], 8, 0.8, 14, 2.2, 17, 4.5]
+            }
+          });
+        } else if (lower.includes('boundar')) {
+          layers.push({
+            id: `v-bnd-${layerId}`,
+            type: 'line',
+            source: 'offline-tiles',
+            'source-layer': layerId,
+            paint: {
+              'line-color': isLight ? '#94a3b8' : '#334155',
+              'line-width': 1,
+              'line-dasharray': [3, 2]
+            }
+          });
+        } else {
+          layers.push({
+            id: `v-other-${layerId}`,
+            type: 'line',
+            source: 'offline-tiles',
+            'source-layer': layerId,
+            paint: {
+              'line-color': isLight ? '#94a3b8' : '#334155',
+              'line-width': 0.8,
+              'line-opacity': 0.45
+            }
+          });
+        }
+      }
+    }
+
+    layers.push(
+      {
+        id: 'arahin-route-casing',
+        type: 'line',
+        source: 'arahin-route',
+        layout: { 'line-cap': 'round', 'line-join': 'round' },
+        paint: {
+          'line-color': '#1a73e8',
+          'line-width': 8,
+          'line-opacity': 0.35
+        }
+      },
+      {
+        id: 'arahin-route-line',
+        type: 'line',
+        source: 'arahin-route',
+        layout: { 'line-cap': 'round', 'line-join': 'round' },
+        paint: {
+          'line-color': '#00e5ff',
+          'line-width': 4.5,
+          'line-opacity': 0.95
+        }
+      },
+      {
+        id: 'arahin-breadcrumbs-line',
+        type: 'line',
+        source: 'arahin-breadcrumbs',
+        layout: { 'line-cap': 'round', 'line-join': 'round' },
+        paint: {
+          'line-color': '#f59e0b',
+          'line-width': 3.5,
+          'line-opacity': 0.85,
+          'line-dasharray': [2, 2]
+        }
+      },
+      {
+        id: 'arahin-vehicle-halo',
+        type: 'circle',
+        source: 'arahin-vehicle',
+        paint: {
+          'circle-radius': 12,
+          'circle-color': '#1a73e8',
+          'circle-opacity': 0.25
+        }
+      },
+      {
+        id: 'arahin-vehicle-dot',
+        type: 'circle',
+        source: 'arahin-vehicle',
+        paint: {
+          'circle-radius': 7,
+          'circle-color': '#1a73e8',
+          'circle-stroke-color': '#ffffff',
+          'circle-stroke-width': 2.5
+        }
+      }
+    );
+
+    return {
+      version: 8,
+      sources: {
+        'offline-tiles': isRaster
+          ? { type: 'raster', url: `pmtiles://${pmtilesKey}`, tileSize: 256 }
+          : { type: 'vector', url: `pmtiles://${pmtilesKey}` },
+        'arahin-route': {
+          type: 'geojson',
+          data: { type: 'FeatureCollection', features: [] }
+        },
+        'arahin-breadcrumbs': {
+          type: 'geojson',
+          data: { type: 'FeatureCollection', features: [] }
+        },
+        'arahin-vehicle': {
+          type: 'geojson',
+          data: { type: 'FeatureCollection', features: [] }
+        }
+      },
+      layers
+    };
+  }
+
+  async function initMapLibre(packId: string) {
+    if (!maplibreContainer) return;
+    const seq = ++mlInitSeq;
+    const targetTheme = $appTheme;
+    mlActivePackId = packId;
+    mlActiveTheme = targetTheme;
+
+    const file = await offlineMapPackService.getPmtilesFile(packId);
+    if (seq !== mlInitSeq || !maplibreContainer || !file) return;
+
+    destroyMapLibreMap();
+    mlActivePackId = packId;
+    mlActiveTheme = targetTheme;
+
+    const protocol = ensurePmtilesProtocol();
+    const pmtilesKey = `opfs-${packId}`;
+    const source = new OpfsPmtilesSource(file, pmtilesKey);
+    const archive = new PMTiles(source);
+    protocol.add(archive);
+
+    let vectorLayerIds: string[] = [];
+    let isRaster = false;
+    let initialCenter: [number, number] = [106.8456, -6.2088];
+
+    try {
+      const header = await archive.getHeader();
+      // TileType: 1 = MVT, 2 = PNG, 3 = JPEG, 4 = WEBP, 5 = AVIF
+      isRaster = header.tileType !== 1;
+      if (
+        Number.isFinite(header.centerLon) &&
+        Number.isFinite(header.centerLat) &&
+        (header.centerLon !== 0 || header.centerLat !== 0)
+      ) {
+        initialCenter = [header.centerLon, header.centerLat];
+      }
+      const metadata = (await archive.getMetadata()) as {
+        vector_layers?: Array<{ id?: string }>;
+      } | null;
+      if (metadata && Array.isArray(metadata.vector_layers)) {
+        vectorLayerIds = metadata.vector_layers
+          .map((vl) => vl.id)
+          .filter((id): id is string => typeof id === 'string' && id.length > 0);
+      }
+    } catch {
+      // Fallback to default layer IDs if metadata parsing fails
+    }
+
+    if (seq !== mlInitSeq || !maplibreContainer) return;
+
+    if ($telemetry.currentLocation) {
+      initialCenter = [$telemetry.currentLocation.lng, $telemetry.currentLocation.lat];
+    } else if ($currentRoute?.points?.length) {
+      initialCenter = [$currentRoute.points[0].lng, $currentRoute.points[0].lat];
+    }
+
+    const isLight = targetTheme === 'light';
+    const style = buildOfflineStyle(pmtilesKey, isLight, vectorLayerIds, isRaster);
+
+    mlLoaded = false;
+
+    mlMap = new maplibregl.Map({
+      container: maplibreContainer,
+      style,
+      center: initialCenter,
+      zoom: 14,
+      attributionControl: false
+    });
+
+    mlMap.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'bottom-right');
+
+    mlMap.on('load', () => {
+      if (seq !== mlInitSeq || !mlMap) return;
+      mlLoaded = true;
+      updateMapLibreRoute();
+      updateMapLibreBreadcrumbs();
+      updateMapLibreVehicle();
+    });
+  }
+
+  function updateMapLibreRoute() {
+    if (!mlMap || !mlLoaded) return;
+    const src = mlMap.getSource('arahin-route') as maplibregl.GeoJSONSource | undefined;
+    if (!src) return;
+
+    const isCompassMode = $hudConfig.navigationMode === 'compass';
+    const coords: [number, number][] = [];
+
+    if (isCompassMode) {
+      if (
+        $telemetry.currentLocation &&
+        $currentRoute?.destination &&
+        $currentRoute.destination.lat !== 0
+      ) {
+        coords.push(
+          [$telemetry.currentLocation.lng, $telemetry.currentLocation.lat],
+          [$currentRoute.destination.lng, $currentRoute.destination.lat]
+        );
+      }
+    } else if ($currentRoute?.points?.length) {
+      for (const p of $currentRoute.points) {
+        coords.push([p.lng, p.lat]);
+      }
+    }
+
+    src.setData({
+      type: 'FeatureCollection',
+      features:
+        coords.length >= 2
+          ? [
+              {
+                type: 'Feature',
+                properties: {},
+                geometry: { type: 'LineString', coordinates: coords }
+              }
+            ]
+          : []
+    });
+
+    if (mlMap.getLayer('arahin-route-line')) {
+      mlMap.setPaintProperty('arahin-route-line', 'line-color', isCompassMode ? '#00e676' : '#00e5ff');
+    }
+
+    if (coords.length >= 2 && (!isFollowVehicle || !$telemetry.currentLocation)) {
+      const bounds = new maplibregl.LngLatBounds(coords[0], coords[0]);
+      for (const c of coords) bounds.extend(c);
+      mlMap.fitBounds(bounds, { padding: 35, maxZoom: 16 });
+    }
+  }
+
+  function updateMapLibreBreadcrumbs() {
+    if (!mlMap || !mlLoaded) return;
+    const src = mlMap.getSource('arahin-breadcrumbs') as maplibregl.GeoJSONSource | undefined;
+    if (!src) return;
+
+    const coords: [number, number][] =
+      $hudConfig.navigationMode === 'compass' && $breadcrumbs && $breadcrumbs.length >= 2
+        ? $breadcrumbs.map((b) => [b.lng, b.lat])
+        : [];
+
+    src.setData({
+      type: 'FeatureCollection',
+      features:
+        coords.length >= 2
+          ? [
+              {
+                type: 'Feature',
+                properties: {},
+                geometry: { type: 'LineString', coordinates: coords }
+              }
+            ]
+          : []
+    });
+  }
+
+  function updateMapLibreVehicle() {
+    if (!mlMap || !mlLoaded || !$telemetry.currentLocation) return;
+    const src = mlMap.getSource('arahin-vehicle') as maplibregl.GeoJSONSource | undefined;
+    if (!src) return;
+
+    const { lat, lng } = $telemetry.currentLocation;
+    src.setData({
+      type: 'FeatureCollection',
+      features: [
+        {
+          type: 'Feature',
+          properties: { heading: $telemetry.heading || 0 },
+          geometry: { type: 'Point', coordinates: [lng, lat] }
+        }
+      ]
+    });
+
+    if (isFollowVehicle) {
+      mlMap.easeTo({ center: [lng, lat], duration: 250 });
+    }
+  }
+
   function fitRoute() {
+    if (isOfflineVectorMode && mlMap) {
+      if ($currentRoute?.points?.length) {
+        const pts = $currentRoute.points;
+        const bounds = new maplibregl.LngLatBounds([pts[0].lng, pts[0].lat], [pts[0].lng, pts[0].lat]);
+        for (const p of pts) bounds.extend([p.lng, p.lat]);
+        mlMap.fitBounds(bounds, { padding: 40, maxZoom: 16 });
+      } else if ($telemetry.currentLocation) {
+        mlMap.easeTo({
+          center: [$telemetry.currentLocation.lng, $telemetry.currentLocation.lat],
+          zoom: 16
+        });
+      }
+      return;
+    }
     if (!map) return;
     if (routePolyline) {
       map.fitBounds(routePolyline.getBounds(), { padding: [40, 40] });
@@ -285,8 +724,15 @@
 
   function toggleFollow() {
     isFollowVehicle = !isFollowVehicle;
-    if (isFollowVehicle && $telemetry.currentLocation && map) {
-      map.panTo([$telemetry.currentLocation.lat, $telemetry.currentLocation.lng], { animate: true });
+    if (isFollowVehicle && $telemetry.currentLocation) {
+      if (isOfflineVectorMode && mlMap) {
+        mlMap.easeTo({
+          center: [$telemetry.currentLocation.lng, $telemetry.currentLocation.lat],
+          duration: 250
+        });
+      } else if (map) {
+        map.panTo([$telemetry.currentLocation.lat, $telemetry.currentLocation.lng], { animate: true });
+      }
     }
   }
 
@@ -303,12 +749,33 @@
 
   onMount(() => {
     if (hasGpsLoaded) {
-      initMap();
+      if (isOfflineVectorMode && activePmtilesId && maplibreContainer) {
+        initMapLibre(activePmtilesId);
+      } else if (!isOfflineVectorMode && mapContainer) {
+        initMap();
+      }
     }
   });
 
-  $: if (hasGpsLoaded && mapContainer && !map) {
-    initMap();
+  $: if (isOfflineVectorMode) {
+    if (map) {
+      destroyLeafletMap();
+    }
+    if (
+      hasGpsLoaded &&
+      maplibreContainer &&
+      activePmtilesId &&
+      (mlActivePackId !== activePmtilesId || mlActiveTheme !== $appTheme)
+    ) {
+      initMapLibre(activePmtilesId);
+    }
+  } else {
+    if (mlMap) {
+      destroyMapLibreMap();
+    }
+    if (hasGpsLoaded && mapContainer && !map) {
+      initMap();
+    }
   }
 
   function updateBreadcrumbsLayer() {
@@ -352,11 +819,22 @@
     updateBreadcrumbsLayer();
   }
 
+  $: if (mlMap && mlLoaded && ($currentRoute !== undefined || $hudConfig !== undefined)) {
+    updateMapLibreRoute();
+  }
+
+  $: if (mlMap && mlLoaded && $telemetry.currentLocation) {
+    updateMapLibreVehicle();
+  }
+
+  $: if (mlMap && mlLoaded && ($breadcrumbs !== undefined || $hudConfig !== undefined)) {
+    updateMapLibreBreadcrumbs();
+  }
+
   onDestroy(() => {
-    if (map) {
-      map.remove();
-      map = null;
-    }
+    mlInitSeq++;
+    destroyLeafletMap();
+    destroyMapLibreMap();
   });
 </script>
 
@@ -369,6 +847,9 @@
       <span class="m3-card-title">
         {$hudConfig.navigationMode === 'compass' ? 'Tactical Trail & Compass Map' : $t.map.titleOverview}
       </span>
+      {#if isOfflineVectorMode}
+        <span class="offline-vector-badge">{$t.offlineMaps.offlineVectorBadge}</span>
+      {/if}
       {#if $telemetry.isSimulating}
         <span class="sim-pulse-badge">{$t.map.simLive}</span>
       {:else if !hasGpsLoaded}
@@ -401,7 +882,11 @@
 
   <div class="map-viewport-wrapper">
     {#if hasGpsLoaded}
-      <div class="leaflet-embed-container" bind:this={mapContainer}></div>
+      {#if isOfflineVectorMode}
+        <div class="maplibre-embed-container" bind:this={maplibreContainer}></div>
+      {:else}
+        <div class="leaflet-embed-container" bind:this={mapContainer}></div>
+      {/if}
       {#if !$currentRoute}
         <div class="map-overlay-placeholder">
           <span class="material-symbols-outlined placeholder-icon">near_me</span>
@@ -465,6 +950,17 @@
     font-weight: 600;
     letter-spacing: 0.2px;
     color: var(--md-sys-color-on-surface);
+  }
+
+  .offline-vector-badge {
+    font-family: var(--md-sys-typescale-font-mono);
+    font-size: 9px;
+    font-weight: 800;
+    padding: 2px 6px;
+    border-radius: var(--md-shape-corner-extra-small);
+    background: rgba(16, 185, 129, 0.18);
+    color: #10b981;
+    border: 1px solid rgba(16, 185, 129, 0.4);
   }
 
   .sim-pulse-badge {
@@ -533,7 +1029,8 @@
     display: flex;
   }
 
-  .leaflet-embed-container {
+  .leaflet-embed-container,
+  .maplibre-embed-container {
     width: 100%;
     height: 100%;
     min-height: 280px;

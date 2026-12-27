@@ -563,8 +563,11 @@ export const POST: RequestHandler = async (event) => {
       return json({ error: 'Origin and Destination are required' }, { status: 400 });
     }
 
-    // If Google is preferred and API key is available, use Google Routes API
-    if (provider !== 'osrm' && SERVER_GOOGLE_API_KEY && SERVER_GOOGLE_API_KEY.length > 10) {
+    const hasTooManyWaypointsForGoogle = Array.isArray(waypoints) && waypoints.length > 25;
+
+    // If Google is preferred and API key is available, use Google Routes API.
+    // Google Routes v2 caps intermediates at 25; skip Google and route via OSRM when >25 waypoints.
+    if (!hasTooManyWaypointsForGoogle && provider !== 'osrm' && SERVER_GOOGLE_API_KEY && SERVER_GOOGLE_API_KEY.length > 10) {
       try {
         const googleResult = await fetchGoogleRoute(origin, destination, heading, originNameHint, destNameHint, travelMode, waypoints);
         return json(googleResult);

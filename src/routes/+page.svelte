@@ -9,10 +9,12 @@
   import FullRouteMapModal from '$lib/components/FullRouteMapModal.svelte';
   import BleConnectionModal from '$lib/components/BleConnectionModal.svelte';
   import SavedRoutesModal from '$lib/components/SavedRoutesModal.svelte';
+  import OfflineMapsModal from '$lib/components/OfflineMapsModal.svelte';
   import PwaInstallPrompt from '$lib/components/PwaInstallPrompt.svelte';
   import DemoAndSimulationSection from '$lib/components/DemoAndSimulationSection.svelte';
   import { currentRoute, telemetryService, offlineStorageService } from '$lib/stores/spatialStore';
   import { bleService } from '$lib/services/BleService';
+  import { offlineMapPackService } from '$lib/services/OfflineMapPackService';
   import { appTheme, toggleTheme } from '$lib/stores/themeStore';
   import { t } from '$lib/stores/localeStore';
 
@@ -20,11 +22,14 @@
   let isFullMapOpen = false;
   let isBleOpen = false;
   let isSavedRoutesOpen = false;
+  let isOfflineMapsOpen = false;
 
   const bleMetrics = bleService.metrics;
   const isOnline = offlineStorageService.isOnline;
+  const offlinePackState = offlineMapPackService.state;
 
   onMount(() => {
+    offlineMapPackService.init();
     // Prompt for browser location permission and start GPS on launch
     if (typeof window !== 'undefined' && navigator.geolocation) {
       telemetryService.startTracking();
@@ -58,6 +63,16 @@
         <span class="material-symbols-outlined">
           {$isOnline ? 'cloud_sync' : 'cloud_off'}
         </span>
+      </button>
+
+      <!-- Offline Maps & Routing Manager Button -->
+      <button
+        class="m3-icon-button {$offlinePackState.activePmtilesId ? 'offline-vector-active' : ''}"
+        on:click={() => (isOfflineMapsOpen = true)}
+        title={$t.offlineMaps.topBarTooltip}
+        aria-label={$t.offlineMaps.topBarTooltip}
+      >
+        <span class="material-symbols-outlined">offline_pin</span>
       </button>
 
       <!-- Bluetooth Kilas Arahin Button -->
@@ -155,6 +170,12 @@
   <SavedRoutesModal
     isOpen={isSavedRoutesOpen}
     onClose={() => (isSavedRoutesOpen = false)}
+  />
+
+  <!-- Material 3 Offline Maps & Routing Manager Modal -->
+  <OfflineMapsModal
+    isOpen={isOfflineMapsOpen}
+    onClose={() => (isOfflineMapsOpen = false)}
   />
 
   <!-- Progressive Web App Install Banner -->
@@ -293,6 +314,12 @@
   .m3-icon-button:active {
     background: var(--md-sys-color-surface-container-highest);
     transform: scale(0.95);
+  }
+
+  .m3-icon-button.offline-vector-active {
+    color: #10b981;
+    background: rgba(16, 185, 129, 0.12);
+    border-color: rgba(16, 185, 129, 0.35);
   }
 
   /* Main Container */

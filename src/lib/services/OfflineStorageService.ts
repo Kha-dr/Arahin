@@ -11,7 +11,7 @@ export interface CachedRouteRecord {
   distanceMeters: number;
   durationSeconds: number;
   summary: string;
-  source: 'google' | 'osrm' | 'preset' | 'custom';
+  source: RouteInfo['source'];
   points: LatLng[];
   steps?: RouteStep[];
   intersections?: RoadIntersection[];

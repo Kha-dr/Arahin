@@ -211,7 +211,7 @@ export interface RouteInfo {
   distanceMeters: number;
   durationSeconds: number;
   summary: string;
-  source: 'google' | 'osrm' | 'preset' | 'custom';
+  source: 'google' | 'osrm' | 'brouter' | 'offline' | 'preset' | 'custom';
   intersections?: RoadIntersection[];
   steps?: RouteStep[];
   waypoints?: LatLng[];

@@ -1,0 +1,744 @@
+import { GeoMath } from './GeoMath';
+import type { LatLng, ManeuverType, RoadIntersection, RouteInfo, RouteStep } from './types';
+
+export interface OfflineRoadGraph {
+  version: 1;
+  id: string;
+  name: string;
+  createdAt: number;
+  bounds: [number, number, number, number]; // [minLat, minLng, maxLat, maxLng]
+  nodes: number[]; // flat [lat0, lng0, lat1, lng1, ...]
+  // [fromNodeIdx, toNodeIdx, distMeters, speedKmh, nameIdx, oneway(0|1)]
+  edges: Array<[number, number, number, number, number, number]>;
+  names: string[];
+}
+
+const MAX_SNAP_DISTANCE_METERS = 2500;
+const FALLBACK_MAX_SPEED_KMH = 80;
+
+const HIGHWAY_SPEEDS_KMH: Record<string, number> = {
+  motorway: 80,
+  motorway_link: 80,
+  trunk: 65,
+  trunk_link: 65,
+  primary: 55,
+  primary_link: 55,
+  secondary: 45,
+  secondary_link: 45,
+  tertiary: 40,
+  tertiary_link: 40,
+  residential: 30,
+  unclassified: 30,
+  living_street: 30,
+  service: 18,
+  track: 18,
+  path: 18,
+  footway: 18,
+  cycleway: 18,
+};
+
+function getHighwaySpeedKmh(highway: unknown): number {
+  if (typeof highway !== 'string') return 35;
+  return HIGHWAY_SPEEDS_KMH[highway.toLowerCase()] ?? 35;
+}
+
+function parseOneway(value: unknown): 'forward' | 'reverse' | 'both' {
+  if (value === true || value === 1) return 'forward';
+  if (value === -1) return 'reverse';
+  if (typeof value === 'string') {
+    const v = value.trim().toLowerCase();
+    if (v === 'yes' || v === '1' || v === 'true') return 'forward';
+    if (v === '-1') return 'reverse';
+  }
+  return 'both';
+}
+
+function getOrAddName(nameMap: Map<string, number>, names: string[], rawName: unknown): number {
+  const str = typeof rawName === 'string' ? rawName.trim() : '';
+  const existing = nameMap.get(str);
+  if (existing !== undefined) return existing;
+  const idx = names.length;
+  names.push(str);
+  nameMap.set(str, idx);
+  return idx;
+}
+
+function computeBounds(nodes: number[]): [number, number, number, number] {
+  if (nodes.length < 2) return [0, 0, 0, 0];
+  let minLat = Infinity;
+  let minLng = Infinity;
+  let maxLat = -Infinity;
+  let maxLng = -Infinity;
+
+  for (let i = 0; i < nodes.length; i += 2) {
+    const lat = nodes[i];
+    const lng = nodes[i + 1];
+    if (lat < minLat) minLat = lat;
+    if (lat > maxLat) maxLat = lat;
+    if (lng < minLng) minLng = lng;
+    if (lng > maxLng) maxLng = lng;
+  }
+
+  return [minLat, minLng, maxLat, maxLng];
+}
+
+function nodeLatLng(nodes: number[], idx: number): LatLng {
+  return { lat: nodes[idx * 2], lng: nodes[idx * 2 + 1] };
+}
+
+/**
+ * Builds an OfflineRoadGraph from Overpass API JSON (`elements` with `node` and `way`).
+ */
+export function buildGraphFromOverpassJson(
+  overpassData: any,
+  id: string,
+  name: string
+): OfflineRoadGraph {
+  const elements: any[] = Array.isArray(overpassData?.elements) ? overpassData.elements : [];
+
+  const osmNodes = new Map<number | string, LatLng>();
+  for (let i = 0; i < elements.length; i++) {
+    const el = elements[i];
+    if (el && el.type === 'node' && typeof el.lat === 'number' && typeof el.lon === 'number') {
+      osmNodes.set(el.id, { lat: el.lat, lng: el.lon });
+    }
+  }
+
+  const osmToGraphIdx = new Map<number | string, number>();
+  const nodes: number[] = [];
+  const edges: Array<[number, number, number, number, number, number]> = [];
+  const names: string[] = [];
+  const nameMap = new Map<string, number>();
+
+  const ensureNode = (osmId: number | string): number => {
+    const existing = osmToGraphIdx.get(osmId);
+    if (existing !== undefined) return existing;
+    const coord = osmNodes.get(osmId);
+    if (!coord) return -1;
+    const idx = nodes.length / 2;
+    nodes.push(coord.lat, coord.lng);
+    osmToGraphIdx.set(osmId, idx);
+    return idx;
+  };
+
+  for (let i = 0; i < elements.length; i++) {
+    const el = elements[i];
+    if (!el || el.type !== 'way' || !el.tags?.highway || !Array.isArray(el.nodes) || el.nodes.length < 2) {
+      continue;
+    }
+
+    const speedKmh = getHighwaySpeedKmh(el.tags.highway);
+    const nameIdx = getOrAddName(nameMap, names, el.tags.name ?? el.tags.ref ?? '');
+    const direction = parseOneway(el.tags.oneway);
+
+    for (let j = 0; j < el.nodes.length - 1; j++) {
+      const u = ensureNode(el.nodes[j]);
+      const v = ensureNode(el.nodes[j + 1]);
+      if (u < 0 || v < 0 || u === v) continue;
+
+      const dist = GeoMath.calculateDistance(nodeLatLng(nodes, u), nodeLatLng(nodes, v));
+      if (direction === 'forward') {
+        edges.push([u, v, dist, speedKmh, nameIdx, 1]);
+      } else if (direction === 'reverse') {
+        edges.push([v, u, dist, speedKmh, nameIdx, 1]);
+      } else {
+        edges.push([u, v, dist, speedKmh, nameIdx, 0]);
+      }
+    }
+  }
+
+  return {
+    version: 1,
+    id,
+    name,
+    createdAt: Date.now(),
+    bounds: computeBounds(nodes),
+    nodes,
+    edges,
+    names,
+  };
+}
+
+/**
+ * Builds an OfflineRoadGraph from a GeoJSON FeatureCollection of LineString / MultiLineString features.
+ * Coordinates rounded to 5 decimal places are snapped into shared junction nodes.
+ */
+export function buildGraphFromGeoJson(
+  geojson: any,
+  id: string,
+  name: string
+): OfflineRoadGraph {
+  const features: any[] = Array.isArray(geojson?.features)
+    ? geojson.features
+    : geojson?.type === 'Feature'
+      ? [geojson]
+      : [];
+
+  const coordToIdx = new Map<string, number>();
+  const nodes: number[] = [];
+  const edges: Array<[number, number, number, number, number, number]> = [];
+  const names: string[] = [];
+  const nameMap = new Map<string, number>();
+
+  const ensureCoordNode = (coord: any): number => {
+    if (!Array.isArray(coord) || coord.length < 2) return -1;
+    const lng = Number(coord[0]);
+    const lat = Number(coord[1]);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) return -1;
+
+    const key = `${lat.toFixed(5)},${lng.toFixed(5)}`;
+    const existing = coordToIdx.get(key);
+    if (existing !== undefined) return existing;
+
+    const idx = nodes.length / 2;
+    nodes.push(lat, lng);
+    coordToIdx.set(key, idx);
+    return idx;
+  };
+
+  const addLineCoords = (
+    coords: any[],
+    speedKmh: number,
+    nameIdx: number,
+    direction: 'forward' | 'reverse' | 'both'
+  ) => {
+    for (let j = 0; j < coords.length - 1; j++) {
+      const u = ensureCoordNode(coords[j]);
+      const v = ensureCoordNode(coords[j + 1]);
+      if (u < 0 || v < 0 || u === v) continue;
+
+      const dist = GeoMath.calculateDistance(nodeLatLng(nodes, u), nodeLatLng(nodes, v));
+      if (direction === 'forward') {
+        edges.push([u, v, dist, speedKmh, nameIdx, 1]);
+      } else if (direction === 'reverse') {
+        edges.push([v, u, dist, speedKmh, nameIdx, 1]);
+      } else {
+        edges.push([u, v, dist, speedKmh, nameIdx, 0]);
+      }
+    }
+  };
+
+  for (let i = 0; i < features.length; i++) {
+    const feat = features[i];
+    const geom = feat?.geometry;
+    if (!geom) continue;
+
+    const props = feat.properties ?? {};
+    const speedKmh =
+      typeof props.speedKmh === 'number' && props.speedKmh > 0
+        ? props.speedKmh
+        : getHighwaySpeedKmh(props.highway);
+    const nameIdx = getOrAddName(nameMap, names, props.name ?? props.ref ?? '');
+    const direction = parseOneway(props.oneway);
+
+    if (geom.type === 'LineString' && Array.isArray(geom.coordinates)) {
+      addLineCoords(geom.coordinates, speedKmh, nameIdx, direction);
+    } else if (geom.type === 'MultiLineString' && Array.isArray(geom.coordinates)) {
+      for (let k = 0; k < geom.coordinates.length; k++) {
+        if (Array.isArray(geom.coordinates[k])) {
+          addLineCoords(geom.coordinates[k], speedKmh, nameIdx, direction);
+        }
+      }
+    }
+  }
+
+  return {
+    version: 1,
+    id,
+    name,
+    createdAt: Date.now(),
+    bounds: computeBounds(nodes),
+    nodes,
+    edges,
+    names,
+  };
+}
+
+class BinaryMinHeap {
+  private nodes: number[] = [];
+  private scores: number[] = [];
+
+  get size(): number {
+    return this.nodes.length;
+  }
+
+  push(node: number, score: number): void {
+    this.nodes.push(node);
+    this.scores.push(score);
+    this.bubbleUp(this.nodes.length - 1);
+  }
+
+  pop(): number {
+    const top = this.nodes[0];
+    const lastNode = this.nodes.pop()!;
+    const lastScore = this.scores.pop()!;
+    if (this.nodes.length > 0) {
+      this.nodes[0] = lastNode;
+      this.scores[0] = lastScore;
+      this.sinkDown(0);
+    }
+    return top;
+  }
+
+  private bubbleUp(i: number): void {
+    while (i > 0) {
+      const parent = (i - 1) >> 1;
+      if (this.scores[i] >= this.scores[parent]) break;
+      this.swap(i, parent);
+      i = parent;
+    }
+  }
+
+  private sinkDown(i: number): void {
+    const n = this.nodes.length;
+    while (true) {
+      let smallest = i;
+      const left = (i << 1) + 1;
+      const right = left + 1;
+      if (left < n && this.scores[left] < this.scores[smallest]) smallest = left;
+      if (right < n && this.scores[right] < this.scores[smallest]) smallest = right;
+      if (smallest === i) break;
+      this.swap(i, smallest);
+      i = smallest;
+    }
+  }
+
+  private swap(a: number, b: number): void {
+    const tn = this.nodes[a];
+    this.nodes[a] = this.nodes[b];
+    this.nodes[b] = tn;
+    const ts = this.scores[a];
+    this.scores[a] = this.scores[b];
+    this.scores[b] = ts;
+  }
+}
+
+interface AdjEdge {
+  to: number;
+  dist: number;
+  timeSec: number;
+  nameIdx: number;
+}
+
+interface BuiltAdjacency {
+  adj: AdjEdge[][];
+  maxSpeedMs: number;
+}
+
+function buildAdjacency(graph: OfflineRoadGraph): BuiltAdjacency {
+  const nodeCount = graph.nodes.length / 2;
+  const adj: AdjEdge[][] = Array.from({ length: nodeCount }, () => []);
+  let maxSpeedKmh = 0;
+
+  for (let i = 0; i < graph.edges.length; i++) {
+    const [from, to, dist, speedKmh, nameIdx, oneway] = graph.edges[i];
+    if (from < 0 || from >= nodeCount || to < 0 || to >= nodeCount) continue;
+    const safeSpeed = speedKmh > 0 ? speedKmh : 35;
+    if (safeSpeed > maxSpeedKmh) maxSpeedKmh = safeSpeed;
+    const timeSec = dist / (safeSpeed / 3.6);
+
+    adj[from].push({ to, dist, timeSec, nameIdx });
+    if (oneway === 0) {
+      adj[to].push({ to: from, dist, timeSec, nameIdx });
+    }
+  }
+
+  const maxSpeedMs = (maxSpeedKmh > 0 ? maxSpeedKmh : FALLBACK_MAX_SPEED_KMH) / 3.6;
+  return { adj, maxSpeedMs };
+}
+
+function findNearestNode(graph: OfflineRoadGraph, target: LatLng): number {
+  const nodeCount = graph.nodes.length / 2;
+  if (nodeCount === 0) return -1;
+
+  // Quick bounding box check with ~2.5km margin (~0.025 deg lat)
+  const [minLat, minLng, maxLat, maxLng] = graph.bounds;
+  const latMargin = 0.025;
+  const lngMargin = 0.025 / Math.max(0.1, Math.cos((target.lat * Math.PI) / 180));
+  if (
+    target.lat < minLat - latMargin ||
+    target.lat > maxLat + latMargin ||
+    target.lng < minLng - lngMargin ||
+    target.lng > maxLng + lngMargin
+  ) {
+    return -1;
+  }
+
+  let bestIdx = -1;
+  let bestDist = MAX_SNAP_DISTANCE_METERS;
+
+  for (let i = 0; i < nodeCount; i++) {
+    const d = GeoMath.calculateDistance(target, {
+      lat: graph.nodes[i * 2],
+      lng: graph.nodes[i * 2 + 1],
+    });
+    if (d <= bestDist) {
+      bestDist = d;
+      bestIdx = i;
+    }
+  }
+
+  return bestIdx;
+}
+
+interface LegResult {
+  nodeIndices: number[];
+  edgeDists: number[];
+  edgeTimes: number[];
+  edgeNameIndices: number[];
+}
+
+function runAStarLeg(
+  graph: OfflineRoadGraph,
+  adj: AdjEdge[][],
+  maxSpeedMs: number,
+  startIdx: number,
+  goalIdx: number
+): LegResult | null {
+  if (startIdx === goalIdx) {
+    return {
+      nodeIndices: [startIdx],
+      edgeDists: [],
+      edgeTimes: [],
+      edgeNameIndices: [],
+    };
+  }
+
+  const nodeCount = graph.nodes.length / 2;
+  const gScore = new Float64Array(nodeCount);
+  gScore.fill(Infinity);
+  const cameFrom = new Int32Array(nodeCount);
+  cameFrom.fill(-1);
+  const cameDist = new Float64Array(nodeCount);
+  const cameTime = new Float64Array(nodeCount);
+  const cameNameIdx = new Int32Array(nodeCount);
+  cameNameIdx.fill(-1);
+  const closed = new Uint8Array(nodeCount);
+
+  const goalCoord = nodeLatLng(graph.nodes, goalIdx);
+  const heap = new BinaryMinHeap();
+
+  gScore[startIdx] = 0;
+  const h0 = GeoMath.calculateDistance(nodeLatLng(graph.nodes, startIdx), goalCoord) / maxSpeedMs;
+  heap.push(startIdx, h0);
+
+  while (heap.size > 0) {
+    const current = heap.pop();
+    if (current === goalIdx) {
+      // Reconstruct path
+      const revNodes: number[] = [];
+      const revDists: number[] = [];
+      const revTimes: number[] = [];
+      const revNames: number[] = [];
+
+      let curr = goalIdx;
+      while (curr !== -1) {
+        revNodes.push(curr);
+        const prev = cameFrom[curr];
+        if (prev !== -1) {
+          revDists.push(cameDist[curr]);
+          revTimes.push(cameTime[curr]);
+          revNames.push(cameNameIdx[curr]);
+        }
+        curr = prev;
+      }
+
+      revNodes.reverse();
+      revDists.reverse();
+      revTimes.reverse();
+      revNames.reverse();
+
+      return {
+        nodeIndices: revNodes,
+        edgeDists: revDists,
+        edgeTimes: revTimes,
+        edgeNameIndices: revNames,
+      };
+    }
+
+    if (closed[current]) continue;
+    closed[current] = 1;
+
+    const neighbors = adj[current];
+    const currentG = gScore[current];
+
+    for (let i = 0; i < neighbors.length; i++) {
+      const edge = neighbors[i];
+      const next = edge.to;
+      if (closed[next]) continue;
+
+      const tentativeG = currentG + edge.timeSec;
+      if (tentativeG < gScore[next]) {
+        gScore[next] = tentativeG;
+        cameFrom[next] = current;
+        cameDist[next] = edge.dist;
+        cameTime[next] = edge.timeSec;
+        cameNameIdx[next] = edge.nameIdx;
+
+        const h = GeoMath.calculateDistance(nodeLatLng(graph.nodes, next), goalCoord) / maxSpeedMs;
+        heap.push(next, tentativeG + h);
+      }
+    }
+  }
+
+  return null;
+}
+
+function classifyTurnManeuver(inBearing: number, outBearing: number): ManeuverType {
+  const delta = ((outBearing - inBearing + 540) % 360) - 180;
+  const absDelta = Math.abs(delta);
+  if (absDelta < 20) return 'STRAIGHT';
+  if (delta > 0) {
+    if (delta < 55) return 'TURN_SLIGHT_RIGHT';
+    if (delta < 125) return 'TURN_RIGHT';
+    return 'TURN_SHARP_RIGHT';
+  } else {
+    if (delta > -55) return 'TURN_SLIGHT_LEFT';
+    if (delta > -125) return 'TURN_LEFT';
+    return 'TURN_SHARP_LEFT';
+  }
+}
+
+function formatInstruction(maneuver: ManeuverType, streetName: string): string {
+  const road = streetName || 'unnamed road';
+  switch (maneuver) {
+    case 'DEPART':
+      return streetName ? `Head on ${streetName}` : 'Depart';
+    case 'DESTINATION':
+      return 'Arrive at destination';
+    case 'TURN_LEFT':
+      return `Turn left onto ${road}`;
+    case 'TURN_RIGHT':
+      return `Turn right onto ${road}`;
+    case 'TURN_SLIGHT_LEFT':
+      return `Keep slight left onto ${road}`;
+    case 'TURN_SLIGHT_RIGHT':
+      return `Keep slight right onto ${road}`;
+    case 'TURN_SHARP_LEFT':
+      return `Turn sharp left onto ${road}`;
+    case 'TURN_SHARP_RIGHT':
+      return `Turn sharp right onto ${road}`;
+    default:
+      return `Continue onto ${road}`;
+  }
+}
+
+function buildSteps(
+  points: LatLng[],
+  edgeDists: number[],
+  edgeNameIndices: number[],
+  names: string[]
+): RouteStep[] {
+  if (points.length === 0) return [];
+  if (points.length === 1 || edgeDists.length === 0) {
+    return [
+      {
+        instruction: 'Arrive at destination',
+        streetName: '',
+        maneuver: 'DESTINATION',
+        location: points[0],
+        distanceMeters: 0,
+      },
+    ];
+  }
+
+  const getName = (idx: number) => (idx >= 0 && idx < names.length ? names[idx] : '');
+  const firstStreet = getName(edgeNameIndices[0]);
+
+  const steps: RouteStep[] = [
+    {
+      instruction: formatInstruction('DEPART', firstStreet),
+      streetName: firstStreet,
+      maneuver: 'DEPART',
+      location: points[0],
+      distanceMeters: 0,
+    },
+  ];
+
+  let currentStepDist = edgeDists[0];
+  let currentStreet = firstStreet;
+
+  for (let i = 1; i < edgeDists.length; i++) {
+    const prevPt = points[i - 1];
+    const currPt = points[i];
+    const nextPt = points[i + 1];
+
+    const inBearing = GeoMath.calculateBearing(prevPt, currPt);
+    const outBearing = GeoMath.calculateBearing(currPt, nextPt);
+    const maneuver = classifyTurnManeuver(inBearing, outBearing);
+    const nextStreet = getName(edgeNameIndices[i]);
+
+    const streetChanged = nextStreet !== '' && nextStreet !== currentStreet;
+    if (maneuver !== 'STRAIGHT' || streetChanged) {
+      steps[steps.length - 1].distanceMeters = Math.round(currentStepDist);
+      steps.push({
+        instruction: formatInstruction(maneuver, nextStreet),
+        streetName: nextStreet,
+        maneuver,
+        location: currPt,
+        distanceMeters: 0,
+      });
+      currentStepDist = edgeDists[i];
+      currentStreet = nextStreet;
+    } else {
+      currentStepDist += edgeDists[i];
+    }
+  }
+
+  steps[steps.length - 1].distanceMeters = Math.round(currentStepDist);
+
+  steps.push({
+    instruction: 'Arrive at destination',
+    streetName: currentStreet,
+    maneuver: 'DESTINATION',
+    location: points[points.length - 1],
+    distanceMeters: 0,
+  });
+
+  return steps;
+}
+
+/**
+ * Extracts RoadIntersection records from degree >= 3 graph nodes along a route polyline.
+ */
+export function extractOfflineIntersections(
+  graph: OfflineRoadGraph,
+  points: LatLng[]
+): RoadIntersection[] {
+  const nodeCount = graph.nodes.length / 2;
+  if (nodeCount === 0 || points.length < 2) return [];
+
+  // Build undirected neighbor graph for geometric crossroad detection
+  const neighbors: Set<number>[] = Array.from({ length: nodeCount }, () => new Set<number>());
+  for (let i = 0; i < graph.edges.length; i++) {
+    const [from, to] = graph.edges[i];
+    if (from < 0 || from >= nodeCount || to < 0 || to >= nodeCount || from === to) continue;
+    neighbors[from].add(to);
+    neighbors[to].add(from);
+  }
+
+  // Index nodes by rounded coordinate key for fast O(1) route-point matching
+  const coordKeyToNode = new Map<string, number>();
+  for (let i = 0; i < nodeCount; i++) {
+    const key = `${graph.nodes[i * 2].toFixed(5)},${graph.nodes[i * 2 + 1].toFixed(5)}`;
+    if (!coordKeyToNode.has(key)) {
+      coordKeyToNode.set(key, i);
+    }
+  }
+
+  const matchedNodes: number[] = [];
+  for (let i = 0; i < points.length; i++) {
+    const pt = points[i];
+    const key = `${pt.lat.toFixed(5)},${pt.lng.toFixed(5)}`;
+    const idx = coordKeyToNode.get(key);
+    if (idx !== undefined) {
+      if (matchedNodes.length === 0 || matchedNodes[matchedNodes.length - 1] !== idx) {
+        matchedNodes.push(idx);
+      }
+    }
+  }
+
+  const intersections: RoadIntersection[] = [];
+  const seenNodes = new Set<number>();
+
+  for (let i = 0; i < matchedNodes.length; i++) {
+    const u = matchedNodes[i];
+    if (seenNodes.has(u)) continue;
+    if (neighbors[u].size < 3) continue;
+
+    const prevNode = i > 0 ? matchedNodes[i - 1] : -1;
+    const nextNode = i < matchedNodes.length - 1 ? matchedNodes[i + 1] : -1;
+    const uCoord = nodeLatLng(graph.nodes, u);
+
+    const nonRouteBearings: number[] = [];
+    const geometryBranches: LatLng[][] = [];
+
+    for (const nb of neighbors[u]) {
+      if (nb === prevNode || nb === nextNode) continue;
+      const nbCoord = nodeLatLng(graph.nodes, nb);
+      nonRouteBearings.push(GeoMath.calculateBearing(uCoord, nbCoord));
+      geometryBranches.push([uCoord, nbCoord]);
+    }
+
+    if (nonRouteBearings.length > 0) {
+      seenNodes.add(u);
+      intersections.push({
+        location: uCoord,
+        nonRouteBearings,
+        geometryBranches,
+      });
+    }
+  }
+
+  return intersections;
+}
+
+/**
+ * Computes an offline route using Binary Min-Heap A* over an OfflineRoadGraph.
+ * Supports unlimited waypoints by chaining legs `[origin, ...waypoints, destination]`.
+ */
+export function routeOffline(
+  graph: OfflineRoadGraph,
+  origin: LatLng,
+  destination: LatLng,
+  waypoints?: LatLng[]
+): RouteInfo | null {
+  if (!graph || graph.nodes.length < 2) return null;
+
+  const targets: LatLng[] = [origin, ...(waypoints ?? []), destination];
+  const snappedIndices: number[] = [];
+
+  for (let i = 0; i < targets.length; i++) {
+    const idx = findNearestNode(graph, targets[i]);
+    if (idx < 0) return null;
+    snappedIndices.push(idx);
+  }
+
+  const { adj, maxSpeedMs } = buildAdjacency(graph);
+
+  const combinedNodeIndices: number[] = [];
+  const combinedEdgeDists: number[] = [];
+  const combinedEdgeTimes: number[] = [];
+  const combinedEdgeNames: number[] = [];
+
+  for (let i = 0; i < snappedIndices.length - 1; i++) {
+    const leg = runAStarLeg(graph, adj, maxSpeedMs, snappedIndices[i], snappedIndices[i + 1]);
+    if (!leg) return null;
+
+    if (i === 0) {
+      combinedNodeIndices.push(...leg.nodeIndices);
+    } else {
+      combinedNodeIndices.push(...leg.nodeIndices.slice(1));
+    }
+    combinedEdgeDists.push(...leg.edgeDists);
+    combinedEdgeTimes.push(...leg.edgeTimes);
+    combinedEdgeNames.push(...leg.edgeNameIndices);
+  }
+
+  const points: LatLng[] = combinedNodeIndices.map((idx) => nodeLatLng(graph.nodes, idx));
+
+  let distanceMeters = 0;
+  let durationSeconds = 0;
+  for (let i = 0; i < combinedEdgeDists.length; i++) {
+    distanceMeters += combinedEdgeDists[i];
+    durationSeconds += combinedEdgeTimes[i];
+  }
+
+  const steps = buildSteps(points, combinedEdgeDists, combinedEdgeNames, graph.names);
+  const intersections = extractOfflineIntersections(graph, points);
+
+  return {
+    points,
+    origin,
+    destination,
+    originName: 'Offline Origin',
+    destinationName: 'Offline Destination',
+    distanceMeters,
+    durationSeconds,
+    summary: graph.name || 'Offline Route',
+    source: 'custom',
+    intersections,
+    steps,
+    waypoints: waypoints && waypoints.length > 0 ? waypoints : undefined,
+  };
+}

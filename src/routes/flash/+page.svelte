@@ -43,7 +43,16 @@
   $: selectedRelease = githubReleases.find((r) => r.tag_name === selectedReleaseTag) || null;
   $: matchingGithubAsset =
     selectedBoard && selectedRelease
-      ? selectedRelease.assets.find((a) => a.name === selectedBoard.output_bin) || null
+      ? (() => {
+          const exact = selectedRelease.assets.find((a) => a.name === selectedBoard.output_bin);
+          if (exact) return exact;
+          const base = selectedBoard.output_bin.replace(/\.bin$/i, '');
+          return (
+            selectedRelease.assets.find(
+              (a) => a.name.startsWith(`${base}_`) && a.name.endsWith('.bin') && !a.name.endsWith('_ota.bin')
+            ) || null
+          );
+        })()
       : null;
 
   onMount(async () => {
