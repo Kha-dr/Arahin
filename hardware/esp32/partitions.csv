@@ -1,0 +1,6 @@
+# ESP-IDF Partition Table for ESP32-S3 (8MB base, auto-expanded to 16MB by package_firmware.py)
+# Name,     Type, SubType, Offset,   Size,     Flags
+nvs,        data, nvs,     ,         24K,
+phy_init,   data, phy,     ,         4K,
+factory,    app,  factory, ,         2M,
+storage,    data, fat,     ,         6080K,

@@ -3,6 +3,11 @@ import assert from 'node:assert/strict';
 import { BlePacketProtocol, HARDWARE_DISPLAY_TYPES } from '../src/lib/engine/BlePacketProtocol';
 import { translations } from '../src/lib/stores/localeStore';
 import { checkFirmwareCompatibility } from '../src/lib/config/versionConfig';
+import {
+  EspFlasherService,
+  loadBoardsCatalog,
+  verifyChipMatch
+} from '../src/lib/services/EspFlasherService';
 
 describe('Flasher, Geometry Sync & Hardware Descriptor Tests', () => {
   test('should encode Screen Geometry packet with Opcode 0x04 for circular display', () => {
@@ -106,5 +111,75 @@ describe('Flasher, Geometry Sync & Hardware Descriptor Tests', () => {
     assert.ok(translations.en.pwa.bannerTitle.length > 0);
     assert.ok(translations.id.settings.hardwareLockedTitle.length > 0);
     assert.ok(translations.en.settings.hardwareLockedTitle.length > 0);
+  });
+
+  test('should decode 0x04 WAVESHARE_AMOLED_175 Hardware Descriptor (466x466 circle CO5300 + Touch)', () => {
+    const entry = HARDWARE_DISPLAY_TYPES[0x04];
+    assert.ok(entry);
+    assert.equal(entry.displayType, 'WAVESHARE_AMOLED_175');
+    assert.equal(entry.width, 466);
+    assert.equal(entry.height, 466);
+    assert.equal(entry.diameter, 466);
+    assert.equal(entry.shape, 'circle');
+    assert.equal(entry.hasTouch, true);
+    assert.equal(entry.displayName, '1.75" Round AMOLED CO5300 + Touch (466×466)');
+
+    // 466 = 0x01D2
+    const rawPacket = new Uint8Array([0xAA, 0x04, 0x01, 0xD2, 0x01, 0xD2, 0x01, 0x01, 0x00, 0x00]);
+    const descriptor = BlePacketProtocol.decodeHardwareDescriptor(rawPacket);
+    assert.ok(descriptor);
+    assert.equal(descriptor.displayType, 'WAVESHARE_AMOLED_175');
+    assert.equal(descriptor.width, 466);
+    assert.equal(descriptor.height, 466);
+    assert.equal(descriptor.diameter, 466);
+    assert.equal(descriptor.shape, 'circle');
+    assert.equal(descriptor.hasTouch, true);
+    assert.equal(descriptor.displayName, '1.75" Round AMOLED CO5300 + Touch (466×466)');
+  });
+
+  test('verifyChipMatch() should pass matching chip families and throw on mismatch', () => {
+    assert.equal(verifyChipMatch('ESP32-S3', 'esp32s3'), true);
+    assert.equal(verifyChipMatch('ESP32-S3 (QFN56)', 'esp32s3'), true);
+    assert.equal(verifyChipMatch('ESP32', 'esp32'), true);
+    assert.equal(verifyChipMatch('ESP32-D0WDQ6', 'esp32'), true);
+
+    assert.throws(() => verifyChipMatch('ESP32-C3', 'esp32s3'), /mismatch/i);
+    assert.throws(() => verifyChipMatch('ESP32-S3', 'esp32'), /mismatch/i);
+    assert.throws(() => verifyChipMatch('ESP32', 'esp32s3'), /mismatch/i);
+    assert.throws(() => verifyChipMatch('', 'esp32s3'));
+  });
+
+  test('EspFlasherService should reject missing or empty binary without silent fallback', async () => {
+    const originalFetch = globalThis.fetch;
+    try {
+      globalThis.fetch = (async () =>
+        new Response(null, { status: 404, statusText: 'Not Found' })) as typeof fetch;
+
+      await assert.rejects(
+        () =>
+          EspFlasherService.resolveFirmwareBinary({
+            binaryUrl: '/firmware/arahin_waveshare_s3_amoled_175.bin'
+          }),
+        /404|Failed to fetch/i
+      );
+
+      globalThis.fetch = (async () =>
+        new Response(new Uint8Array(0), { status: 200 })) as typeof fetch;
+
+      await assert.rejects(
+        () =>
+          EspFlasherService.resolveFirmwareBinary({
+            binaryUrl: '/firmware/arahin_gc9a01_round.bin'
+          }),
+        /empty/i
+      );
+
+      await assert.rejects(
+        () => loadBoardsCatalog('/firmware/boards.json'),
+        /empty|invalid/i
+      );
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
   });
 });

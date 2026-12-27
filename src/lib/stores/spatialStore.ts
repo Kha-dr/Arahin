@@ -41,6 +41,8 @@ const defaultHudConfig: HudConfig = {
   routingProvider: 'google', // 'google' vs 'osrm'
   travelMode: 'TWO_WHEELER', // 'TWO_WHEELER' | 'DRIVE' | 'BICYCLE'
   bleMode: 'separate', // 'separate' GATT characteristics vs 'combined' single frame
+  bleRefreshHz: 20, // Default 20 Hz BLE TX refresh rate
+  displayRotation: 0, // Default 0 deg display orientation
   bleCompression: false, // Ultra Compression: Relative nibbles, 1B adaptive distance, prefix tokens
   bleDeadband: false, // Spatial Deadband Throttling: Suppress redundant radio ticks when stationary
   spatialTilt: true, // 2.5D Spatial Perspective: Tilted forward for depth perception & horizon vanishing look
@@ -106,32 +108,82 @@ export const routeError = writable<string | null>(null);
 export const lookAheadOffset = writable<number>(0);
 export const isLookAheadMode = writable<boolean>(false);
 let lookAheadTimeout: any = null;
+let lookAheadAnimId: number | null = null;
+let targetLookAheadMeters = 0;
 
-export function stepLookAhead(forward: boolean) {
+export function stepLookAhead(forward: boolean, pixelDelta?: number, screenHeightPx?: number) {
   const config = get(hudConfig);
+  if (config.navigationMode === 'compass' || config.dashboardMode === 'bike_computer') {
+    return;
+  }
   const radiusPx = (config.shape === 'cube' ? (config.width || 240) : (config.diameter || 240)) / 2;
   const scale = Math.max(0.5, config.scaleFactor || 2.0);
-  // Pure Auto Step: Exactly 50% of the visible viewport in meters (e.g. 30m at 2.0 px/m)
-  const dynamicStepMeters = Math.max(10, Math.round((radiusPx / scale) * 0.5));
+  const isProportionalDrag = typeof pixelDelta === 'number' && pixelDelta > 0;
+  let dynamicStepMeters: number;
+  if (isProportionalDrag) {
+    // 1:1 finger-to-map proportional scrubbing normalized to 240px virtual space
+    const normPx = screenHeightPx && screenHeightPx > 0 ? (pixelDelta * 240) / screenHeightPx : pixelDelta;
+    dynamicStepMeters = Math.max(1, Math.round(normPx / scale));
+  } else {
+    // Discrete step fallback (buttons / keyboard / tests): 25% of visible viewport radius
+    dynamicStepMeters = Math.max(10, Math.round((radiusPx / scale) * 0.25));
+  }
+
+  targetLookAheadMeters = forward
+    ? Math.min(2500, targetLookAheadMeters + dynamicStepMeters)
+    : Math.max(0, targetLookAheadMeters - dynamicStepMeters);
 
   isLookAheadMode.set(true);
-  lookAheadOffset.update((curr) => {
-    const next = forward ? Math.min(2500, curr + dynamicStepMeters) : Math.max(0, curr - dynamicStepMeters);
-    if (lookAheadTimeout) clearTimeout(lookAheadTimeout);
-    if (next > 0) {
-      lookAheadTimeout = setTimeout(() => {
-        lookAheadOffset.set(0);
-        isLookAheadMode.set(false);
-      }, 5000);
+  if (lookAheadTimeout) {
+    clearTimeout(lookAheadTimeout);
+    lookAheadTimeout = null;
+  }
+  lookAheadTimeout = setTimeout(() => {
+    resetLookAhead();
+  }, 8000);
+
+  if (typeof requestAnimationFrame !== 'function') {
+    lookAheadOffset.set(targetLookAheadMeters);
+    return;
+  }
+
+  if (lookAheadAnimId !== null && typeof cancelAnimationFrame === 'function') {
+    cancelAnimationFrame(lookAheadAnimId);
+    lookAheadAnimId = null;
+  }
+
+  const startVal = get(lookAheadOffset);
+  const endVal = targetLookAheadMeters;
+  if (startVal === endVal) {
+    lookAheadOffset.set(endVal);
+    return;
+  }
+
+  // Match 75ms upstream drag cadence for smooth 20fps interpolation without BLE contention
+  const durationMs = isProportionalDrag ? 70 : 150;
+  const nowFn = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
+  const startTime = nowFn();
+
+  const tick = () => {
+    const elapsed = nowFn() - startTime;
+    const t = Math.min(1, Math.max(0, elapsed / durationMs));
+    const eased = 1 - Math.pow(1 - t, 3);
+    lookAheadOffset.set(Math.round(startVal + (endVal - startVal) * eased));
+    if (t < 1) {
+      lookAheadAnimId = requestAnimationFrame(tick);
+    } else {
+      lookAheadOffset.set(endVal);
+      lookAheadAnimId = null;
     }
-    return next;
-  });
+  };
+
+  lookAheadAnimId = requestAnimationFrame(tick);
 }
 
 export function toggleLookAheadMode() {
   const config = get(hudConfig);
-  if (config.dashboardMode === 'bike_computer') {
-    return; // Ignore look-ahead activation in Bike Computer dashboard mode
+  if (config.dashboardMode === 'bike_computer' || config.navigationMode === 'compass') {
+    return; // Ignore look-ahead activation in Bike Computer or Off-Road Compass mode
   }
   const current = get(isLookAheadMode);
   if (current) {
@@ -146,7 +198,15 @@ export function toggleLookAheadMode() {
 }
 
 export function resetLookAhead() {
-  if (lookAheadTimeout) clearTimeout(lookAheadTimeout);
+  if (lookAheadTimeout) {
+    clearTimeout(lookAheadTimeout);
+    lookAheadTimeout = null;
+  }
+  if (lookAheadAnimId !== null && typeof cancelAnimationFrame === 'function') {
+    cancelAnimationFrame(lookAheadAnimId);
+    lookAheadAnimId = null;
+  }
+  targetLookAheadMeters = 0;
   lookAheadOffset.set(0);
   isLookAheadMode.set(false);
 }
@@ -367,8 +427,27 @@ let lastSentTbtState: CachedTbtState | null = null;
 
 // Derived Road Vector Packet (supports relative nibble delta compression when enabled)
 export const bleVectorPacket = derived(
-  [spatialResult, hudConfig],
-  ([$spatialResult, $hudConfig]): Uint8Array => {
+  [spatialResult, hudConfig, breadcrumbs, telemetry],
+  ([$spatialResult, $hudConfig, $breadcrumbs, $telemetry]): Uint8Array => {
+    if ($hudConfig.navigationMode === 'compass') {
+      if (!$telemetry.currentLocation || !$breadcrumbs || $breadcrumbs.length < 2) {
+        return new Uint8Array(0);
+      }
+      const recentTrail = $breadcrumbs.slice(-60);
+      const trailRes = mathEngine.transform(
+        $telemetry.currentLocation,
+        recentTrail,
+        $telemetry.heading,
+        $hudConfig
+      );
+      if (!trailRes.binaryData || trailRes.binaryData.length === 0) {
+        return new Uint8Array(0);
+      }
+      if ($hudConfig.bleCompression === true) {
+        return BlePacketProtocol.encodeRelativeVector(trailRes.binaryData);
+      }
+      return trailRes.binaryData;
+    }
     if (!$spatialResult.binaryData || $spatialResult.binaryData.length === 0) {
       return new Uint8Array(0);
     }
@@ -383,6 +462,15 @@ export const bleVectorPacket = derived(
 export const bleTbtDelta = derived(
   [activeTbtGuidance, hudConfig],
   ([$activeTbtGuidance, $hudConfig]): DeltaPacketResult => {
+    if ($hudConfig.navigationMode === 'compass') {
+      lastSentTbtState = null;
+      return {
+        packet: new Uint8Array(0),
+        newState: null,
+        flags: 0,
+        changedFields: ['COMPASS']
+      };
+    }
     if ($hudConfig.showTurnByTurn === false) {
       lastSentTbtState = null;
       return {
@@ -415,6 +503,9 @@ export const bleTbtPacket = derived(
 export const bleIntersectionPacket = derived(
   [spatialResult, hudConfig],
   ([$spatialResult, $hudConfig]): Uint8Array => {
+    if ($hudConfig.navigationMode === 'compass') {
+      return new Uint8Array(0);
+    }
     if ($hudConfig.showGhostRoads === false || !$spatialResult.ghostSegments || $spatialResult.ghostSegments.length === 0) {
       return new Uint8Array(0);
     }
@@ -437,6 +528,47 @@ export const bleCombinedFrame = derived(
 import { bleService } from '../services/BleService';
 export { bleService };
 
+function buildHudViewPacket(cfg: HudConfig, headingDeg: number): Uint8Array {
+  const is3D = cfg.spatialTilt !== false;
+  const tiltDeg = is3D ? Math.min(65, Math.max(0, Number(cfg.tiltAngle ?? 45))) : 0;
+  const riderY240 = is3D && tiltDeg > 0 ? Math.round(120 + 48 * Math.sin((tiltDeg * Math.PI) / 180)) : 120;
+  return BlePacketProtocol.encodeControlHudView({
+    riderY240,
+    arrowSizePx: cfg.arrowSize ?? 14,
+    bleCompression: cfg.bleCompression === true,
+    showTurnByTurn: cfg.showTurnByTurn !== false,
+    showGhostRoads: cfg.showGhostRoads !== false,
+    is3D,
+    headingDeg,
+    ghostRoadStyle: cfg.ghostRoadStyle || 'solid',
+    displayRotation: cfg.displayRotation ?? 0
+  });
+}
+
+function buildModeStatePacket(cfg: HudConfig): Uint8Array {
+  const loc = get(telemetry).currentLocation;
+  const dest = get(currentRoute)?.destination;
+  const destBearingDeg = loc && dest ? GeoMath.calculateBearing(loc, dest) : 0;
+  const destDistMeters = loc && dest ? GeoMath.calculateDistance(loc, dest) : 0;
+  return BlePacketProtocol.encodeControlModeState({
+    dashboardMode: cfg.dashboardMode,
+    navigationMode: cfg.navigationMode,
+    destBearingDeg,
+    destDistMeters
+  });
+}
+
+export async function sendFullHudSettings(cfg: HudConfig, headingDeg: number): Promise<void> {
+  await bleService.sendControlCommand(BlePacketProtocol.encodeControlTheme(cfg.colorTheme || 'white')).catch(() => {});
+  await bleService.sendControlCommand(BlePacketProtocol.encodeControlBrightness(cfg.brightness ?? 100)).catch(() => {});
+  const roadWidthPx = Math.round((cfg.roadWidthMeters || 5.0) * (cfg.scaleFactor || 2.0));
+  await bleService.sendControlCommand(BlePacketProtocol.encodeControlRoadWidth(roadWidthPx)).catch(() => {});
+  await bleService.sendControlCommand(buildHudViewPacket(cfg, headingDeg)).catch(() => {});
+  await bleService.sendControlCommand(buildModeStatePacket(cfg)).catch(() => {});
+}
+
+let suppressHardwareEcho = false;
+
 // Auto-dispatch BLE packets to connected ESP32 HUD
 if (typeof window !== 'undefined') {
   bleCombinedFrame.subscribe(($frame) => {
@@ -454,48 +586,178 @@ if (typeof window !== 'undefined') {
     }
   );
 
-  // Auto-dispatch Hardware Control commands (Theme, Brightness, Road Width, Geometry) on the fly
+  // Auto-dispatch Hardware Control commands (Theme, Brightness, Road Width, Geometry, HUD View) on the fly
   let lastTheme: string | undefined = undefined;
   let lastBrightness: number | undefined = undefined;
-  let lastRoadWidth: number | undefined = undefined;
+  let lastRefreshHz: number | undefined = undefined;
+  let lastRoadWidthKey: string = '';
   let lastGeometryKey: string = '';
+  let lastHudViewKey: string = '';
+  let lastModeKey: string = '';
 
   hudConfig.subscribe(($cfg) => {
+    const refreshHz = $cfg.bleRefreshHz ?? 20;
+    if (refreshHz !== lastRefreshHz) {
+      lastRefreshHz = refreshHz;
+      bleService.setRefreshHz(refreshHz);
+    }
     if ($cfg.colorTheme && $cfg.colorTheme !== lastTheme) {
       lastTheme = $cfg.colorTheme;
-      const cmd = BlePacketProtocol.encodeControlTheme($cfg.colorTheme);
-      bleService.sendControlCommand(cmd).catch(() => {});
+      if (!suppressHardwareEcho) {
+        const cmd = BlePacketProtocol.encodeControlTheme($cfg.colorTheme);
+        bleService.sendControlCommand(cmd).catch(() => {});
+      }
     }
 
     if ($cfg.brightness !== undefined && $cfg.brightness !== lastBrightness) {
       lastBrightness = $cfg.brightness;
-      const cmd = BlePacketProtocol.encodeControlBrightness($cfg.brightness);
-      bleService.sendControlCommand(cmd).catch(() => {});
+      if (!suppressHardwareEcho) {
+        const cmd = BlePacketProtocol.encodeControlBrightness($cfg.brightness);
+        bleService.sendControlCommand(cmd).catch(() => {});
+      }
     }
 
-    if ($cfg.roadWidthMeters !== undefined && $cfg.roadWidthMeters !== lastRoadWidth) {
-      lastRoadWidth = $cfg.roadWidthMeters;
-      const px = Math.round(($cfg.roadWidthMeters || 5.0) * ($cfg.scaleFactor || 2.0));
-      const cmd = BlePacketProtocol.encodeControlRoadWidth(px);
-      bleService.sendControlCommand(cmd).catch(() => {});
+    const roadWidthKey = `${$cfg.roadWidthMeters ?? 5.0}_${$cfg.scaleFactor ?? 2.0}`;
+    if (roadWidthKey !== lastRoadWidthKey) {
+      lastRoadWidthKey = roadWidthKey;
+      if (!suppressHardwareEcho) {
+        const px = Math.round(($cfg.roadWidthMeters || 5.0) * ($cfg.scaleFactor || 2.0));
+        const cmd = BlePacketProtocol.encodeControlRoadWidth(px);
+        bleService.sendControlCommand(cmd).catch(() => {});
+      }
     }
 
     const geoKey = `${$cfg.shape}_${$cfg.width}_${$cfg.height}_${$cfg.diameter}`;
     if (geoKey !== lastGeometryKey) {
       lastGeometryKey = geoKey;
-      const cmd = BlePacketProtocol.encodeControlScreenGeometry(
-        $cfg.shape,
-        $cfg.width || 240,
-        $cfg.height || 240,
-        $cfg.diameter || 240
-      );
-      bleService.sendControlCommand(cmd).catch(() => {});
+      if (!suppressHardwareEcho) {
+        const cmd = BlePacketProtocol.encodeControlScreenGeometry(
+          $cfg.shape,
+          $cfg.width || 240,
+          $cfg.height || 240,
+          $cfg.diameter || 240
+        );
+        bleService.sendControlCommand(cmd).catch(() => {});
+      }
+    }
+
+    const hudViewKey = `${$cfg.spatialTilt !== false}_${$cfg.tiltAngle ?? 45}_${$cfg.arrowSize ?? 14}_${$cfg.bleCompression === true}_${$cfg.showTurnByTurn !== false}_${$cfg.showGhostRoads !== false}_${$cfg.ghostRoadStyle || 'solid'}_${$cfg.displayRotation ?? 0}`;
+    if (hudViewKey !== lastHudViewKey) {
+      lastHudViewKey = hudViewKey;
+      if (!suppressHardwareEcho) {
+        const cmd = buildHudViewPacket($cfg, get(telemetry).heading || 0);
+        bleService.sendControlCommand(cmd).catch(() => {});
+      }
+    }
+
+    const modeKey = `${$cfg.dashboardMode || 'hud'}_${$cfg.navigationMode || 'route'}`;
+    if (modeKey !== lastModeKey) {
+      lastModeKey = modeKey;
+      if (!suppressHardwareEcho) {
+        bleService.sendControlCommand(buildModeStatePacket($cfg)).catch(() => {});
+      }
     }
   });
 
-  // Auto-lock hudConfig when physical hardware is connected
+  // Sync HUD View heading when telemetry.heading changes >= 6 deg (circular diff), throttled to 300ms
+  // so compass updates never contend with route vector packets during turns.
+  let lastSentHeading = 0;
+  let lastHeadingSendTime = 0;
+  let headingThrottleTimer: ReturnType<typeof setTimeout> | null = null;
+  let lastModeSyncTime = 0;
+  let modeSyncThrottleTimer: ReturnType<typeof setTimeout> | null = null;
+
+  telemetry.subscribe(($t) => {
+    if (get(bleService.metrics).status !== 'connected') return;
+
+    const cfg = get(hudConfig);
+    if (cfg.navigationMode === 'compass') {
+      const nowMode = Date.now();
+      const modeElapsed = nowMode - lastModeSyncTime;
+      if (modeElapsed >= 500) {
+        if (modeSyncThrottleTimer) {
+          clearTimeout(modeSyncThrottleTimer);
+          modeSyncThrottleTimer = null;
+        }
+        lastModeSyncTime = nowMode;
+        bleService.sendControlCommand(buildModeStatePacket(cfg)).catch(() => {});
+      } else if (!modeSyncThrottleTimer) {
+        modeSyncThrottleTimer = setTimeout(() => {
+          modeSyncThrottleTimer = null;
+          if (get(bleService.metrics).status !== 'connected') return;
+          const latestCfg = get(hudConfig);
+          if (latestCfg.navigationMode !== 'compass') return;
+          lastModeSyncTime = Date.now();
+          bleService.sendControlCommand(buildModeStatePacket(latestCfg)).catch(() => {});
+        }, 500 - modeElapsed);
+      }
+    }
+
+    const heading = Number.isFinite($t.heading) ? $t.heading : 0;
+    const diff = Math.abs((((heading - lastSentHeading) % 360) + 540) % 360 - 180);
+    if (diff < 6) return;
+
+    const now = Date.now();
+    const elapsed = now - lastHeadingSendTime;
+    if (elapsed >= 300) {
+      if (headingThrottleTimer) {
+        clearTimeout(headingThrottleTimer);
+        headingThrottleTimer = null;
+      }
+      lastSentHeading = heading;
+      lastHeadingSendTime = now;
+      bleService.sendControlCommand(buildHudViewPacket(get(hudConfig), heading)).catch(() => {});
+    } else if (!headingThrottleTimer) {
+      headingThrottleTimer = setTimeout(() => {
+        headingThrottleTimer = null;
+        if (get(bleService.metrics).status !== 'connected') return;
+        const latestHeading = Number.isFinite(get(telemetry).heading) ? get(telemetry).heading : 0;
+        const latestDiff = Math.abs((((latestHeading - lastSentHeading) % 360) + 540) % 360 - 180);
+        if (latestDiff >= 6) {
+          lastSentHeading = latestHeading;
+          lastHeadingSendTime = Date.now();
+          bleService.sendControlCommand(buildHudViewPacket(get(hudConfig), latestHeading)).catch(() => {});
+        }
+      }, 300 - elapsed);
+    }
+  });
+
+  // Auto-lock hudConfig & force FULL_SYNC TBT when physical hardware connects
+  let wasBleConnected = false;
   bleService.metrics.subscribe(($m) => {
-    if ($m.status === 'connected' && $m.device?.hardware) {
+    const isNowConnected = $m.status === 'connected';
+    if (isNowConnected && !wasBleConnected) {
+      lastSentTbtState = null;
+      const cfg = get(hudConfig);
+      const initialHeading = get(telemetry).heading || 0;
+      lastSentHeading = initialHeading;
+      lastHeadingSendTime = Date.now();
+      // Serialize settings first (ensuring bleCompression / riderY land before initial nav frame)
+      sendFullHudSettings(cfg, initialHeading).then(() => {
+        const latestCfg = get(hudConfig);
+        const tbtState = get(activeTbtGuidance);
+        const vec = get(bleVectorPacket);
+        const inter = get(bleIntersectionPacket);
+        const fullTbt = BlePacketProtocol.encodeTbtDeltaPacket(
+          tbtState,
+          null,
+          true,
+          latestCfg.bleCompression === true
+        );
+        lastSentTbtState = fullTbt.newState;
+        if (latestCfg.bleMode === 'combined') {
+          const frame = BlePacketProtocol.encodeCombinedFrame(vec, inter, fullTbt.packet);
+          if (frame.length > 3) {
+            bleService.sendCombinedFrame(frame).catch(() => {});
+          }
+        } else {
+          bleService.sendSeparatePackets(vec, inter, fullTbt.packet).catch(() => {});
+        }
+      }).catch(() => {});
+    }
+    wasBleConnected = isNowConnected;
+
+    if (isNowConnected && $m.device?.hardware) {
       const hw = $m.device.hardware;
       hudConfig.update((cfg) => {
         if (
@@ -553,20 +815,23 @@ export async function loadRoute(
     const provider = get(hudConfig).routingProvider || 'google';
     const travelMode = get(hudConfig).travelMode || 'TWO_WHEELER';
     const route = await routesService.getRoute(origin, destination, originNameHint, destNameHint, heading, provider, travelMode, waypoints);
+    // When idle (not live-tracking or simulating), snap TelemetryService origin & heading BEFORE currentRoute.set
+    // so the very first derived spatial/BLE frame has the exact start location and bearing.
+    const curTel = get(telemetry);
+    if (!curTel.isTracking && !curTel.isSimulating && route.points.length >= 2) {
+      const startBearing = Math.round(GeoMath.calculateBearing(route.points[0], route.points[1]));
+      telemetryService.setLocation(route.points[0]);
+      telemetryService.setHeading(startBearing);
+    } else if (!curTel.isTracking && !curTel.currentLocation) {
+      telemetryService.setLocation(origin);
+    }
+
     currentRoute.set(route);
     autoRerouteEngine.reset();
 
     // Auto-save route to offline IndexedDB storage
     offlineStorageService.saveRoute(route).catch((err) => {
       console.warn('[OfflineStorage] Auto-save route failed:', err);
-    });
-
-    // If not tracking live GPS, update origin as initial location
-    telemetry.update((t) => {
-      if (!t.isTracking && !t.currentLocation) {
-        return { ...t, currentLocation: origin };
-      }
-      return t;
     });
 
     if (isSilentReroute) {
@@ -894,13 +1159,22 @@ if (typeof window !== 'undefined') {
   });
 
   // Global Hardware Input Signal Dispatch Listener from Physical Display / Handlebar Controls
-  bleService.setOnTouchGesture((signal, param1) => {
+  bleService.setOnTouchGesture((signal, param1, param2) => {
+    const updateFromHardware = (fn: (c: HudConfig) => HudConfig) => {
+      suppressHardwareEcho = true;
+      try {
+        hudConfig.update(fn);
+      } finally {
+        suppressHardwareEcho = false;
+      }
+    };
+
     if (signal === 0x01) { // TOGGLE_TBT: Toggle TBT / Lane card
-      hudConfig.update((c) => ({ ...c, showTurnByTurn: !(c.showTurnByTurn ?? true) }));
-    } else if (signal === 0x02) { // RECENTER_GPS / TOGGLE_LOOK_AHEAD: Double Tap to enter/exit Look-Ahead Mode
+      updateFromHardware((c) => ({ ...c, showTurnByTurn: !(c.showTurnByTurn ?? true) }));
+    } else if (signal === 0x02) { // RECENTER_GPS: Double Tap to toggle Look-Ahead mode
       toggleLookAheadMode();
     } else if (signal === 0x03) { // SWITCH_DASHBOARD: Advance Carousel (HUD -> Dash -> Options)
-      hudConfig.update((c) => {
+      updateFromHardware((c) => {
         let next: 'hud' | 'bike_computer' | 'options' = 'hud';
         if (c.dashboardMode === 'hud' || !c.dashboardMode) next = 'bike_computer';
         else if (c.dashboardMode === 'bike_computer') next = 'options';
@@ -908,36 +1182,38 @@ if (typeof window !== 'undefined') {
         return { ...c, dashboardMode: next };
       });
     } else if (signal === 0x04) { // PREV_SCREEN: Reverse Carousel (Options -> Dash -> HUD)
-      hudConfig.update((c) => {
+      updateFromHardware((c) => {
         let next: 'hud' | 'bike_computer' | 'options' = 'hud';
         if (c.dashboardMode === 'options') next = 'bike_computer';
         else if (c.dashboardMode === 'bike_computer') next = 'hud';
         else if (c.dashboardMode === 'hud' || !c.dashboardMode) next = 'options';
         return { ...c, dashboardMode: next };
       });
-    } else if (signal === 0x05) { // LOOK_AHEAD_FORWARD: Auto Scale-Aware Forward Scrub (+50%)
-      stepLookAhead(true);
-    } else if (signal === 0x06) { // LOOK_AHEAD_BACK: Auto Scale-Aware Pan Back (-50%)
-      stepLookAhead(false);
+    } else if (signal === 0x05) { // LOOK_AHEAD_FORWARD: 1:1 Proportional Forward Scrub
+      stepLookAhead(true, param1, param2);
+    } else if (signal === 0x06) { // LOOK_AHEAD_BACK: 1:1 Proportional Pan Back
+      stepLookAhead(false, param1, param2);
     } else if (signal === 0x08) { // CYCLE_THEME: Cycle 5 optical color themes
       const themes: ('white' | 'cyan' | 'amber' | 'emerald' | 'monochrome')[] = [
         'white', 'cyan', 'amber', 'emerald', 'monochrome'
       ];
-      hudConfig.update((c) => {
+      updateFromHardware((c) => {
         const currentIdx = themes.indexOf(c.colorTheme || 'white');
         const nextTheme = themes[(currentIdx + 1) % themes.length];
         return { ...c, colorTheme: nextTheme };
       });
     } else if (signal === 0x09) { // STEP_BRIGHTNESS: Step or set screen brightness
       if (param1 > 0 && param1 <= 100) {
-        hudConfig.update((c) => ({ ...c, brightness: param1 }));
+        updateFromHardware((c) => ({ ...c, brightness: param1 }));
       } else {
-        hudConfig.update((c) => {
+        updateFromHardware((c) => {
           const current = c.brightness || 100;
           const next = current <= 25 ? 100 : (current <= 50 ? 25 : (current <= 75 ? 50 : 75));
           return { ...c, brightness: next };
         });
       }
+    } else if (signal === 0x0D) { // DISCONNECT: Intentional hardware disconnect (no auto-reconnect)
+      bleService.disconnect().catch(() => {});
     }
   });
 

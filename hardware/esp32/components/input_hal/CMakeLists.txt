@@ -1,0 +1,18 @@
+idf_component_register(
+    SRCS
+        "input_hal.c"
+    INCLUDE_DIRS
+        "include"
+    REQUIRES
+        ble_arahin
+        board_config
+        display_hal
+        esp_common
+        freertos
+    PRIV_REQUIRES
+        driver
+        esp_lcd
+        esp_lcd_touch_cst9217
+        esp_timer
+        log
+)

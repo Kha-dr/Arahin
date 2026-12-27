@@ -1,0 +1,18 @@
+idf_component_register(
+    SRCS
+        "main.c"
+    INCLUDE_DIRS
+        "."
+    REQUIRES
+        board_config
+        power_mgr
+        display_hal
+        input_hal
+        ble_arahin
+        hud_ui
+        nvs_flash
+        freertos
+        esp_common
+    PRIV_REQUIRES
+        log
+)

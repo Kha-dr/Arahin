@@ -1,0 +1,16 @@
+idf_component_register(
+    SRCS
+        "hud_ui.c"
+        "hud_screen_dash.c"
+        "hud_screen_options.c"
+    INCLUDE_DIRS
+        "include"
+    REQUIRES
+        board_config
+        ble_arahin
+        lvgl
+        esp_lvgl_port
+        esp_common
+    PRIV_REQUIRES
+        log
+)

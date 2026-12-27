@@ -88,9 +88,17 @@ export class BleService {
   private maxReconnectAttempts = 5;
   private reconnectTimer: any = null;
 
-  // Concurrency guard to prevent overlapping GATT writes
+  // Concurrency guard + 20Hz BLE TX pacing (prevents Windows BLE kernel TX queue backlog)
   private isWriting = false;
   private pendingCombinedFrame: Uint8Array | null = null;
+  private lastBleTxTime = 0;
+  private bleTxTimer: ReturnType<typeof setTimeout> | null = null;
+  private minTxIntervalMs = 50;
+
+  setRefreshHz(hz: number): void {
+    const clamped = Math.min(30, Math.max(5, Number.isFinite(hz) ? hz : 20));
+    this.minTxIntervalMs = Math.round(1000 / clamped);
+  }
 
   public metrics = writable<BleMetrics>(initialMetrics);
 
@@ -174,16 +182,36 @@ export class BleService {
     }
 
     try {
-      const server = await this.device.gatt.connect();
+      let server = await this.device.gatt.connect();
       this.server = server;
 
-      // Acquire Primary HUD Service
-      let service: BluetoothRemoteGATTService;
-      try {
-        service = await server.getPrimaryService(BLE_GATT_UUIDS.SERVICE);
-        this.service = service;
-      } catch {
-        throw new Error(`Device "${this.device.name || 'Unknown'}" is not a Kilas Arahin ESP32 HUD.`);
+      // Acquire Primary HUD Service with brief retries (Windows BLE often finishes GATT discovery
+      // or connection-param update 100-400ms after gatt.connect() resolves)
+      let service: BluetoothRemoteGATTService | null = null;
+      let lastServiceErr: unknown = null;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        try {
+          if (!server.connected && this.device.gatt) {
+            server = await this.device.gatt.connect();
+            this.server = server;
+          }
+          service = await server.getPrimaryService(BLE_GATT_UUIDS.SERVICE);
+          this.service = service;
+          break;
+        } catch (err) {
+          lastServiceErr = err;
+          if (attempt < 2) {
+            await new Promise((r) => setTimeout(r, 250 * (attempt + 1)));
+          }
+        }
+      }
+      if (!service) {
+        const detail = lastServiceErr instanceof Error ? lastServiceErr.message : '';
+        throw new Error(
+          detail
+            ? `GATT service discovery failed for "${this.device.name || 'Unknown'}" (${detail}).`
+            : `Device "${this.device.name || 'Unknown'}" is not a Kilas Arahin ESP32 HUD.`
+        );
       }
 
       // Acquire Characteristics (gracefully handling missing optional characteristics)
@@ -241,6 +269,9 @@ export class BleService {
         this.controlChar = null;
       }
 
+      this.lastSentCombined = null;
+      this.lastSentVector = null;
+      this.lastSentIntersections = null;
       this.reconnectAttempts = 0;
       this.updateMetrics({
         status: 'connected',
@@ -330,8 +361,24 @@ export class BleService {
     this.intersectionChar = null;
     this.tbtChar = null;
     this.controlChar = null;
+    if (this.bleTxTimer) {
+      clearTimeout(this.bleTxTimer);
+      this.bleTxTimer = null;
+    }
     this.isWriting = false;
     this.pendingCombinedFrame = null;
+    this.pendingSeparate = null;
+    this.lastSentCombined = null;
+    this.lastSentVector = null;
+    this.lastSentIntersections = null;
+  }
+
+  private static bytesEqual(a: Uint8Array | null, b: Uint8Array): boolean {
+    if (a === null || a.length !== b.length) return false;
+    for (let i = 0; i < b.length; i++) {
+      if (a[i] !== b[i]) return false;
+    }
+    return true;
   }
 
   /**
@@ -356,36 +403,97 @@ export class BleService {
     }
   }
 
+  private static readonly TBT_STRUCTURAL_MASK = 0x8D; // FULL_SYNC | HAS_ROAD_NAME | HAS_LANES | HAS_OPCODE
+
+  private static mergePendingTbt(prevTbt: Uint8Array | undefined, nextTbt: Uint8Array): Uint8Array {
+    if (!prevTbt || prevTbt.length === 0) return nextTbt;
+    if (!nextTbt || nextTbt.length === 0) return prevTbt;
+    const prevHasStructural = (prevTbt[0] & BleService.TBT_STRUCTURAL_MASK) !== 0;
+    const nextHasStructural = (nextTbt[0] & BleService.TBT_STRUCTURAL_MASK) !== 0;
+    if (prevHasStructural && !nextHasStructural) {
+      return prevTbt;
+    }
+    return nextTbt;
+  }
+
+  private static preserveStructuralTbtInCombined(prevFrame: Uint8Array | null, nextFrame: Uint8Array): Uint8Array {
+    if (!prevFrame || prevFrame.length < 3 || nextFrame.length < 3) return nextFrame;
+    const prevLenA = prevFrame[0];
+    const prevLenB = prevFrame[1];
+    const prevLenC = prevFrame[2];
+    if (prevLenC === 0 || 3 + prevLenA + prevLenB + prevLenC > prevFrame.length) return nextFrame;
+    const prevTbt = prevFrame.subarray(3 + prevLenA + prevLenB, 3 + prevLenA + prevLenB + prevLenC);
+    if ((prevTbt[0] & BleService.TBT_STRUCTURAL_MASK) === 0) return nextFrame;
+
+    const nextLenA = nextFrame[0];
+    const nextLenB = nextFrame[1];
+    const nextLenC = nextFrame[2];
+    const nextTbt = (nextLenC > 0 && 3 + nextLenA + nextLenB + nextLenC <= nextFrame.length)
+      ? nextFrame.subarray(3 + nextLenA + nextLenB, 3 + nextLenA + nextLenB + nextLenC)
+      : new Uint8Array(0);
+    if (nextTbt.length > 0 && (nextTbt[0] & BleService.TBT_STRUCTURAL_MASK) !== 0) {
+      return nextFrame;
+    }
+
+    // Splice prevTbt into nextFrame so opcode/road_name/lanes are never dropped by 50ms throttling
+    const merged = new Uint8Array(3 + nextLenA + nextLenB + prevLenC);
+    merged[0] = nextLenA;
+    merged[1] = nextLenB;
+    merged[2] = prevLenC;
+    merged.set(nextFrame.subarray(3, 3 + nextLenA + nextLenB), 3);
+    merged.set(prevTbt, 3 + nextLenA + nextLenB);
+    return merged;
+  }
+
+  private lastSentCombined: Uint8Array | null = null;
+
   /**
    * Transmits a 1x Unified Combined Frame to the ESP32 HUD.
-   * Utilizes a drop-oldest concurrency queue so the HUD never lags behind GPS.
+   * Utilizes a drop-oldest concurrency queue and byte-level deduplication so stationary/stopped state sends 0 packets.
    */
   async sendCombinedFrame(frame: Uint8Array): Promise<boolean> {
     if (!this.server?.connected || !this.combinedChar) {
       return false;
     }
+    if (BleService.bytesEqual(this.lastSentCombined, frame)) {
+      return false;
+    }
 
-    if (this.isWriting) {
-      this.pendingCombinedFrame = frame;
+    const now = Date.now();
+    const elapsed = now - this.lastBleTxTime;
+    if (this.isWriting || elapsed < this.minTxIntervalMs) {
+      this.pendingCombinedFrame = BleService.preserveStructuralTbtInCombined(this.pendingCombinedFrame, frame);
+      if (!this.isWriting && !this.bleTxTimer) {
+        const waitMs = Math.max(10, this.minTxIntervalMs - elapsed);
+        this.bleTxTimer = setTimeout(() => {
+          this.bleTxTimer = null;
+          const next = this.pendingCombinedFrame;
+          this.pendingCombinedFrame = null;
+          if (next) this.sendCombinedFrame(next).catch(() => {});
+        }, waitMs);
+      }
       return true;
     }
 
     this.isWriting = true;
+    this.lastBleTxTime = now;
     try {
       const ok = await this.writeCharacteristicFast(this.combinedChar, frame);
       if (ok) {
+        this.lastSentCombined = new Uint8Array(frame);
         this.recordTransmissionMetrics(frame.length);
       }
-
-      // If a newer frame arrived while writing, immediately dispatch the newest one
-      if (this.pendingCombinedFrame) {
-        const next = this.pendingCombinedFrame;
-        this.pendingCombinedFrame = null;
-        this.isWriting = false;
-        return await this.sendCombinedFrame(next);
-      }
-
       this.isWriting = false;
+
+      if (this.pendingCombinedFrame && !this.bleTxTimer) {
+        const waitMs = Math.max(10, this.minTxIntervalMs - (Date.now() - this.lastBleTxTime));
+        this.bleTxTimer = setTimeout(() => {
+          this.bleTxTimer = null;
+          const next = this.pendingCombinedFrame;
+          this.pendingCombinedFrame = null;
+          if (next) this.sendCombinedFrame(next).catch(() => {});
+        }, waitMs);
+      }
       return ok;
     } catch {
       this.isWriting = false;
@@ -393,8 +501,13 @@ export class BleService {
     }
   }
 
+  private pendingSeparate: { v: Uint8Array; i: Uint8Array; t: Uint8Array } | null = null;
+  private lastSentVector: Uint8Array | null = null;
+  private lastSentIntersections: Uint8Array | null = null;
+
   /**
    * Transmits across 3 separate GATT characteristics (Vector, Intersections, TBT).
+   * Uses a drop-oldest concurrency guard so overlapping writes never drop TBT packets.
    */
   async sendSeparatePackets(
     vectorBytes: Uint8Array,
@@ -405,39 +518,92 @@ export class BleService {
       return false;
     }
 
-    let totalBytes = 0;
-
-    if (vectorBytes && vectorBytes.length > 0 && this.vectorChar) {
-      const ok = await this.writeCharacteristicFast(this.vectorChar, vectorBytes);
-      if (ok) totalBytes += vectorBytes.length;
-    }
-
-    if (intersectionBytes && intersectionBytes.length > 0 && this.intersectionChar) {
-      const ok = await this.writeCharacteristicFast(this.intersectionChar, intersectionBytes);
-      if (ok) totalBytes += intersectionBytes.length;
-    }
-
-    if (tbtBytes && tbtBytes.length > 0 && this.tbtChar) {
-      const ok = await this.writeCharacteristicFast(this.tbtChar, tbtBytes);
-      if (ok) totalBytes += tbtBytes.length;
-    }
-
-    if (totalBytes > 0) {
-      this.recordTransmissionMetrics(totalBytes);
+    const now = Date.now();
+    const elapsed = now - this.lastBleTxTime;
+    if (this.isWriting || elapsed < this.minTxIntervalMs) {
+      // Preserve structural TBT delta (opcode / road name / lanes / full sync) across throttled ticks
+      const mergedTbt = BleService.mergePendingTbt(this.pendingSeparate?.t, tbtBytes);
+      this.pendingSeparate = { v: vectorBytes, i: intersectionBytes, t: mergedTbt };
+      if (!this.isWriting && !this.bleTxTimer) {
+        const waitMs = Math.max(10, this.minTxIntervalMs - elapsed);
+        this.bleTxTimer = setTimeout(() => {
+          this.bleTxTimer = null;
+          const next = this.pendingSeparate;
+          this.pendingSeparate = null;
+          if (next) this.sendSeparatePackets(next.v, next.i, next.t).catch(() => {});
+        }, waitMs);
+      }
       return true;
     }
 
-    return false;
+    this.isWriting = true;
+    this.lastBleTxTime = now;
+    let totalBytes = 0;
+    try {
+      if (vectorBytes && vectorBytes.length > 0 && this.vectorChar && !BleService.bytesEqual(this.lastSentVector, vectorBytes)) {
+        const ok = await this.writeCharacteristicFast(this.vectorChar, vectorBytes);
+        if (ok) {
+          totalBytes += vectorBytes.length;
+          this.lastSentVector = new Uint8Array(vectorBytes);
+        }
+      }
+
+      if (this.intersectionChar) {
+        const nextInter = intersectionBytes || new Uint8Array(0);
+        if (!BleService.bytesEqual(this.lastSentIntersections, nextInter)) {
+          const ok = await this.writeCharacteristicFast(this.intersectionChar, nextInter);
+          if (ok) {
+            totalBytes += nextInter.length;
+            this.lastSentIntersections = new Uint8Array(nextInter);
+          }
+        }
+      }
+
+      if (tbtBytes && tbtBytes.length > 0 && this.tbtChar) {
+        const ok = await this.writeCharacteristicFast(this.tbtChar, tbtBytes);
+        if (ok) totalBytes += tbtBytes.length;
+      }
+
+      if (totalBytes > 0) {
+        this.recordTransmissionMetrics(totalBytes);
+      }
+      this.isWriting = false;
+
+      if (this.pendingSeparate && !this.bleTxTimer) {
+        const waitMs = Math.max(10, this.minTxIntervalMs - (Date.now() - this.lastBleTxTime));
+        this.bleTxTimer = setTimeout(() => {
+          this.bleTxTimer = null;
+          const next = this.pendingSeparate;
+          this.pendingSeparate = null;
+          if (next) this.sendSeparatePackets(next.v, next.i, next.t).catch(() => {});
+        }, waitMs);
+      }
+
+      return totalBytes > 0;
+    } catch {
+      this.isWriting = false;
+      return false;
+    }
   }
 
+  private controlQueue: Promise<boolean> = Promise.resolve(true);
+
   /**
-   * Transmits a Hardware Control command (Theme, Brightness, Road Width) to the ESP32 display.
+   * Transmits a Hardware Control command (Theme, Brightness, Road Width, HUD View) sequentially
+   * so rapid bursts on connect never collide with Chrome's Web Bluetooth GATT operation lock.
    */
   async sendControlCommand(command: Uint8Array): Promise<boolean> {
     if (!this.server?.connected || !this.controlChar) {
       return false;
     }
-    return await this.writeCharacteristicFast(this.controlChar, command);
+    const run = this.controlQueue.then(async () => {
+      if (!this.server?.connected || !this.controlChar) {
+        return false;
+      }
+      return await this.writeCharacteristicFast(this.controlChar, command);
+    });
+    this.controlQueue = run.catch(() => false);
+    return await run;
   }
 
   /**

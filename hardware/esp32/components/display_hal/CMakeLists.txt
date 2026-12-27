@@ -1,0 +1,16 @@
+idf_component_register(
+    SRCS
+        "display_hal.c"
+    INCLUDE_DIRS
+        "include"
+    REQUIRES
+        board_config
+        esp_common
+        esp_lvgl_port
+    PRIV_REQUIRES
+        driver
+        esp_lcd
+        esp_lcd_gc9a01
+        esp_lcd_sh8601
+        log
+)

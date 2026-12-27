@@ -260,7 +260,7 @@
   $: effectiveDistance = isDummyPreview ? 140 : $activeTbtGuidance.distanceToManeuverMeters;
   $: effectiveShowLanes = isDummyPreview ? true : $activeTbtGuidance.showLanes;
   $: effectiveIsTurnNow = isDummyPreview ? false : ($activeTbtGuidance.distanceToManeuverMeters <= NAVIGATION_CONFIG.TBT_MANEUVER_TRIGGER_METERS);
-  $: showTbt = ($hudConfig.showTurnByTurn ?? true) && (isDummyPreview || ($currentRoute && effectiveTbtStep));
+  $: showTbt = ($hudConfig.showTurnByTurn ?? true) && (isDummyPreview || (!($isLookAheadMode || $lookAheadOffset > 0) && Boolean($currentRoute && effectiveTbtStep)));
 
   function renderHud() {
     if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
@@ -318,10 +318,11 @@
     const cosTiltHalf = Math.cos(tiltRad * 0.5);
     const riderY = is3D && tiltDeg > 0 ? centerY + (displayH * 0.20) * sinTilt : centerY;
 
-    // Real-world scale-aware road width in canvas pixels
+    // Real-world scale-aware road width in canvas pixels (normalized to 240 wire space for >255px boards)
     const roadWidthMeters = Number(config.roadWidthMeters) || 5.0;
     const scaleFactor = Math.max(0.1, Number(config.scaleFactor) || 2.0);
-    const roadWidthPx = Math.max(3.5, roadWidthMeters * scaleFactor * scale);
+    const wireScale = configW > 255 ? displayW / 240 : scale;
+    const roadWidthPx = Math.max(3.5, roadWidthMeters * scaleFactor * wireScale);
 
     // =========================================================================
     // BIKE COMPUTER DASHBOARD MODE
@@ -518,6 +519,8 @@
       return;
     }
 
+    const isLookAheadActive = !isDummyPreview && ($isLookAheadMode || $lookAheadOffset > 0);
+
     // 1. Draw Clean Monochrome HUD Bezel & Boundary
     ctx.save();
     if (!isCube) {
@@ -525,8 +528,8 @@
       ctx.arc(centerX, centerY, radius, 0, Math.PI * 2);
       ctx.fillStyle = HUD_THEME.BG_COLOR;
       ctx.fill();
-      ctx.strokeStyle = HUD_THEME.BEZEL_STROKE_COLOR;
-      ctx.lineWidth = HUD_THEME.BEZEL_STROKE_WIDTH;
+      ctx.strokeStyle = isLookAheadActive ? '#FFB703' : HUD_THEME.BEZEL_STROKE_COLOR;
+      ctx.lineWidth = isLookAheadActive ? HUD_THEME.BEZEL_STROKE_WIDTH + 1 : HUD_THEME.BEZEL_STROKE_WIDTH;
       ctx.stroke();
 
       ctx.beginPath();
@@ -537,8 +540,8 @@
       ctx.rect(4, 4, displayW - 8, displayH - 8);
       ctx.fillStyle = HUD_THEME.BG_COLOR;
       ctx.fill();
-      ctx.strokeStyle = HUD_THEME.BEZEL_STROKE_COLOR;
-      ctx.lineWidth = HUD_THEME.BEZEL_STROKE_WIDTH;
+      ctx.strokeStyle = isLookAheadActive ? '#FFB703' : HUD_THEME.BEZEL_STROKE_COLOR;
+      ctx.lineWidth = isLookAheadActive ? HUD_THEME.BEZEL_STROKE_WIDTH + 1 : HUD_THEME.BEZEL_STROKE_WIDTH;
       ctx.stroke();
 
       ctx.beginPath();
@@ -649,9 +652,11 @@
       }
 
       if (bytes && bytes.length >= 4) {
+        const wireScaleX = configW > 255 ? displayW / 240 : scale;
+        const wireScaleY = configH > 255 ? displayH / 240 : scale;
         for (let i = 0; i < bytes.length; i += 2) {
-          const sx = bytes[i] * scale;
-          const sy = bytes[i + 1] * scale;
+          const sx = bytes[i] * wireScaleX;
+          const sy = bytes[i + 1] * wireScaleY;
           if (!Number.isFinite(sx) || !Number.isFinite(sy)) continue;
           if (i === 0) {
             path.moveTo(sx, sy);
@@ -1033,7 +1038,8 @@
     ctx.restore(); // Restore clip
 
     // 5. Outer Bezel Compass Marks (with Cardinal N, E, S, W Letters)
-    if (!isCube && Number.isFinite(radius) && radius > 0) {
+    // Hidden during Look-Ahead so live vehicle heading doesn't mismatch the future road preview
+    if (!isCube && !($isLookAheadMode || $lookAheadOffset > 0) && Number.isFinite(radius) && radius > 0) {
       const activeThemeKey: HudColorTheme = config.colorTheme || 'white';
       const palette = HUD_COLOR_PALETTES[activeThemeKey] || HUD_COLOR_PALETTES.white;
 
@@ -1119,29 +1125,67 @@
       }
     }
 
-    // 6. Draw Vehicle Chevron (Rider) - Dynamic from Display Settings
+    // 6. Draw Vehicle Chevron (Rider) or Look-Ahead Preview Reticle - Dynamic from Display Settings
+    const vehicleY = is3D ? riderY : centerY;
     ctx.save();
-    ctx.translate(centerX, is3D ? riderY : centerY);
+    ctx.translate(centerX, vehicleY);
 
     const arrowSize = Math.max(6, Number(config.arrowSize) || 14);
     const arrowStrokeWidth = Math.max(1.5, Math.round(arrowSize * 0.14));
 
-    ctx.beginPath();
-    ctx.moveTo(0, -arrowSize);
-    ctx.lineTo(arrowSize * 0.75, arrowSize * 0.75);
-    ctx.lineTo(0, arrowSize * 0.3);
-    ctx.lineTo(-arrowSize * 0.75, arrowSize * 0.75);
-    ctx.closePath();
+    if (isLookAheadActive) {
+      const reticleRadius = arrowSize * 0.85;
 
-    const activeThemeKey: HudColorTheme = config.colorTheme || 'white';
-    const palette = HUD_COLOR_PALETTES[activeThemeKey] || HUD_COLOR_PALETTES.white;
+      // Hollow ring with dark outline halo and amber stroke
+      ctx.beginPath();
+      ctx.arc(0, 0, reticleRadius, 0, Math.PI * 2);
+      ctx.strokeStyle = '#000000';
+      ctx.lineWidth = arrowStrokeWidth + 2;
+      ctx.stroke();
 
-    ctx.fillStyle = palette.vehicleFill;
-    ctx.fill();
+      ctx.beginPath();
+      ctx.arc(0, 0, reticleRadius, 0, Math.PI * 2);
+      ctx.strokeStyle = '#FFB703';
+      ctx.lineWidth = arrowStrokeWidth;
+      ctx.stroke();
 
-    ctx.strokeStyle = HUD_THEME.VEHICLE_STROKE_COLOR;
-    ctx.lineWidth = arrowStrokeWidth;
-    ctx.stroke();
+      // 4 short crosshair ticks (N/S/E/W from r - 2 to r + 4)
+      ctx.beginPath();
+      ctx.moveTo(0, -(reticleRadius - 2));
+      ctx.lineTo(0, -(reticleRadius + 4));
+      ctx.moveTo(0, reticleRadius - 2);
+      ctx.lineTo(0, reticleRadius + 4);
+      ctx.moveTo(reticleRadius - 2, 0);
+      ctx.lineTo(reticleRadius + 4, 0);
+      ctx.moveTo(-(reticleRadius - 2), 0);
+      ctx.lineTo(-(reticleRadius + 4), 0);
+      ctx.strokeStyle = '#FFB703';
+      ctx.lineWidth = arrowStrokeWidth;
+      ctx.stroke();
+
+      // Small solid center dot
+      ctx.beginPath();
+      ctx.arc(0, 0, 2.5, 0, Math.PI * 2);
+      ctx.fillStyle = '#FFB703';
+      ctx.fill();
+    } else {
+      ctx.beginPath();
+      ctx.moveTo(0, -arrowSize);
+      ctx.lineTo(arrowSize * 0.75, arrowSize * 0.75);
+      ctx.lineTo(0, arrowSize * 0.3);
+      ctx.lineTo(-arrowSize * 0.75, arrowSize * 0.75);
+      ctx.closePath();
+
+      const activeThemeKey: HudColorTheme = config.colorTheme || 'white';
+      const palette = HUD_COLOR_PALETTES[activeThemeKey] || HUD_COLOR_PALETTES.white;
+
+      ctx.fillStyle = palette.vehicleFill;
+      ctx.fill();
+
+      ctx.strokeStyle = HUD_THEME.VEHICLE_STROKE_COLOR;
+      ctx.lineWidth = arrowStrokeWidth;
+      ctx.stroke();
+    }
 
     ctx.restore();
 

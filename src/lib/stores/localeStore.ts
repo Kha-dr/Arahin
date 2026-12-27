@@ -141,6 +141,10 @@ export interface TranslationDictionary {
     bleArchHelper: string;
     ble3x: string;
     ble1x: string;
+    bleRefreshRate: string;
+    bleRefreshRateHelper: string;
+    displayOrientation: string;
+    displayOrientationHelper: string;
     ultraComp: string;
     ultraCompHelper: string;
     deadband: string;
@@ -376,6 +380,10 @@ export const translations: Record<SupportedLocale, TranslationDictionary> = {
       bleArchHelper: 'Pilih model pengiriman BLE: 3 karakteristik GATT terpisah (universal tanpa fragmentasi) vs 1 frame gabungan.',
       ble3x: '3x GATT (Uji Bench / Fallback)',
       ble1x: '1x Unified Frame (Disarankan)',
+      bleRefreshRate: 'Refresh Rate BLE',
+      bleRefreshRateHelper: 'Frekuensi pengiriman bingkai navigasi ke Kilas Arahin (20 Hz standar, 30 Hz lebih mulus, 10–15 Hz hemat baterai).',
+      displayOrientation: 'Orientasi Layar Kilas',
+      displayOrientationHelper: 'Putar orientasi tampilan fisik pada layar ESP32 sesuai posisi pemasangan di kokpit.',
       ultraComp: 'Pembaruan Delta & Vektor Jalur Sederhana',
       ultraCompHelper: 'Mengirim pembaruan delta pra-kalkulasi, ikon belokan (opcode 1B), integer jarak (uint8/uint16), serta titik jalur yang disederhanakan (nibble 4-bit) untuk memangkas transmisi data hingga 90%.',
       deadband: 'Throttling Deadband Spasial',
@@ -609,6 +617,10 @@ export const translations: Record<SupportedLocale, TranslationDictionary> = {
       bleArchHelper: 'Select Bluetooth Low Energy dispatch model: 3 separate GATT characteristics vs 1 unified combined frame.',
       ble3x: '3x GATT (Test Bench / Fallback)',
       ble1x: '1x Unified Frame (Recommended)',
+      bleRefreshRate: 'BLE Refresh Rate',
+      bleRefreshRateHelper: 'Frame transmission rate to Kilas Arahin (20 Hz default, 30 Hz smoother, 10–15 Hz battery saver).',
+      displayOrientation: 'Screen Orientation',
+      displayOrientationHelper: 'Rotate the physical display orientation on the ESP32 HUD to match your cockpit mount.',
       ultraComp: 'Pre-calculated Delta & Simplified Vertices',
       ultraCompHelper: 'Sends pre-calculated delta updates, turn icons (1-byte opcode), distance integers (uint8/uint16), and simplified 4-bit path vertices to reduce data transmission by up to 90%.',
       deadband: 'Spatial Deadband Throttling',

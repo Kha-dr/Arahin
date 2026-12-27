@@ -1,0 +1,49 @@
+{
+  "boards": [
+    {
+      "id": "waveshare_s3_amoled_175",
+      "name": "Waveshare ESP32-S3-Touch-AMOLED-1.75",
+      "chip": "esp32s3",
+      "flash_size": "16MB",
+      "hardware_type_id": 4,
+      "display": {
+        "width": 466,
+        "height": 466,
+        "shape": "circle",
+        "rotation": 0,
+        "controller": "CO5300",
+        "bus": "QSPI",
+        "brightness": "panel_dcs"
+      },
+      "touch": {
+        "controller": "CST9217",
+        "i2c_addr": "0x5A"
+      },
+      "pmu": "AXP2101",
+      "config_header": "boards/waveshare_s3_amoled_175/board_def.h",
+      "output_bin": "arahin_waveshare_s3_amoled_175.bin",
+      "status": "supported"
+    },
+    {
+      "id": "gc9a01_round",
+      "name": "ESP32-S3 GC9A01 Round",
+      "chip": "esp32s3",
+      "flash_size": "8MB",
+      "hardware_type_id": 0,
+      "display": {
+        "width": 240,
+        "height": 240,
+        "shape": "circle",
+        "rotation": 0,
+        "controller": "GC9A01",
+        "bus": "SPI",
+        "brightness": "pwm"
+      },
+      "touch": null,
+      "pmu": null,
+      "config_header": "boards/gc9a01_round/board_def.h",
+      "output_bin": "arahin_gc9a01_round.bin",
+      "status": "supported"
+    }
+  ]
+}

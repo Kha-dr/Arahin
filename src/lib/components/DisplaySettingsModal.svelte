@@ -731,6 +731,48 @@
 
               <div class="m3-divider"></div>
 
+              <!-- BLE Refresh Rate -->
+              <div class="m3-form-group">
+                <span class="group-title">{$t.settings.bleRefreshRate}</span>
+                <p class="group-helper">
+                  {$t.settings.bleRefreshRateHelper}
+                </p>
+                <div class="m3-segmented-buttons">
+                  {#each [10, 15, 20, 30] as const as hz}
+                    <button
+                      type="button"
+                      class="m3-segment-item {($hudConfig.bleRefreshHz ?? 20) === hz ? 'selected' : ''}"
+                      on:click={() => hudConfig.update((c) => ({ ...c, bleRefreshHz: hz }))}
+                    >
+                      <span>{hz} Hz</span>
+                    </button>
+                  {/each}
+                </div>
+              </div>
+
+              <div class="m3-divider"></div>
+
+              <!-- Screen Orientation -->
+              <div class="m3-form-group">
+                <span class="group-title">{$t.settings.displayOrientation}</span>
+                <p class="group-helper">
+                  {$t.settings.displayOrientationHelper}
+                </p>
+                <div class="m3-segmented-buttons">
+                  {#each [0, 90, 180, 270] as const as deg}
+                    <button
+                      type="button"
+                      class="m3-segment-item {($hudConfig.displayRotation ?? 0) === deg ? 'selected' : ''}"
+                      on:click={() => hudConfig.update((c) => ({ ...c, displayRotation: deg }))}
+                    >
+                      <span>{deg}°</span>
+                    </button>
+                  {/each}
+                </div>
+              </div>
+
+              <div class="m3-divider"></div>
+
               <!-- Pre-calculated Delta & Simplified Path Vertices -->
               <div class="m3-form-group">
                 <div class="group-header">

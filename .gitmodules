@@ -1,3 +1,0 @@
-[submodule "hardware/esp32"]
-	path = hardware/esp32
-	url = https://github.com/khad1r/arahin-esp32.git

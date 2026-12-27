@@ -126,30 +126,44 @@ export class BlePacketProtocol {
       return new Uint8Array(coords);
     }
 
-    // 2 bytes for Point 0 + 1 byte for each subsequent point
-    const compressed = new Uint8Array(2 + (pointCount - 1));
-    compressed[0] = coords[0];
-    compressed[1] = coords[1];
+    // 2 bytes for Point 0 + 1 byte per delta step (subdivide segments > [-8..+7] to preserve sharp 90° turns)
+    const MAX_POINTS = 128;
+    const out: number[] = [coords[0], coords[1]];
 
     let prevX = coords[0];
     let prevY = coords[1];
 
-    for (let i = 1; i < pointCount; i++) {
+    for (let i = 1; i < pointCount && (out.length - 1) < MAX_POINTS; i++) {
       const currX = coords[i * 2];
       const currY = coords[i * 2 + 1];
 
-      // Calculate delta and clamp to signed 4-bit range [-8..+7]
-      const dx = Math.min(7, Math.max(-8, currX - prevX));
-      const dy = Math.min(7, Math.max(-8, currY - prevY));
+      const totalDx = currX - prevX;
+      const totalDy = currY - prevY;
 
-      const nibbleByte = (((dx + 8) & 0x0F) << 4) | ((dy + 8) & 0x0F);
-      compressed[1 + i] = nibbleByte;
+      if (totalDx >= -8 && totalDx <= 7 && totalDy >= -8 && totalDy <= 7) {
+        out.push((((totalDx + 8) & 0x0F) << 4) | ((totalDy + 8) & 0x0F));
+        prevX += totalDx;
+        prevY += totalDy;
+      } else {
+        const stepsX = totalDx < 0 ? Math.ceil(-totalDx / 8) : Math.ceil(totalDx / 7);
+        const stepsY = totalDy < 0 ? Math.ceil(-totalDy / 8) : Math.ceil(totalDy / 7);
+        const steps = Math.max(stepsX, stepsY, 1);
+        const startX = prevX;
+        const startY = prevY;
 
-      prevX = currX;
-      prevY = currY;
+        for (let s = 1; s <= steps && (out.length - 1) < MAX_POINTS; s++) {
+          const targetX = s === steps ? currX : Math.round(startX + (totalDx * s) / steps);
+          const targetY = s === steps ? currY : Math.round(startY + (totalDy * s) / steps);
+          const dx = Math.min(7, Math.max(-8, targetX - prevX));
+          const dy = Math.min(7, Math.max(-8, targetY - prevY));
+          out.push((((dx + 8) & 0x0F) << 4) | ((dy + 8) & 0x0F));
+          prevX += dx;
+          prevY += dy;
+        }
+      }
     }
 
-    return compressed;
+    return new Uint8Array(out);
   }
 
   /**
@@ -459,6 +473,74 @@ export class BlePacketProtocol {
 
   static encodeControlRoadWidth(widthPx: number): Uint8Array {
     return new Uint8Array([0xFF, 0x03, Math.min(30, Math.max(1, Math.round(widthPx)))]);
+  }
+
+  /**
+   * Encodes HUD View & Perspective settings (Opcode 0x06 on Control Characteristic).
+   * Format: [0xFF, 0x06, riderY240 (60..200), arrowSizePx (6..28), flags, heading_H, heading_L]
+   */
+  static encodeControlHudView(params: {
+    riderY240: number;
+    arrowSizePx: number;
+    bleCompression: boolean;
+    showTurnByTurn: boolean;
+    showGhostRoads: boolean;
+    is3D: boolean;
+    headingDeg: number;
+    ghostRoadStyle?: 'solid' | 'outline' | 'dashed';
+    displayRotation?: 0 | 90 | 180 | 270;
+  }): Uint8Array {
+    const riderY = Math.min(200, Math.max(60, Math.round(params.riderY240)));
+    const arrowSize = Math.min(28, Math.max(6, Math.round(params.arrowSizePx)));
+    const ghostStyleBits =
+      params.ghostRoadStyle === 'outline' ? 1 :
+      params.ghostRoadStyle === 'dashed' ? 2 : 0;
+    const rotBits = ((Math.round((params.displayRotation || 0) / 90)) & 0x03);
+    const flags =
+      (params.bleCompression ? 1 : 0) |
+      (params.showTurnByTurn ? 2 : 0) |
+      (params.showGhostRoads ? 4 : 0) |
+      (params.is3D ? 8 : 0) |
+      ((ghostStyleBits & 0x03) << 4) |
+      (rotBits << 6);
+    const heading = ((Math.round(params.headingDeg) % 360) + 360) % 360;
+
+    return new Uint8Array([
+      0xFF,
+      0x06,
+      riderY,
+      arrowSize,
+      flags,
+      (heading >> 8) & 0xFF,
+      heading & 0xFF
+    ]);
+  }
+
+  /**
+   * Encodes Dashboard & Navigation Mode State + Destination Compass Vector (Opcode 0x07).
+   * Format: [0xFF, 0x07, dashCode, navCode, brg_H, brg_L, dist_H, dist_L]
+   */
+  static encodeControlModeState(params: {
+    dashboardMode?: 'hud' | 'bike_computer' | 'options';
+    navigationMode?: 'route' | 'compass';
+    destBearingDeg?: number;
+    destDistMeters?: number;
+  }): Uint8Array {
+    const dashCode = params.dashboardMode === 'bike_computer' ? 1 : params.dashboardMode === 'options' ? 2 : 0;
+    const navCode = params.navigationMode === 'compass' ? 1 : 0;
+    const brg = ((Math.round(params.destBearingDeg || 0) % 360) + 360) % 360;
+    const dist = Math.min(65535, Math.max(0, Math.round(params.destDistMeters || 0)));
+
+    return new Uint8Array([
+      0xFF,
+      0x07,
+      dashCode,
+      navCode,
+      (brg >> 8) & 0xFF,
+      brg & 0xFF,
+      (dist >> 8) & 0xFF,
+      dist & 0xFF
+    ]);
   }
 
   /**
@@ -1051,6 +1133,7 @@ export enum KilasSignal {
   TOGGLE_REC = 0x0A,          // Long Press / Menu: Toggle manual flash GPX ride recording
   NEXT_OPTION = 0x0B,         // Rotary Down: Next option item
   PREV_OPTION = 0x0C,         // Rotary Up: Previous option item
+  DISCONNECT = 0x0D,          // Options Menu: Intentional hardware-initiated BLE disconnect
   CUSTOM_SIGNAL = 0x0F
 }
 
@@ -1071,7 +1154,7 @@ export interface KilasSignalPacket {
 export type TouchEventPacket = KilasSignalPacket;
 
 export interface HardwareDisplayDescriptor {
-  displayType: 'GC9A01_ROUND' | 'GC9A01_TOUCH' | 'SSD1306_OLED' | 'ST7789_RECT' | 'CUSTOM';
+  displayType: 'GC9A01_ROUND' | 'GC9A01_TOUCH' | 'SSD1306_OLED' | 'ST7789_RECT' | 'WAVESHARE_AMOLED_175' | 'CUSTOM';
   shape: 'circle' | 'cube';
   width: number;
   height: number;
@@ -1118,6 +1201,15 @@ export const HARDWARE_DISPLAY_TYPES: Record<number, HardwareDisplayDescriptor> =
     height: 240,
     diameter: 240,
     displayName: '1.28" Circular GC9A01 + CST816S Touch (240×240)',
+    hasTouch: true
+  },
+  0x04: {
+    displayType: 'WAVESHARE_AMOLED_175',
+    shape: 'circle',
+    width: 466,
+    height: 466,
+    diameter: 466,
+    displayName: '1.75" Round AMOLED CO5300 + Touch (466×466)',
     hasTouch: true
   }
 };

@@ -22,6 +22,8 @@ export class TelemetryService {
   private watchId: number | null = null;
   private orientationHandler: ((event: Event) => void) | null = null;
   private simulationTimer: number | null = null;
+  private simulationWorker: Worker | null = null;
+  private simulationWorkerUrl: string | null = null;
 
   constructor() {
     if (typeof window !== 'undefined' && navigator.geolocation) {
@@ -197,9 +199,10 @@ export class TelemetryService {
     let lastTime = Date.now();
     const TICK_INTERVAL_MS = 25; // 40 FPS
 
-    this.simulationTimer = window.setInterval(() => {
+    const stepTick = () => {
+      if (!this.data.isSimulating) return;
       const now = Date.now();
-      const dt = Math.min(0.1, (now - lastTime) / 1000);
+      const dt = Math.min(1.5, Math.max(0, (now - lastTime) / 1000));
       lastTime = now;
 
       const speedMs = (this.data.simulationSpeed * 1000) / 3600;
@@ -248,11 +251,34 @@ export class TelemetryService {
       this.data.heading = Math.round(currentHeading);
 
       this.notify();
-    }, TICK_INTERVAL_MS);
+    };
+
+    // Use a Web Worker ticker so Chrome does not throttle simulation to 1Hz in background tabs
+    if (typeof Worker !== 'undefined' && typeof Blob !== 'undefined' && typeof URL !== 'undefined') {
+      try {
+        const blob = new Blob([`setInterval(() => postMessage(0), ${TICK_INTERVAL_MS});`], { type: 'application/javascript' });
+        this.simulationWorkerUrl = URL.createObjectURL(blob);
+        this.simulationWorker = new Worker(this.simulationWorkerUrl);
+        this.simulationWorker.onmessage = stepTick;
+        return;
+      } catch {
+        // Fallback to window.setInterval below
+      }
+    }
+
+    this.simulationTimer = window.setInterval(stepTick, TICK_INTERVAL_MS);
   }
 
   stopSimulation() {
     this.data.isSimulating = false;
+    if (this.simulationWorker !== null) {
+      this.simulationWorker.terminate();
+      this.simulationWorker = null;
+    }
+    if (this.simulationWorkerUrl !== null && typeof URL !== 'undefined') {
+      URL.revokeObjectURL(this.simulationWorkerUrl);
+      this.simulationWorkerUrl = null;
+    }
     if (this.simulationTimer !== null) {
       clearInterval(this.simulationTimer);
       this.simulationTimer = null;

@@ -1,0 +1,25 @@
+menu "Board & Hardware Configuration"
+
+    choice BOARD_PROFILE
+        prompt "Hardware Board Profile"
+        default BOARD_PROFILE_WAVESHARE_S3_AMOLED_175
+        help
+            Select the target hardware board profile.
+
+        config BOARD_PROFILE_WAVESHARE_S3_AMOLED_175
+            bool "Waveshare ESP32-S3-Touch-AMOLED-1.75"
+            help
+                Hardware profile for Waveshare ESP32-S3-Touch-AMOLED-1.75 (CO5300 QSPI + CST9217 + AXP2101).
+
+        config BOARD_PROFILE_GC9A01_ROUND
+            bool "ESP32-S3 GC9A01 Round"
+            help
+                Hardware profile for ESP32-S3 with 240x240 circular GC9A01 SPI display.
+
+        config BOARD_PROFILE_CUSTOM
+            bool "Custom / Manual Configuration"
+            help
+                Supply board definitions via compiler flags (-DBOARD_*) or a custom board_def.h.
+    endchoice
+
+endmenu

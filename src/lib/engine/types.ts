@@ -68,6 +68,8 @@ export interface HudConfig {
   routingProvider?: 'google' | 'osrm'; // Google Routes API vs OpenStreetMap (OSRM)
   travelMode?: 'TWO_WHEELER' | 'DRIVE' | 'BICYCLE'; // Vehicle travel mode for routing engine
   bleMode?: 'separate' | 'combined'; // Separate GATT characteristics vs Single Combined Frame
+  bleRefreshHz?: 10 | 15 | 20 | 30; // BLE frame TX refresh rate in Hz (default 20)
+  displayRotation?: 0 | 90 | 180 | 270; // Hardware display orientation in degrees (default 0)
   bleCompression?: boolean; // Ultra Compression: Relative nibble coordinates, 1B adaptive dist, prefix tokens
   bleDeadband?: boolean; // Spatial Deadband Throttling: Suppress redundant radio ticks when stationary
   dashboardMode?: 'hud' | 'bike_computer' | 'options'; // HUD Navigation view vs Standby Bike Computer vs Options

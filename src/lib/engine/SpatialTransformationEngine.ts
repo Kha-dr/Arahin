@@ -105,9 +105,11 @@ export class SpatialTransformationEngine {
     }
 
     const safeBearing = Number.isFinite(deviceBearing) ? deviceBearing : 0;
-    const safeScaleFactor = Math.max(0.1, Number(config.scaleFactor) || 2.0);
     const width = Math.max(32, Number(config.shape === "cube" ? config.width : config.diameter) || 240);
     const height = Math.max(32, Number(config.shape === "cube" ? config.height : config.diameter) || 240);
+    // Keep 2.5D perspective scale identical across 240px and high-res (>255px) displays
+    const baseScaleFactor = Math.max(0.1, Number(config.scaleFactor) || 2.0);
+    const safeScaleFactor = width > 255 ? baseScaleFactor * (width / 240) : baseScaleFactor;
     const centerX = width / 2;
     const centerY = height / 2;
     const radius = width / 2;
@@ -189,9 +191,11 @@ export class SpatialTransformationEngine {
       }
 
       if (isInside) {
-        // Clamp to 0..255 byte coordinate range
-        const x = Math.min(255, Math.max(0, Math.round(rawX)));
-        const y = Math.min(255, Math.max(0, Math.round(rawY)));
+        // Normalize >255px displays (e.g. 466x466 AMOLED) into 0..240 uint8 wire space
+        const wireX = width > 255 ? (rawX * 240) / width : rawX;
+        const wireY = height > 255 ? (rawY * 240) / height : rawY;
+        const x = Math.min(255, Math.max(0, Math.round(wireX)));
+        const y = Math.min(255, Math.max(0, Math.round(wireY)));
         coords.push(x, y);
       }
     }
@@ -251,53 +255,66 @@ export class SpatialTransformationEngine {
             }
           }
 
-          if (screenPoints.length >= 2) {
-            // Snap junction root directly to the closest segment of the main route polyline
-            if (coords.length >= 4) {
-              let minSq = Infinity;
-              let snapX = screenPoints[0].x;
-              let snapY = screenPoints[0].y;
+          if (screenPoints.length >= 2 && coords.length >= 4) {
+            // Snap junction root directly to the closest segment of the visible main route polyline;
+            // drop orphaned/hanging ghost branches that are not connected to the visible route.
+            let minSq = Infinity;
+            let snapX = screenPoints[0].x;
+            let snapY = screenPoints[0].y;
+            const cScaleX = width > 255 ? width / 240 : 1;
+            const cScaleY = height > 255 ? height / 240 : 1;
 
-              for (let ci = 0; ci < coords.length - 2; ci += 2) {
-                const ax = coords[ci];
-                const ay = coords[ci + 1];
-                const bx = coords[ci + 2];
-                const by = coords[ci + 3];
+            for (let ci = 0; ci < coords.length - 2; ci += 2) {
+              const ax = coords[ci] * cScaleX;
+              const ay = coords[ci + 1] * cScaleY;
+              const bx = coords[ci + 2] * cScaleX;
+              const by = coords[ci + 3] * cScaleY;
 
-                const abx = bx - ax;
-                const aby = by - ay;
-                const abLenSq = abx * abx + aby * aby;
-                if (abLenSq === 0) continue;
+              const abx = bx - ax;
+              const aby = by - ay;
+              const abLenSq = abx * abx + aby * aby;
+              if (abLenSq === 0) continue;
 
-                const apx = screenPoints[0].x - ax;
-                const apy = screenPoints[0].y - ay;
-                const t = Math.max(0, Math.min(1, (apx * abx + apy * aby) / abLenSq));
+              const apx = screenPoints[0].x - ax;
+              const apy = screenPoints[0].y - ay;
+              const t = Math.max(0, Math.min(1, (apx * abx + apy * aby) / abLenSq));
 
-                const projX = ax + t * abx;
-                const projY = ay + t * aby;
+              const projX = ax + t * abx;
+              const projY = ay + t * aby;
 
-                const dSq = (screenPoints[0].x - projX) * (screenPoints[0].x - projX) +
-                            (screenPoints[0].y - projY) * (screenPoints[0].y - projY);
-                if (dSq < minSq) {
-                  minSq = dSq;
-                  snapX = projX;
-                  snapY = projY;
-                }
-              }
-
-              // Snap within 30px threshold to guarantee 100% connected intersection junction
-              if (minSq <= 30 * 30) {
-                screenPoints[0] = { x: snapX, y: snapY };
+              const dSq = (screenPoints[0].x - projX) * (screenPoints[0].x - projX) +
+                          (screenPoints[0].y - projY) * (screenPoints[0].y - projY);
+              if (dSq < minSq) {
+                minSq = dSq;
+                snapX = projX;
+                snapY = projY;
               }
             }
 
+            const snapRadius = Math.max(18, (width / 240) * 18);
+            if (minSq > snapRadius * snapRadius) {
+              continue;
+            }
+
+            // Ensure the connected junction root is inside the visible HUD boundary
+            if (config.shape === "cube") {
+              if (snapX < 0 || snapX > width || snapY < 0 || snapY > height) continue;
+            } else {
+              const rdx = snapX - centerX;
+              const rdy = snapY - centerY;
+              if (rdx * rdx + rdy * rdy > radius * radius) continue;
+            }
+
+            screenPoints[0] = { x: snapX, y: snapY };
             ghostBranches.push({ points: screenPoints });
 
+            const gScaleX = width > 255 ? 240 / width : 1;
+            const gScaleY = height > 255 ? 240 / height : 1;
             ghostSegments.push({
-              x1: screenPoints[0].x,
-              y1: screenPoints[0].y,
-              x2: screenPoints[screenPoints.length - 1].x,
-              y2: screenPoints[screenPoints.length - 1].y,
+              x1: Math.min(255, Math.max(0, Math.round(screenPoints[0].x * gScaleX))),
+              y1: Math.min(255, Math.max(0, Math.round(screenPoints[0].y * gScaleY))),
+              x2: Math.min(255, Math.max(0, Math.round(screenPoints[screenPoints.length - 1].x * gScaleX))),
+              y2: Math.min(255, Math.max(0, Math.round(screenPoints[screenPoints.length - 1].y * gScaleY))),
             });
           }
         }
