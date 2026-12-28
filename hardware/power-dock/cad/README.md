@@ -7,7 +7,7 @@ A **Garmin/Wahoo-style quarter-turn bayonet** (`3.0 mm` male bayonet height in a
 ## Directory Layout
 
 - `universal/` — Board-agnostic bayonet pucks, bike receivers, and power box (exports in `universal/out/`).
-- `boards/<board_id>/` — Board-specific enclosures keyed by ESP32 board profile ID (exports in `boards/<board_id>/out/`). Currently `boards/waveshare_s3_amoled_175/`; future profiles (`esp32_c3_tft_240`, `gc9a01_round`, etc.) slot into `boards/<board_id>/`.
+- `boards/<board_id>/` — Board-specific enclosures keyed by ESP32 board profile ID (exports in `boards/<board_id>/out/`). Currently `boards/waveshare_s3_amoled_175/`; future profiles (`esp32_c3_tft_240`, etc.) slot into `boards/<board_id>/`.
 
 ## Parts
 

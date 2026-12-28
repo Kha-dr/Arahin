@@ -9,7 +9,6 @@ Arahin's ESP-IDF firmware supports multiple ESP32-S3 wearable targets through is
 | Board ID                  | Board                                 | SoC      | Flash | Display                                          | Touch                   | Power / PMU                  | Output Binary                        | Status              |
 | :------------------------ | :------------------------------------ | :------- | :---- | :----------------------------------------------- | :---------------------- | :--------------------------- | :----------------------------------- | :------------------ |
 | `waveshare_s3_amoled_175` | Waveshare ESP32-S3-Touch-AMOLED-1.75  | ESP32-S3 | 16 MB | 466x466 circle, CO5300 QSPI, panel DCS 0x51      | CST9217 I2C (`0x5A`)    | AXP2101 I2C (`0x34`), BOOT=0 | `arahin_waveshare_s3_amoled_175.bin` | Supported (default) |
-| `gc9a01_round`            | ESP32-S3 GC9A01 Round                 | ESP32-S3 | 8 MB  | 240x240 circle, GC9A01 SPI, PWM backlight        | None (`BOARD_HAS_TOUCH=0`) | BOOT=0                    | `arahin_gc9a01_round.bin`            | Supported           |
 
 Flash sizes and output filenames are resolved from [boards/boards.json](./boards/boards.json) by [package_firmware.py](./package_firmware.py) to produce merged `0x0` factory images.
 
@@ -41,8 +40,8 @@ Every board target is defined across four parts:
 # Build default board (waveshare_s3_amoled_175) and merge 0x0 factory image
 python3 package_firmware.py build --build
 
-# Build specific board and sync boards.json + merged .bin to ../../static/firmware/
-python3 package_firmware.py build --board gc9a01_round --build --clean --sync-web
+# Build default board (waveshare_s3_amoled_175) and sync boards.json + merged .bin to ../../static/firmware/
+python3 package_firmware.py build --board waveshare_s3_amoled_175 --build --clean --sync-web
 
 # Docker Compose (espressif/idf:v5.4)
 BOARD=waveshare_s3_amoled_175 docker compose run --rm firmware

@@ -119,25 +119,22 @@ npm run check
 ### Option 1: Browser 1-Click Flasher (No CLI required)
 1. Open the Web App at [https://arahin.pages.dev/flash](https://arahin.pages.dev/flash).
 2. Connect your ESP32 board via USB.
-3. Select your display target (e.g., 1.28" Round GC9A01) and click **"Connect & Flash Board"**.
+3. Select your display target (e.g., Waveshare ESP32-S3-Touch-AMOLED-1.75) and click **"Connect & Flash Board"**.
 
-### Option 2: PlatformIO CLI
+### Option 2: ESP-IDF CLI / Docker
 ```bash
 # Build firmware binaries for all targets into static/firmware/
 npm run build:firmware
 
-# Or build and upload directly to a connected ESP32
+# Or build and package directly with ESP-IDF
 cd hardware/esp32
-pio run -e esp32_gc9a01_round --target upload
+python3 package_firmware.py build --board waveshare_s3_amoled_175 --build --sync-web
 ```
 
 ### Supported Hardware Targets
 | Target ID | Display Controller | Resolution | Shape | Input Support |
 | :--- | :--- | :--- | :--- | :--- |
-| `esp32_gc9a01_round` | GC9A01 SPI | 240×240 | Circle | Buttons, Rotary Encoder |
-| `esp32_gc9a01_touch` | GC9A01 + CST816S | 240×240 | Circle | Capacitive Touch (Swipe/Tap) |
-| `esp32_st7789_rect` | ST7789 SPI | 240×240 | Square | Buttons, Rotary Encoder |
-| `esp32_ssd1306_oled` | SSD1306 I2C | 128×64 | Rect | Buttons |
+| `waveshare_s3_amoled_175` | CO5300 QSPI AMOLED | 466×466 | Circle | CST9217 Capacitive Touch + BOOT |
 
 ---
 

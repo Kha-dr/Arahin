@@ -12,7 +12,7 @@ This roadmap tracks what is **built and working today**, what is **planned next*
   - Compact BLE binary codec (`BlePacketProtocol`) with Ultra 4-bit nibble vector compression, TBT delta ticks, `0xAA` hardware descriptor handshake, `0xBB` upstream signals (including `0x0D` intentional disconnect), and `0xFF 0x01..0x07` state sync.
 - **Multi-Board ESP-IDF v5.3 + LVGL v9 Firmware (`hardware/esp32/`)**
   - Decoupled board architecture (`boards/<id>/board_def.h` + `board.c` weak hooks, `board_config.h`, `display_hal`, `input_hal`).
-  - Working board targets: `waveshare_s3_amoled_175` (466×466 CO5300 QSPI AMOLED + CST9217 touch) and `gc9a01_round` (240×240 GC9A01 SPI + 1-button BOOT).
+  - Working board target: `waveshare_s3_amoled_175` (466×466 CO5300 QSPI AMOLED + CST9217 touch).
   - Board-owned input abstraction (`arahin_kilas_signal_t`) with 2:1 cardinal axis-locked touch swipes and 1-button short/double/long-press mapping.
   - Display-Off activity sleep keeping USB-JTAG, touch/button wake, and BLE alive.
 - **4-Screen Kilas UX**
@@ -31,9 +31,10 @@ This roadmap tracks what is **built and working today**, what is **planned next*
 
 ## 2. Near-Term
 
-- **Ultra-Budget Board Profiles**
-  - `esp32_c3_tft_240`: ESP32-C3 + 240×240 GC9A01 / ST7789 SPI display (~$4 BOM) with 1-button / 2-button input.
-  - `esp32_c3_oled_128x64`: ESP32-C3 + 0.96" SSD1306 128×64 I2C OLED (~$3.30 BOM) with a dedicated compact 1-bit HUD layout.
+- **Ultra-Budget All-in-One Board Profiles**
+  - `esp32_cyd_28`: ESP32-2432S028R ("CYD") 2.8" `240×320` Color TFT (ILI9341 / ST7789 SPI) + resistive touch + PWM backlight (~$8–$12 zero-solder color HUD; works with existing `hud_ui` rect layout).
+  - `esp32_c3_oled_130`: ESP32-C3 + integrated 1.3" `128×64` White OLED (SH1106/SSD1306 I2C) + 1-button `BOOT` (~$5 zero-solder minimalist HUD with dedicated compact 1-bit split layout).
+  - `esp32_c3_oled_042`: ESP32-C3 SuperMini + integrated 0.42" `72×40` SSD1306 I2C OLED (`SDA=5, SCL=6`) + 1-button `BOOT` (~$4 micro HUD supporting swap between TBT-only, Flat 2D Route, and Compass; advertises `ARAHIN_HW_CAP_3D_TILT = 0` over BLE so the PWA locks to flat 2D and hides 3D Tilt / Ghost Roads / Color Palette).
 - **12V Motorcycle Power Dock & Stator Protection**
   - Full circuit plan, waterproofing guide & budget BOM (~$6.50 DIY / ~$14–$18 mini-PCB) in [`docs/POWER_DOCK_PLAN.md`](POWER_DOCK_PLAN.md).
   - Direct **5V pogo-pin / magnetic dock** power feed into the HUD (`5V` + `GND` pads, no exposed USB-C port on the handlebar) supplied by an ignition-switched (`ACC`) under-fairing 12V → 5V protected buck (`SMBJ24A` TVS, `SS34` Schottky, `1A` PPTC, `XL7015` 80V buck).

@@ -58,7 +58,6 @@ Core firmware (`main/`) never hardcodes pins, panel controllers, or touch/button
 | Board ID | MCU | Display | Input | Notes |
 | :--- | :--- | :--- | :--- | :--- |
 | `waveshare_s3_amoled_175` | ESP32-S3 | 1.75" 466×466 CO5300 QSPI AMOLED | CST9217 capacitive touch (I2C) | Flagship round AMOLED target; full 4-screen UX (disconnected Standby ↔ Options), software rotation support. |
-| `gc9a01_round` | ESP32 / ESP32-S3 | 1.28" 240×240 GC9A01 SPI IPS | 1-button (BOOT GPIO) | Compact round IPS reference target; 1-button short/double/long-press navigation across all screens. |
 
 ### Planned Ultra-Budget Targets
 

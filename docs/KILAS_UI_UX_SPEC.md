@@ -1,7 +1,7 @@
 # Kilas HUD: UI/UX Specification & Interaction Architecture
 
 > **Arahin Kilas Motorcycle HUD**  
-> Firmware: **ESP-IDF v5.3 + LVGL v9** (Multi-Board: `waveshare_s3_amoled_175` 466×466 AMOLED, `gc9a01_round` 240×240 IPS, and future budget targets)  
+> Firmware: **ESP-IDF v5.3 + LVGL v9** (Multi-Board: `waveshare_s3_amoled_175` 466×466 AMOLED and future budget targets)  
 > Companion App: **Arahin PWA (SvelteKit 5 + TypeScript + Web Bluetooth)**
 
 ---
@@ -93,7 +93,7 @@ Touch gestures enforce a **2:1 cardinal axis lock** (`|dx| >= 2*|dy|` for horizo
 | **Swipe Up / Down** | Cycle disconnected views | Scrub / Secondary view action | Adjust Look-Ahead range | Open Options / Return to HUD | Scroll menu items up / down |
 | **Single Tap** | Wake / Focus | Toggle Look-Ahead modal | Exit Look-Ahead modal | Reset / Cycle secondary metric | Activate / cycle selected option |
 
-### 3.2. 1-Button BOOT Mapping (Non-Touch Boards, e.g. `gc9a01_round`)
+### 3.2. 1-Button BOOT Mapping (Non-Touch Boards)
 
 | Action | Standby QR | 3D Vector HUD | Look-Ahead (Modal) | Bike Computer Dash | Options |
 | :--- | :--- | :--- | :--- | :--- | :--- |
