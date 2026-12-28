@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onDestroy } from 'svelte';
   import {
     telemetry,
     currentRoute,
@@ -8,9 +9,37 @@
   import { RoutesService } from '../services/RoutesService';
   import BinaryStreamInspector from './BinaryStreamInspector.svelte';
   import { t } from '../stores/localeStore';
+  import {
+    arcadeDriveService,
+    arcadeDriveState,
+    type ArcadeKeyState
+  } from '../services/ArcadeDriveService';
+  import {
+    pwaMetrics,
+    boardMetrics,
+    serialLogs,
+    recordingState,
+    isBoardSerialSupported,
+    connectBoardSerial,
+    disconnectBoardSerial,
+    setBoardMetricsEnabled,
+    startRecording,
+    stopRecording,
+    clearSerialLogs,
+    type MetricStats
+  } from '../services/LabMetricsStore';
 
   // Section collapse state (open by default)
   let isSectionOpen = true;
+  let isArcadeOpen = true;
+  let isPerfLabOpen = true;
+  let isConsoleOpen = false;
+
+  const serialSupported = isBoardSerialSupported();
+  let serialBusy = false;
+  let recordingElapsedSec = 0;
+  let elapsedTimer: ReturnType<typeof setInterval> | null = null;
+  let keysAttached = false;
 
   async function loadPreset(presetId: string) {
     const preset = RoutesService.getPresetRoute(presetId);
@@ -25,6 +54,9 @@
     if ($telemetry.isSimulating) {
       telemetryService.stopSimulation();
     } else {
+      if ($arcadeDriveState.active) {
+        arcadeDriveService.stop();
+      }
       if ($currentRoute && $currentRoute.points.length >= 2) {
         telemetryService.startSimulation($currentRoute.points, $telemetry.simulationSpeed);
       }
@@ -40,6 +72,218 @@
     const val = parseInt((e.target as HTMLInputElement).value, 10);
     telemetryService.setHeading(val);
   }
+
+  // ==================== ARCADE BIKE FREE-ROAM SIMULATOR ====================
+
+  function toggleArcadeDrive() {
+    if ($arcadeDriveState.active) {
+      arcadeDriveService.stop();
+    } else {
+      if ($telemetry.isSimulating) {
+        telemetryService.stopSimulation();
+      }
+      arcadeDriveService.start();
+    }
+  }
+
+  function isEditableTarget(target: EventTarget | null): boolean {
+    if (!target || !(target instanceof HTMLElement)) return false;
+    const tag = target.tagName;
+    return (
+      tag === 'INPUT' ||
+      tag === 'TEXTAREA' ||
+      tag === 'SELECT' ||
+      target.isContentEditable
+    );
+  }
+
+  function mapCodeToKey(code: string): keyof ArcadeKeyState | null {
+    switch (code) {
+      case 'KeyW':
+        return 'up';
+      case 'KeyS':
+        return 'down';
+      case 'KeyA':
+        return 'left';
+      case 'KeyD':
+        return 'right';
+      default:
+        return null;
+    }
+  }
+
+  function handleArcadeKeyDown(e: KeyboardEvent) {
+    if (!$arcadeDriveState.active || isEditableTarget(e.target)) return;
+    const key = mapCodeToKey(e.code);
+    if (key) {
+      e.preventDefault();
+      arcadeDriveService.setKeyState({ [key]: true });
+    }
+  }
+
+  function handleArcadeKeyUp(e: KeyboardEvent) {
+    if (!$arcadeDriveState.active || isEditableTarget(e.target)) return;
+    const key = mapCodeToKey(e.code);
+    if (key) {
+      e.preventDefault();
+      arcadeDriveService.setKeyState({ [key]: false });
+    }
+  }
+
+  function handleArcadeWindowBlur() {
+    if ($arcadeDriveState.active) {
+      arcadeDriveService.setKeyState({ up: false, down: false, left: false, right: false });
+    }
+  }
+
+  function attachArcadeListeners() {
+    if (typeof window === 'undefined' || keysAttached) return;
+    window.addEventListener('keydown', handleArcadeKeyDown);
+    window.addEventListener('keyup', handleArcadeKeyUp);
+    window.addEventListener('blur', handleArcadeWindowBlur);
+    keysAttached = true;
+  }
+
+  function detachArcadeListeners() {
+    if (typeof window === 'undefined' || !keysAttached) return;
+    window.removeEventListener('keydown', handleArcadeKeyDown);
+    window.removeEventListener('keyup', handleArcadeKeyUp);
+    window.removeEventListener('blur', handleArcadeWindowBlur);
+    keysAttached = false;
+  }
+
+  $: if ($arcadeDriveState.active) {
+    attachArcadeListeners();
+  } else {
+    detachArcadeListeners();
+  }
+
+  function setPadKey(key: keyof ArcadeKeyState, pressed: boolean, e?: PointerEvent) {
+    if (!$arcadeDriveState.active) return;
+    if (pressed && e && e.currentTarget instanceof HTMLElement) {
+      try {
+        e.currentTarget.setPointerCapture?.(e.pointerId);
+      } catch {
+        // Ignore if pointer capture is unsupported
+      }
+    }
+    arcadeDriveService.setKeyState({ [key]: pressed });
+  }
+
+  function formatSteeringLabel(steering: -1 | 0 | 1): string {
+    if (steering === -1) return 'LEFT';
+    if (steering === 1) return 'RIGHT';
+    return 'CENTER';
+  }
+
+  // ==================== PERFORMANCE LAB & SERIAL MONITOR ====================
+
+  async function handleToggleUsbSerial() {
+    if (serialBusy) return;
+    serialBusy = true;
+    try {
+      if ($boardMetrics.connected) {
+        await disconnectBoardSerial();
+      } else {
+        await connectBoardSerial();
+      }
+    } finally {
+      serialBusy = false;
+    }
+  }
+
+  async function handleToggleBoardMetrics() {
+    if (serialBusy || !$boardMetrics.connected) return;
+    serialBusy = true;
+    try {
+      await setBoardMetricsEnabled(!$boardMetrics.metricsEnabled);
+    } finally {
+      serialBusy = false;
+    }
+  }
+
+  function updateElapsed() {
+    if ($recordingState.active && $recordingState.startedAt > 0) {
+      recordingElapsedSec = Math.max(0, (Date.now() - $recordingState.startedAt) / 1000);
+    }
+  }
+
+  $: if ($recordingState.active) {
+    updateElapsed();
+    if (elapsedTimer === null && typeof window !== 'undefined') {
+      elapsedTimer = setInterval(updateElapsed, 250);
+    }
+  } else {
+    if (elapsedTimer !== null) {
+      clearInterval(elapsedTimer);
+      elapsedTimer = null;
+    }
+    recordingElapsedSec = 0;
+  }
+
+  function resetRecording() {
+    recordingState.set({
+      active: false,
+      startedAt: 0,
+      sampleCount: 0,
+      summary: null
+    });
+  }
+
+  type MetricTone = 'good' | 'warn' | 'bad' | 'muted';
+
+  function toneMin(val: number, goodMin: number, warnMin: number): MetricTone {
+    if (val <= 0) return 'muted';
+    if (val >= goodMin) return 'good';
+    if (val >= warnMin) return 'warn';
+    return 'bad';
+  }
+
+  function toneMax(val: number, goodMax: number, warnMax: number, treatZeroAsMuted = true): MetricTone {
+    if (treatZeroAsMuted && val <= 0) return 'muted';
+    if (val <= goodMax) return 'good';
+    if (val <= warnMax) return 'warn';
+    return 'bad';
+  }
+
+  function formatLogTime(ts: number): string {
+    const d = new Date(ts);
+    const hh = String(d.getHours()).padStart(2, '0');
+    const mm = String(d.getMinutes()).padStart(2, '0');
+    const ss = String(d.getSeconds()).padStart(2, '0');
+    const ms = String(d.getMilliseconds()).padStart(3, '0');
+    return `${hh}:${mm}:${ss}.${ms}`;
+  }
+
+  $: boardMetricsActive = $boardMetrics.connected && $boardMetrics.metricsEnabled;
+
+  $: summaryRows = $recordingState.summary
+    ? ([
+        { label: 'PWA Canvas FPS', stats: $recordingState.summary.canvasFps, unit: 'fps' },
+        { label: 'PWA Draw', stats: $recordingState.summary.canvasDrawMs, unit: 'ms' },
+        { label: 'PWA Spatial', stats: $recordingState.summary.spatialCalcMs, unit: 'ms' },
+        { label: 'PWA GPS', stats: $recordingState.summary.gpsHz, unit: 'Hz' },
+        { label: 'BLE TX', stats: $recordingState.summary.bleTxHz, unit: 'Hz' },
+        { label: 'BLE Write', stats: $recordingState.summary.bleWriteMs, unit: 'ms' },
+        { label: 'BLE Throughput', stats: $recordingState.summary.bleBytesPerSec, unit: 'B/s' },
+        { label: 'ESP32 Draw FPS', stats: $recordingState.summary.boardDrawFps, unit: 'fps' },
+        { label: 'ESP32 BLE RX', stats: $recordingState.summary.boardBleRxHz, unit: 'Hz' },
+        { label: 'ESP32 Draw CB', stats: $recordingState.summary.boardDrawCbUs, unit: 'µs' },
+        { label: 'ESP32 Flush', stats: $recordingState.summary.boardFlushUs, unit: 'µs' },
+        { label: 'ESP32 CPU0', stats: $recordingState.summary.boardCpu0, unit: '%' },
+        { label: 'ESP32 CPU1', stats: $recordingState.summary.boardCpu1, unit: '%' },
+        { label: 'ESP32 Free DMA', stats: $recordingState.summary.boardFreeDmaKb, unit: 'KB' }
+      ] satisfies Array<{ label: string; stats: MetricStats; unit: string }>)
+    : [];
+
+  onDestroy(() => {
+    detachArcadeListeners();
+    arcadeDriveService.stop();
+    if (elapsedTimer !== null) {
+      clearInterval(elapsedTimer);
+      elapsedTimer = null;
+    }
+  });
 </script>
 
 <!-- 
@@ -53,7 +297,7 @@
   <div class="lab-header">
     <!-- svelte-ignore a11y-click-events-have-key-events -->
     <!-- svelte-ignore a11y-no-static-element-interactions -->
-    <div class="lab-title-group" on:click={() => (isSectionOpen = !isSectionOpen)}>
+    <div class="lab-title-group" onclick={() => (isSectionOpen = !isSectionOpen)}>
       <span class="material-symbols-outlined lab-icon">science</span>
       <div class="title-texts">
         <div class="title-with-badge">
@@ -68,7 +312,7 @@
 
     <button
       class="m3-collapse-btn"
-      on:click={() => (isSectionOpen = !isSectionOpen)}
+      onclick={() => (isSectionOpen = !isSectionOpen)}
       aria-label="Toggle section"
       title={isSectionOpen ? 'Collapse Lab' : 'Expand Lab'}
     >
@@ -87,16 +331,16 @@
           {$t.sim.demoRoutes}
         </span>
         <div class="m3-presets-row">
-          <button class="m3-filter-chip" on:click={() => loadPreset('monas-to-gbk')}>
+          <button class="m3-filter-chip" onclick={() => loadPreset('monas-to-gbk')}>
             <span class="chip-flag">🇮🇩</span> Monas → GBK
           </button>
-          <button class="m3-filter-chip" on:click={() => loadPreset('eiffel-to-louvre')}>
+          <button class="m3-filter-chip" onclick={() => loadPreset('eiffel-to-louvre')}>
             <span class="chip-flag">🇫🇷</span> Eiffel → Louvre
           </button>
-          <button class="m3-filter-chip" on:click={() => loadPreset('shibuya-to-shinjuku')}>
+          <button class="m3-filter-chip" onclick={() => loadPreset('shibuya-to-shinjuku')}>
             <span class="chip-flag">🇯🇵</span> Shibuya → Shinjuku
           </button>
-          <button class="m3-filter-chip" on:click={() => loadPreset('golden-gate')}>
+          <button class="m3-filter-chip" onclick={() => loadPreset('golden-gate')}>
             <span class="chip-flag">🇺🇸</span> Golden Gate
           </button>
         </div>
@@ -116,7 +360,7 @@
 
           <button
             class="m3-sim-button {$telemetry.isSimulating ? 'btn-pause' : 'btn-play'}"
-            on:click={toggleSimulation}
+            onclick={toggleSimulation}
             disabled={!$currentRoute || $currentRoute.points.length < 2}
           >
             <span class="material-symbols-outlined">
@@ -148,7 +392,7 @@
               max="120"
               step="5"
               value={$telemetry.simulationSpeed}
-              on:input={handleSpeedChange}
+              oninput={handleSpeedChange}
             />
           </div>
 
@@ -164,7 +408,7 @@
               max="359"
               step="1"
               value={$telemetry.heading}
-              on:input={handleHeadingSlider}
+              oninput={handleHeadingSlider}
             />
           </div>
         </div>
@@ -172,7 +416,405 @@
 
       <div class="lab-divider"></div>
 
-      <!-- 3. Full BLE Binary Byte Stream Inspector & Payload Specification -->
+      <!-- 3. Arcade Bike Free-Roam Simulator -->
+      <div class="lab-subgroup">
+        <div class="sim-header-row">
+          <button
+            type="button"
+            class="sub-collapse-toggle"
+            onclick={() => (isArcadeOpen = !isArcadeOpen)}
+          >
+            <span class="material-symbols-outlined sub-icon {$arcadeDriveState.active ? 'active-icon' : ''}">
+              two_wheeler
+            </span>
+            <span class="subgroup-title">Arcade Bike Free-Roam Simulator</span>
+            <span class="material-symbols-outlined chevron-icon">
+              {isArcadeOpen ? 'expand_less' : 'expand_more'}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            class="m3-sim-button {$arcadeDriveState.active ? 'btn-pause' : 'btn-play'}"
+            onclick={toggleArcadeDrive}
+          >
+            <span class="material-symbols-outlined">
+              {$arcadeDriveState.active ? 'stop' : 'sports_motorsports'}
+            </span>
+            <span>{$arcadeDriveState.active ? 'Stop Free Drive' : 'Start Free Drive'}</span>
+          </button>
+        </div>
+
+        {#if isArcadeOpen}
+          {#if $arcadeDriveState.active}
+            <div class="arcade-readout-bar">
+              <div class="arcade-stat">
+                <span class="stat-label">Speed</span>
+                <span class="stat-val">{$arcadeDriveState.speedKmh.toFixed(1)} km/h</span>
+              </div>
+              <div class="arcade-stat">
+                <span class="stat-label">Cruise</span>
+                <span class="stat-val">{$arcadeDriveState.targetSpeedKmh.toFixed(1)} km/h</span>
+              </div>
+              <div class="arcade-stat">
+                <span class="stat-label">Heading</span>
+                <span class="stat-val">{$arcadeDriveState.heading}°</span>
+              </div>
+              <div class="arcade-stat">
+                <span class="stat-label">Steer</span>
+                <span class="stat-val">{formatSteeringLabel($arcadeDriveState.steering)}</span>
+              </div>
+            </div>
+          {/if}
+
+          <div class="arcade-controls-wrap">
+            <div class="dpad-grid" role="group" aria-label="Arcade bike controls">
+              <div class="dpad-spacer"></div>
+              <button
+                type="button"
+                class="dpad-btn"
+                disabled={!$arcadeDriveState.active}
+                title="Throttle +Speed (W / Up)"
+                onpointerdown={(e) => setPadKey('up', true, e)}
+                onpointerup={() => setPadKey('up', false)}
+                onpointerleave={() => setPadKey('up', false)}
+                onpointercancel={() => setPadKey('up', false)}
+              >
+                <span class="dpad-glyph">▲</span>
+                <span class="dpad-sub">+Speed</span>
+              </button>
+              <div class="dpad-spacer"></div>
+
+              <button
+                type="button"
+                class="dpad-btn"
+                disabled={!$arcadeDriveState.active}
+                title="Steer Left (A / Left)"
+                onpointerdown={(e) => setPadKey('left', true, e)}
+                onpointerup={() => setPadKey('left', false)}
+                onpointerleave={() => setPadKey('left', false)}
+                onpointercancel={() => setPadKey('left', false)}
+              >
+                <span class="dpad-glyph">◀</span>
+                <span class="dpad-sub">Steer L</span>
+              </button>
+              <button
+                type="button"
+                class="dpad-btn"
+                disabled={!$arcadeDriveState.active}
+                title="Brake -Speed (S / Down)"
+                onpointerdown={(e) => setPadKey('down', true, e)}
+                onpointerup={() => setPadKey('down', false)}
+                onpointerleave={() => setPadKey('down', false)}
+                onpointercancel={() => setPadKey('down', false)}
+              >
+                <span class="dpad-glyph">▼</span>
+                <span class="dpad-sub">-Speed</span>
+              </button>
+              <button
+                type="button"
+                class="dpad-btn"
+                disabled={!$arcadeDriveState.active}
+                title="Steer Right (D / Right)"
+                onpointerdown={(e) => setPadKey('right', true, e)}
+                onpointerup={() => setPadKey('right', false)}
+                onpointerleave={() => setPadKey('right', false)}
+                onpointercancel={() => setPadKey('right', false)}
+              >
+                <span class="dpad-glyph">▶</span>
+                <span class="dpad-sub">Steer R</span>
+              </button>
+            </div>
+
+            <div class="arcade-side-actions">
+              <button
+                type="button"
+                class="dpad-stop-btn"
+                disabled={!$arcadeDriveState.active}
+                onclick={() => arcadeDriveService.instantStop()}
+              >
+                STOP (0)
+              </button>
+              <span class="arcade-hint">
+                {$arcadeDriveState.active
+                  ? 'Hold W = gas · Release = coast · S = brake · A/D = steer'
+                  : 'Start Free Drive to enable WASD & D-pad'}
+              </span>
+            </div>
+          </div>
+        {/if}
+      </div>
+
+      <div class="lab-divider"></div>
+
+      <!-- 4. Performance Lab & USB Serial Board Monitor -->
+      <div class="lab-subgroup">
+        <div class="sim-header-row">
+          <button
+            type="button"
+            class="sub-collapse-toggle"
+            onclick={() => (isPerfLabOpen = !isPerfLabOpen)}
+          >
+            <span class="material-symbols-outlined sub-icon">speed</span>
+            <span class="subgroup-title">Performance Lab &amp; USB Serial Monitor</span>
+            <span class="material-symbols-outlined chevron-icon">
+              {isPerfLabOpen ? 'expand_less' : 'expand_more'}
+            </span>
+          </button>
+        </div>
+
+        {#if isPerfLabOpen}
+          <!-- Top Control Bar -->
+          <div class="perf-control-bar">
+            <div class="perf-btn-group">
+              <button
+                type="button"
+                class="lab-action-btn {$boardMetrics.connected ? 'btn-active-danger' : 'btn-active-primary'}"
+                disabled={!serialSupported || serialBusy}
+                onclick={handleToggleUsbSerial}
+              >
+                <span class="material-symbols-outlined btn-icon">usb</span>
+                <span>{$boardMetrics.connected ? 'Disconnect USB' : 'Connect USB'}</span>
+              </button>
+
+              {#if $boardMetrics.connected}
+                <button
+                  type="button"
+                  class="lab-action-btn {$boardMetrics.metricsEnabled ? 'btn-active-good' : ''}"
+                  disabled={serialBusy}
+                  onclick={handleToggleBoardMetrics}
+                >
+                  <span>Metrics {$boardMetrics.metricsEnabled ? 'ON' : 'OFF'}</span>
+                </button>
+                {#if $boardMetrics.portLabel}
+                  <span class="port-chip">{$boardMetrics.portLabel}</span>
+                {/if}
+              {:else if !serialSupported}
+                <span class="serial-unsupported">Web Serial unavailable in this browser</span>
+              {/if}
+            </div>
+
+            <div class="perf-btn-group">
+              <button
+                type="button"
+                class="lab-action-btn {$recordingState.active ? 'btn-active-danger' : ''}"
+                onclick={() => ($recordingState.active ? stopRecording() : startRecording())}
+              >
+                <span class="material-symbols-outlined btn-icon">
+                  {$recordingState.active ? 'stop_circle' : 'fiber_manual_record'}
+                </span>
+                <span>{$recordingState.active ? 'Stop Record' : 'Start Record'}</span>
+              </button>
+
+              {#if $recordingState.active}
+                <span class="rec-live-counter">
+                  {recordingElapsedSec.toFixed(1)}s · {$recordingState.sampleCount} samples
+                </span>
+              {/if}
+
+              {#if !$recordingState.active && $recordingState.summary}
+                <button
+                  type="button"
+                  class="lab-action-btn"
+                  onclick={resetRecording}
+                >
+                  Reset
+                </button>
+              {/if}
+            </div>
+          </div>
+
+          <!-- 3-Stage Live Numeric Pipeline -->
+          <div class="pipeline-grid">
+            <!-- Stage 1: PWA Compute -->
+            <div class="pipeline-card">
+              <div class="pipeline-card-head">
+                <span class="stage-badge">1</span>
+                <span class="stage-title">PWA Compute</span>
+              </div>
+              <div class="metric-rows">
+                <div class="metric-row">
+                  <span class="m-key">Canvas FPS</span>
+                  <span class="m-val tone-{toneMin($pwaMetrics.canvasFps, 25, 15)}">{$pwaMetrics.canvasFps}</span>
+                </div>
+                <div class="metric-row">
+                  <span class="m-key">Draw ms</span>
+                  <span class="m-val tone-{toneMax($pwaMetrics.canvasDrawMs, 16, 33)}">{$pwaMetrics.canvasDrawMs}</span>
+                </div>
+                <div class="metric-row">
+                  <span class="m-key">Spatial ms</span>
+                  <span class="m-val tone-{toneMax($pwaMetrics.spatialCalcMs, 16, 33)}">{$pwaMetrics.spatialCalcMs}</span>
+                </div>
+                <div class="metric-row">
+                  <span class="m-key">GPS Hz</span>
+                  <span class="m-val">{$pwaMetrics.gpsHz}</span>
+                </div>
+              </div>
+            </div>
+
+            <!-- Stage 2: BLE Link -->
+            <div class="pipeline-card">
+              <div class="pipeline-card-head">
+                <span class="stage-badge">2</span>
+                <span class="stage-title">BLE Link</span>
+              </div>
+              <div class="metric-rows">
+                <div class="metric-row">
+                  <span class="m-key">TX Hz</span>
+                  <span class="m-val">{$pwaMetrics.bleTxHz}</span>
+                </div>
+                <div class="metric-row">
+                  <span class="m-key">Write ms</span>
+                  <span class="m-val tone-{toneMax($pwaMetrics.bleWriteMs, 20, 50)}">{$pwaMetrics.bleWriteMs}</span>
+                </div>
+                <div class="metric-row">
+                  <span class="m-key">Throughput B/s</span>
+                  <span class="m-val">{$pwaMetrics.bleBytesPerSec}</span>
+                </div>
+                <div class="metric-row">
+                  <span class="m-key">Coalesced</span>
+                  <span class="m-val">{$pwaMetrics.bleCoalesced}</span>
+                </div>
+              </div>
+            </div>
+
+            <!-- Stage 3: ESP32 Board -->
+            <div class="pipeline-card {!boardMetricsActive ? 'pipeline-dimmed' : ''}">
+              <div class="pipeline-card-head">
+                <span class="stage-badge">3</span>
+                <span class="stage-title">ESP32 Board</span>
+              </div>
+
+              {#if !boardMetricsActive}
+                <div class="board-placeholder">Connect USB &amp; enable metrics</div>
+              {:else}
+                <div class="metric-rows">
+                  <div class="metric-row">
+                    <span class="m-key">Draw FPS</span>
+                    <span class="m-val tone-{toneMin($boardMetrics.drawFps, 25, 15)}">{$boardMetrics.drawFps}</span>
+                  </div>
+                  <div class="metric-row">
+                    <span class="m-key">BLE RX Hz</span>
+                    <span class="m-val">{$boardMetrics.bleRxHz}</span>
+                  </div>
+                  <div class="metric-row">
+                    <span class="m-key">Draw CB µs</span>
+                    <span class="m-val tone-{toneMax($boardMetrics.drawCbUs, 15000, 35000)}">{$boardMetrics.drawCbUs}</span>
+                  </div>
+                  <div class="metric-row">
+                    <span class="m-key">Flush µs</span>
+                    <span class="m-val tone-{toneMax($boardMetrics.flushUs, 15000, 35000)}">{$boardMetrics.flushUs}</span>
+                  </div>
+                  <div class="metric-row">
+                    <span class="m-key">BLE Drops</span>
+                    <span class="m-val tone-{toneMax($boardMetrics.bleDrops, 0, 5, false)}">{$boardMetrics.bleDrops}</span>
+                  </div>
+                  <div class="metric-row">
+                    <span class="m-key">DMA Free / Min KB</span>
+                    <span class="m-val tone-{toneMin($boardMetrics.freeDmaKb, 40, 20)}">
+                      {$boardMetrics.freeDmaKb} / {$boardMetrics.minDmaKb}
+                    </span>
+                  </div>
+                  <div class="metric-row">
+                    <span class="m-key">Heap KB</span>
+                    <span class="m-val">{$boardMetrics.freeHeapKb}</span>
+                  </div>
+                  <div class="metric-row">
+                    <span class="m-key">CPU0 / CPU1 %</span>
+                    <span class="m-val tone-{toneMax(Math.max($boardMetrics.cpu0, $boardMetrics.cpu1), 60, 85)}">
+                      {$boardMetrics.cpu0}% / {$boardMetrics.cpu1}%
+                    </span>
+                  </div>
+                  <div class="metric-row">
+                    <span class="m-key">Stacks (main/lvgl/ble)</span>
+                    <span class="m-val">{$boardMetrics.stkMain}/{$boardMetrics.stkLvgl}/{$boardMetrics.stkBle}</span>
+                  </div>
+                </div>
+              {/if}
+            </div>
+          </div>
+
+          <!-- Frozen Session Summary Table -->
+          {#if !$recordingState.active && $recordingState.summary}
+            <div class="summary-panel">
+              <div class="summary-table-wrap">
+                <table class="summary-table">
+                  <thead>
+                    <tr>
+                      <th>Metric</th>
+                      <th>Min</th>
+                      <th>Avg</th>
+                      <th>P95</th>
+                      <th>Max</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {#each summaryRows as row}
+                      <tr>
+                        <td class="sum-name">{row.label} ({row.unit})</td>
+                        <td>{row.stats.min}</td>
+                        <td>{row.stats.avg}</td>
+                        <td>{row.stats.p95}</td>
+                        <td>{row.stats.max}</td>
+                      </tr>
+                    {/each}
+                  </tbody>
+                </table>
+              </div>
+              <div class="summary-footer">
+                <span>Duration: <strong>{$recordingState.summary.durationSec}s</strong></span>
+                <span>Samples: <strong>{$recordingState.summary.sampleCount}</strong></span>
+                <span>Total BLE Drops: <strong>{$recordingState.summary.totalBleDrops}</strong></span>
+                <span>Total Coalesced: <strong>{$recordingState.summary.totalBleCoalesced}</strong></span>
+                <span>Min DMA KB: <strong>{$recordingState.summary.minDmaKb} KB</strong></span>
+              </div>
+            </div>
+          {/if}
+
+          <!-- Collapsible Serial Console Drawer -->
+          <div class="serial-drawer">
+            <div class="serial-drawer-header">
+              <button
+                type="button"
+                class="serial-drawer-toggle"
+                onclick={() => (isConsoleOpen = !isConsoleOpen)}
+              >
+                <span class="material-symbols-outlined chevron-icon">
+                  {isConsoleOpen ? 'expand_less' : 'expand_more'}
+                </span>
+                <span>Serial Console ({$serialLogs.length})</span>
+              </button>
+              <button
+                type="button"
+                class="serial-clear-btn"
+                disabled={$serialLogs.length === 0}
+                onclick={clearSerialLogs}
+              >
+                Clear
+              </button>
+            </div>
+
+            {#if isConsoleOpen}
+              <div class="serial-log-box">
+                {#if $serialLogs.length === 0}
+                  <div class="serial-empty">No serial output yet.</div>
+                {:else}
+                  {#each $serialLogs as entry}
+                    <div class="serial-line {entry.isMetric ? 'serial-line-metric' : ''}">
+                      <span class="serial-ts">[{formatLogTime(entry.ts)}]</span>
+                      <span class="serial-text">{entry.text}</span>
+                    </div>
+                  {/each}
+                {/if}
+              </div>
+            {/if}
+          </div>
+        {/if}
+      </div>
+
+      <div class="lab-divider"></div>
+
+      <!-- 5. Full BLE Binary Byte Stream Inspector & Payload Specification -->
       <BinaryStreamInspector />
     </div>
   {/if}
@@ -441,5 +1083,471 @@
   input[type="range"] {
     accent-color: var(--md-sys-color-primary);
     cursor: pointer;
+  }
+
+  .sub-collapse-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    background: transparent;
+    border: none;
+    padding: 0;
+    color: var(--md-sys-color-on-surface);
+    cursor: pointer;
+    text-align: left;
+  }
+
+  .chevron-icon {
+    font-size: 18px;
+    color: var(--md-sys-color-on-surface-variant);
+  }
+
+  /* Arcade Bike Free-Roam Simulator */
+  .arcade-readout-bar {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 8px;
+    padding: 8px 10px;
+    border-radius: var(--md-shape-corner-small);
+    background: var(--md-sys-color-surface-container-lowest);
+    border: 1px solid var(--md-sys-color-outline-variant);
+  }
+
+  @media (max-width: 520px) {
+    .arcade-readout-bar {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+
+  .arcade-stat {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .stat-label {
+    font-size: 10px;
+    color: var(--md-sys-color-on-surface-variant);
+  }
+
+  .stat-val {
+    font-family: var(--md-sys-typescale-font-mono);
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--md-sys-color-primary);
+  }
+
+  .arcade-controls-wrap {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    background: var(--md-sys-color-surface-container-high);
+    border: 1px solid var(--md-sys-color-outline-variant);
+    border-radius: var(--md-shape-corner-medium);
+    padding: 10px 12px;
+  }
+
+  .dpad-grid {
+    display: grid;
+    grid-template-columns: repeat(3, 64px);
+    gap: 6px;
+  }
+
+  .dpad-spacer {
+    width: 64px;
+  }
+
+  .dpad-btn {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    height: 44px;
+    border-radius: var(--md-shape-corner-small);
+    background: var(--md-sys-color-surface-container-highest);
+    border: 1px solid var(--md-sys-color-outline-variant);
+    color: var(--md-sys-color-on-surface);
+    cursor: pointer;
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+    transition: background 0.12s, border-color 0.12s;
+  }
+
+  .dpad-btn:hover:not(:disabled) {
+    border-color: var(--md-sys-color-primary);
+    background: var(--md-sys-color-secondary-container);
+  }
+
+  .dpad-btn:active:not(:disabled) {
+    background: var(--md-sys-color-primary-container);
+    color: var(--md-sys-color-on-primary-container);
+  }
+
+  .dpad-btn:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
+  }
+
+  .dpad-glyph {
+    font-size: 13px;
+    line-height: 1;
+  }
+
+  .dpad-sub {
+    font-family: var(--md-sys-typescale-font-mono);
+    font-size: 9px;
+    color: var(--md-sys-color-on-surface-variant);
+  }
+
+  .arcade-side-actions {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 8px;
+    flex: 1;
+    min-width: 150px;
+  }
+
+  .dpad-stop-btn {
+    padding: 8px 16px;
+    border-radius: var(--md-shape-corner-small);
+    background: var(--md-sys-color-error-container);
+    color: var(--md-sys-color-on-error-container);
+    border: 1px solid var(--md-sys-color-error);
+    font-family: var(--md-sys-typescale-font-mono);
+    font-size: 11px;
+    font-weight: 700;
+    cursor: pointer;
+  }
+
+  .dpad-stop-btn:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
+  }
+
+  .arcade-hint {
+    font-size: 10px;
+    color: var(--md-sys-color-on-surface-variant);
+    text-align: right;
+  }
+
+  /* Performance Lab & USB Serial Monitor */
+  .perf-control-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .perf-btn-group {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .lab-action-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 5px 11px;
+    border-radius: var(--md-shape-corner-small);
+    background: var(--md-sys-color-surface-container-high);
+    border: 1px solid var(--md-sys-color-outline-variant);
+    color: var(--md-sys-color-on-surface);
+    font-family: var(--md-sys-typescale-font-brand);
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .lab-action-btn:hover:not(:disabled) {
+    border-color: var(--md-sys-color-primary);
+  }
+
+  .lab-action-btn:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+
+  .btn-icon {
+    font-size: 15px;
+  }
+
+  .btn-active-primary {
+    background: var(--md-sys-color-primary-container);
+    color: var(--md-sys-color-on-primary-container);
+    border-color: var(--md-sys-color-primary);
+  }
+
+  .btn-active-danger {
+    background: var(--md-sys-color-error-container);
+    color: var(--md-sys-color-on-error-container);
+    border-color: var(--md-sys-color-error);
+  }
+
+  .btn-active-good {
+    background: rgba(129, 201, 149, 0.16);
+    color: #81c995;
+    border-color: rgba(129, 201, 149, 0.5);
+  }
+
+  .port-chip,
+  .serial-unsupported,
+  .rec-live-counter {
+    font-family: var(--md-sys-typescale-font-mono);
+    font-size: 10px;
+    color: var(--md-sys-color-on-surface-variant);
+  }
+
+  .rec-live-counter {
+    color: var(--hud-telemetry-amber);
+    font-weight: 600;
+  }
+
+  .pipeline-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  @media (max-width: 720px) {
+    .pipeline-grid {
+      grid-template-columns: 1fr;
+    }
+  }
+
+  .pipeline-card {
+    background: var(--md-sys-color-surface-container-high);
+    border: 1px solid var(--md-sys-color-outline-variant);
+    border-radius: var(--md-shape-corner-medium);
+    padding: 9px 11px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .pipeline-dimmed {
+    opacity: 0.72;
+  }
+
+  .pipeline-card-head {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding-bottom: 4px;
+    border-bottom: 1px solid var(--md-sys-color-outline-variant);
+  }
+
+  .stage-badge {
+    width: 16px;
+    height: 16px;
+    border-radius: var(--md-shape-corner-full);
+    background: var(--md-sys-color-surface-container-highest);
+    border: 1px solid var(--md-sys-color-outline-variant);
+    font-family: var(--md-sys-typescale-font-mono);
+    font-size: 10px;
+    font-weight: 700;
+    color: var(--md-sys-color-primary);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .stage-title {
+    font-size: 11px;
+    font-weight: 700;
+    color: var(--md-sys-color-on-surface);
+  }
+
+  .metric-rows {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+
+  .metric-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    font-size: 11px;
+  }
+
+  .m-key {
+    color: var(--md-sys-color-on-surface-variant);
+    font-size: 10px;
+  }
+
+  .m-val {
+    font-family: var(--md-sys-typescale-font-mono);
+    font-size: 11px;
+    font-weight: 700;
+    color: var(--md-sys-color-on-surface);
+  }
+
+  .tone-good {
+    color: #81c995;
+  }
+
+  .tone-warn {
+    color: var(--hud-telemetry-amber);
+  }
+
+  .tone-bad {
+    color: var(--md-sys-color-error);
+  }
+
+  .tone-muted {
+    color: var(--md-sys-color-on-surface-variant);
+  }
+
+  .board-placeholder {
+    font-family: var(--md-sys-typescale-font-mono);
+    font-size: 10px;
+    color: var(--md-sys-color-outline);
+    padding: 16px 6px;
+    text-align: center;
+  }
+
+  /* Frozen Session Summary Table */
+  .summary-panel {
+    background: var(--md-sys-color-surface-container-lowest);
+    border: 1px solid var(--md-sys-color-outline-variant);
+    border-radius: var(--md-shape-corner-small);
+    overflow: hidden;
+  }
+
+  .summary-table-wrap {
+    overflow-x: auto;
+  }
+
+  .summary-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-family: var(--md-sys-typescale-font-mono);
+    font-size: 10px;
+  }
+
+  .summary-table th,
+  .summary-table td {
+    padding: 5px 8px;
+    text-align: right;
+    border-bottom: 1px solid var(--md-sys-color-outline-variant);
+  }
+
+  .summary-table th:first-child,
+  .summary-table td:first-child {
+    text-align: left;
+  }
+
+  .summary-table th {
+    background: var(--md-sys-color-surface-container-high);
+    color: var(--md-sys-color-on-surface-variant);
+    font-weight: 700;
+  }
+
+  .sum-name {
+    color: var(--md-sys-color-on-surface);
+  }
+
+  .summary-footer {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+    padding: 7px 10px;
+    font-family: var(--md-sys-typescale-font-mono);
+    font-size: 10px;
+    color: var(--md-sys-color-on-surface-variant);
+    background: var(--md-sys-color-surface-container-high);
+  }
+
+  .summary-footer strong {
+    color: var(--md-sys-color-on-surface);
+  }
+
+  /* Collapsible Serial Console Drawer */
+  .serial-drawer {
+    background: var(--md-sys-color-surface-container-lowest);
+    border: 1px solid var(--md-sys-color-outline-variant);
+    border-radius: var(--md-shape-corner-small);
+    overflow: hidden;
+  }
+
+  .serial-drawer-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 6px 10px;
+    background: var(--md-sys-color-surface-container-high);
+  }
+
+  .serial-drawer-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    background: transparent;
+    border: none;
+    padding: 0;
+    color: var(--md-sys-color-on-surface);
+    font-family: var(--md-sys-typescale-font-mono);
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .serial-clear-btn {
+    padding: 2px 8px;
+    border-radius: var(--md-shape-corner-extra-small);
+    background: var(--md-sys-color-surface-container-highest);
+    border: 1px solid var(--md-sys-color-outline-variant);
+    color: var(--md-sys-color-on-surface-variant);
+    font-family: var(--md-sys-typescale-font-mono);
+    font-size: 10px;
+    cursor: pointer;
+  }
+
+  .serial-clear-btn:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
+  }
+
+  .serial-log-box {
+    max-height: 180px;
+    overflow-y: auto;
+    padding: 6px 10px;
+    font-family: var(--md-sys-typescale-font-mono);
+    font-size: 10px;
+    line-height: 1.45;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .serial-empty {
+    color: var(--md-sys-color-outline);
+    font-style: italic;
+  }
+
+  .serial-line {
+    display: flex;
+    gap: 6px;
+    color: var(--md-sys-color-on-surface);
+    word-break: break-word;
+  }
+
+  .serial-line-metric {
+    color: var(--md-sys-color-outline);
+    opacity: 0.72;
+  }
+
+  .serial-ts {
+    color: var(--md-sys-color-on-surface-variant);
+    flex-shrink: 0;
   }
 </style>

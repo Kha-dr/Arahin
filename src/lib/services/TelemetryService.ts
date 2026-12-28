@@ -332,4 +332,22 @@ export class TelemetryService {
     this.data.currentLocation = loc;
     this.notify();
   }
+
+  /**
+   * Pushes a simulated telemetry sample (e.g. from ArcadeDriveService) while cleanly
+   * stopping any active live GPS watch or scripted route simulation.
+   */
+  pushSimulatedSample(loc: LatLng, speedKmh: number, heading: number) {
+    if (this.data.isTracking) {
+      this.stopTracking();
+    }
+    if (this.data.isSimulating) {
+      this.stopSimulation();
+    }
+    this.data.currentLocation = loc;
+    this.data.speed = Math.max(0, Math.round(speedKmh));
+    this.data.heading = Math.round(((heading % 360) + 360) % 360);
+    this.data.accuracy = 3;
+    this.notify();
+  }
 }

@@ -1,0 +1,8 @@
+menu "Arahin Dev Diagnostics"
+    config ARAHIN_DEV_METRICS
+        bool "Enable USB Serial @METRIC telemetry (dev builds only)"
+        default n
+        help
+            Enables on-demand 2 Hz @METRIC JSON telemetry over USB Serial/JTAG
+            (toggled via METRIC 1 / METRIC 0). Disabled in production firmware.
+endmenu

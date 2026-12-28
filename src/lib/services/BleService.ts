@@ -7,6 +7,7 @@ import {
   type HardwareDisplayDescriptor,
   type OtaResponse
 } from '../engine/BlePacketProtocol';
+import { recordBleCoalesced, recordBleWrite } from './LabMetricsStore';
 
 // Web Bluetooth Type Definitions
 export interface BluetoothRemoteGATTCharacteristic {
@@ -656,6 +657,9 @@ export class BleService {
     const now = Date.now();
     const elapsed = now - this.lastBleTxTime;
     if (this.isWriting || elapsed < this.minTxIntervalMs) {
+      if (this.pendingCombinedFrame !== null) {
+        recordBleCoalesced();
+      }
       this.pendingCombinedFrame = BleService.preserveStructuralTbtInCombined(this.pendingCombinedFrame, frame);
       this.pendingCombinedForce = this.pendingCombinedForce || force;
       if (!this.isWriting && !this.bleTxTimer) {
@@ -675,6 +679,7 @@ export class BleService {
     this.isWriting = true;
     this.lastBleTxTime = now;
     try {
+      const writeStart = typeof performance !== 'undefined' ? performance.now() : Date.now();
       const ok = await this.enqueueGattWrite(async () => {
         if (this.isOtaActive || !this.server?.connected || !this.combinedChar) {
           return false;
@@ -682,8 +687,10 @@ export class BleService {
         return await this.writeCharacteristicFast(this.combinedChar, frame);
       });
       if (ok) {
+        const writeMs = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - writeStart;
         this.lastSentCombined = new Uint8Array(frame);
         this.recordTransmissionMetrics(frame.length);
+        recordBleWrite(writeMs, frame.length);
       }
       this.isWriting = false;
 
@@ -733,6 +740,9 @@ export class BleService {
     const now = Date.now();
     const elapsed = now - this.lastBleTxTime;
     if (this.isWriting || elapsed < this.minTxIntervalMs) {
+      if (this.pendingSeparate !== null) {
+        recordBleCoalesced();
+      }
       // Preserve structural TBT delta (opcode / road name / lanes / full sync) across throttled ticks
       const mergedTbt = BleService.mergePendingTbt(this.pendingSeparate?.t, tbtBytes);
       this.pendingSeparate = { v: vectorBytes, i: intersectionBytes, t: mergedTbt };
@@ -755,6 +765,7 @@ export class BleService {
     this.lastBleTxTime = now;
     let totalBytes = 0;
     try {
+      const writeStart = typeof performance !== 'undefined' ? performance.now() : Date.now();
       await this.enqueueGattWrite(async () => {
         if (this.isOtaActive || !this.server?.connected) {
           return;
@@ -785,7 +796,9 @@ export class BleService {
       });
 
       if (totalBytes > 0) {
+        const writeMs = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - writeStart;
         this.recordTransmissionMetrics(totalBytes);
+        recordBleWrite(writeMs, totalBytes);
       }
       this.isWriting = false;
 

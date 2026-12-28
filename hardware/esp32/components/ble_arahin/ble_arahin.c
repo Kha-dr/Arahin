@@ -71,6 +71,9 @@ static bool s_ota_notify_enabled = false;
 static uint16_t s_conn_mtu = 23U;
 static ble_arahin_ota_rx_cb_t s_ota_rx_cb = NULL;
 static portMUX_TYPE s_state_mux = portMUX_INITIALIZER_UNLOCKED;
+#ifdef CONFIG_ARAHIN_DEV_METRICS
+static uint32_t s_ble_drop_count = 0U;
+#endif
 
 /* Static buffers used strictly on the single NimBLE host task */
 static uint8_t s_rx_buf[ARAHIN_BLE_MAX_PACKET_LEN];
@@ -87,6 +90,11 @@ static void post_event_nonblocking(const arahin_ble_event_t *evt)
         return;
     }
     if (xQueueSend(s_event_queue, evt, 0) != pdTRUE) {
+#ifdef CONFIG_ARAHIN_DEV_METRICS
+        taskENTER_CRITICAL(&s_state_mux);
+        s_ble_drop_count++;
+        taskEXIT_CRITICAL(&s_state_mux);
+#endif
         ESP_LOGW(TAG, "Event queue full, dropping evt=%d", (int)evt->type);
     }
 }
@@ -644,3 +652,15 @@ uint16_t ble_arahin_get_mtu(void)
     taskEXIT_CRITICAL(&s_state_mux);
     return mtu;
 }
+
+#ifdef CONFIG_ARAHIN_DEV_METRICS
+uint32_t ble_arahin_take_drop_count(void)
+{
+    uint32_t count;
+    taskENTER_CRITICAL(&s_state_mux);
+    count = s_ble_drop_count;
+    s_ble_drop_count = 0U;
+    taskEXIT_CRITICAL(&s_state_mux);
+    return count;
+}
+#endif

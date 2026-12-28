@@ -6,6 +6,7 @@
 #include "ble_arahin.h"
 #include "esp_err.h"
 #include "lvgl.h"
+#include "sdkconfig.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -164,6 +165,13 @@ void hud_ui_update_ota_progress(uint8_t percent, uint32_t received_kb,
  * @brief Toggle AOD-style progressive dim opacity hierarchy across HUD screens.
  */
 void hud_ui_set_dimmed(bool dimmed);
+
+#ifdef CONFIG_ARAHIN_DEV_METRICS
+/**
+ * @brief Return and reset accumulated BLE frame count, LVGL draw callback count, and avg draw callback us.
+ */
+void hud_ui_take_perf_metrics(uint32_t *out_ble_frames, uint32_t *out_draw_frames, uint32_t *out_draw_cb_us_avg);
+#endif
 
 #ifdef __cplusplus
 }

@@ -21,6 +21,7 @@
   import { HUD_COLOR_PALETTES, type HudColorTheme, type ManeuverType, type RouteStep } from '../engine/types';
   import { GeoMath } from '../engine/GeoMath';
   import { t } from '../stores/localeStore';
+  import { recordCanvasDraw } from '../services/LabMetricsStore';
 
   export let isDummyPreview: boolean = false;
 
@@ -300,6 +301,8 @@
     const ctx = cachedCtx;
     if (!ctx) return;
 
+    const drawStartMs = performance.now();
+    try {
     const dpr = window.devicePixelRatio || 1;
     const config = $hudConfig;
     const spatial = $spatialResult;
@@ -1598,6 +1601,11 @@
     ctx.restore();
 
     ctx.restore();
+    } finally {
+      if (!isDummyPreview) {
+        recordCanvasDraw(performance.now() - drawStartMs);
+      }
+    }
   }
 
   let handleVisibilityChange: (() => void) | null = null;

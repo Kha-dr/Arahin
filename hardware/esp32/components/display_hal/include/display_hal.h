@@ -5,6 +5,7 @@
 #include <stdint.h>
 #include "esp_err.h"
 #include "esp_lvgl_port.h"
+#include "sdkconfig.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -44,6 +45,18 @@ esp_err_t display_hal_set_rotation(uint8_t rot_idx); /* 0=0, 1=90, 2=180, 3=270 
  * @brief Get current display rotation index (0=0 deg, 1=90 deg, 2=180 deg, 3=270 deg).
  */
 uint8_t display_hal_get_rotation(void);
+
+#ifdef CONFIG_ARAHIN_DEV_METRICS
+/**
+ * @brief Return and reset average display flush + wait duration in microseconds.
+ */
+uint32_t display_hal_take_flush_us_avg(void);
+
+/**
+ * @brief Return and reset rendered LVGL display frame count (LV_EVENT_REFR_READY).
+ */
+uint32_t display_hal_take_frame_count(void);
+#endif
 
 #ifdef __cplusplus
 }

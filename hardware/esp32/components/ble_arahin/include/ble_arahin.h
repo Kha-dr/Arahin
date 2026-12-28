@@ -5,6 +5,7 @@
 #include <stdint.h>
 
 #if defined(ESP_PLATFORM) && !defined(ARAHIN_HOST_TEST)
+#include "sdkconfig.h"
 #include "board_config.h"
 #include "esp_err.h"
 #include "freertos/FreeRTOS.h"
@@ -325,6 +326,7 @@ size_t arahin_proto_encode_telemetry(uint8_t batt_pct, uint8_t flags, uint8_t ou
 /* -------------------------------------------------------------------------- */
 
 #if defined(ESP_PLATFORM) && !defined(ARAHIN_HOST_TEST)
+#include "sdkconfig.h"
 
 /**
  * @brief Initialize NimBLE GATT server for Arahin HUD.
@@ -382,6 +384,13 @@ esp_err_t ble_arahin_send_ota_notify(const uint8_t *payload, size_t len);
  * @brief Return the negotiated ATT MTU for the active BLE connection (default 23).
  */
 uint16_t ble_arahin_get_mtu(void);
+
+#ifdef CONFIG_ARAHIN_DEV_METRICS
+/**
+ * @brief Return and reset count of dropped BLE events / queue send failures.
+ */
+uint32_t ble_arahin_take_drop_count(void);
+#endif
 
 #endif /* ESP_PLATFORM && !ARAHIN_HOST_TEST */
 

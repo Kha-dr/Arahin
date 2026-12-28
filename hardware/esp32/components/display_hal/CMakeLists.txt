@@ -12,5 +12,7 @@ idf_component_register(
         esp_lcd
         esp_lcd_gc9a01
         esp_lcd_sh8601
+        esp_timer
+        freertos
         log
 )

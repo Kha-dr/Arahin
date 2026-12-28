@@ -9,6 +9,10 @@
 #include "esp_log.h"
 #include "esp_lvgl_port.h"
 #include "esp_timer.h"
+#ifdef CONFIG_ARAHIN_DEV_METRICS
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#endif
 
 static const char *TAG = "hud_ui";
 
@@ -97,7 +101,26 @@ static uint32_t s_perf_ble_frames = 0U;
 static uint32_t s_perf_draw_frames = 0U;
 static uint64_t s_perf_draw_us_acc = 0U;
 
+#ifdef CONFIG_ARAHIN_DEV_METRICS
+static portMUX_TYPE s_dev_perf_mux = portMUX_INITIALIZER_UNLOCKED;
+static uint32_t s_dev_ble_frames = 0U;
+static uint32_t s_dev_draw_frames = 0U;
+static uint64_t s_dev_draw_us_acc = 0U;
+#endif
+
 static lv_point_precise_t s_route_pts[ARAHIN_MAX_VECTOR_POINTS];
+
+#define HUD_ROUTE_SEG_MAX 160U
+
+typedef struct {
+    int16_t x0, y0, x1, y1;
+    int16_t min_y, max_y;
+    uint8_t width;
+    lv_opa_t opa;
+} hud_route_seg_t;
+
+static hud_route_seg_t s_route_segs[HUD_ROUTE_SEG_MAX];
+static uint16_t s_route_seg_count = 0U;
 static lv_point_precise_t s_branch_pts[ARAHIN_MAX_INTERSECTIONS][2];
 static lv_point_precise_t s_maneuver_pts[10];
 static lv_point_precise_t s_maneuver_pts2[6];
@@ -634,8 +657,6 @@ static void ghost_draw_event_cb(lv_event_t *e)
 }
 
 typedef struct {
-    lv_layer_t *layer;
-    lv_draw_line_dsc_t *dsc;
     int32_t road_w;
     int32_t rider_y;
     int32_t horizon_y;
@@ -643,15 +664,19 @@ typedef struct {
     int32_t inner_r_sq;
     int32_t outer_r_sq;
     int32_t fade_span_sq;
-} route_draw_ctx_t;
+} route_cache_ctx_t;
 
-static inline void route_draw_seg(const route_draw_ctx_t *ctx,
-                                  int32_t x0,
-                                  int32_t y0,
-                                  int32_t x1,
-                                  int32_t y1,
-                                  bool is_tail)
+static inline void append_route_seg(const route_cache_ctx_t *ctx,
+                                    int32_t x0,
+                                    int32_t y0,
+                                    int32_t x1,
+                                    int32_t y1,
+                                    bool is_tail)
 {
+    if (s_route_seg_count >= HUD_ROUTE_SEG_MAX) {
+        return;
+    }
+
     int32_t mx = (x0 + x1) / 2;
     int32_t my = (y0 + y1) / 2;
     int32_t dx = mx - HUD_CX;
@@ -666,20 +691,20 @@ static inline void route_draw_seg(const route_draw_ctx_t *ctx,
     } else {
         int32_t rem = ctx->outer_r_sq - dist_sq;
         int32_t a = (rem * 255) / ctx->fade_span_sq;
-        if (a < 6) {
+        if (a < 10) {
             return;
         }
         opa = (lv_opa_t)a;
     }
 
     opa = apply_3d_horizon_fade(opa, my, ctx->horizon_y);
-    if (opa < 6) {
+    if (opa < 10) {
         return;
     }
 
     if (is_tail) {
         opa = apply_tail_fade(opa, my, ctx->rider_y);
-        if (opa < 6) {
+        if (opa < 10) {
             return;
         }
     }
@@ -699,27 +724,28 @@ static inline void route_draw_seg(const route_draw_ctx_t *ctx,
         }
     }
 
-    ctx->dsc->p1.x = (lv_value_precise_t)x0;
-    ctx->dsc->p1.y = (lv_value_precise_t)y0;
-    ctx->dsc->p2.x = (lv_value_precise_t)x1;
-    ctx->dsc->p2.y = (lv_value_precise_t)y1;
-    ctx->dsc->width = seg_w;
-    ctx->dsc->opa = opa;
-    lv_draw_line(ctx->layer, ctx->dsc);
+    hud_route_seg_t *seg = &s_route_segs[s_route_seg_count++];
+    seg->x0 = (int16_t)x0;
+    seg->y0 = (int16_t)y0;
+    seg->x1 = (int16_t)x1;
+    seg->y1 = (int16_t)y1;
+    int32_t pad = seg_w + 2;
+    int32_t y_lo = (y0 < y1) ? y0 : y1;
+    int32_t y_hi = (y0 > y1) ? y0 : y1;
+    seg->min_y = (int16_t)(y_lo - pad);
+    seg->max_y = (int16_t)(y_hi + pad);
+    seg->width = (uint8_t)seg_w;
+    seg->opa = opa;
 }
 
-static void route_draw_event_cb(lv_event_t *e)
+/** Pre-compute drawable route segments with 3D taper and fade once per route/view update. */
+static void rebuild_route_draw_cache_locked(void)
 {
+    s_route_seg_count = 0U;
     if (s_route_count < 2U) {
         return;
     }
 
-    lv_layer_t *layer = lv_event_get_layer(e);
-    if (layer == NULL) {
-        return;
-    }
-
-    const hud_theme_palette_t *t = &s_themes[s_theme_idx];
     int32_t road_w = get_scaled_road_width();
     int32_t rider_y = (HUD_H * (int32_t)s_rider_y_240) / 240;
     int32_t horizon_y = s_horizon_y;
@@ -736,16 +762,7 @@ static void route_draw_event_cb(lv_event_t *e)
         fade_span_sq = 1;
     }
 
-    lv_draw_line_dsc_t dsc;
-    lv_draw_line_dsc_init(&dsc);
-    dsc.color = lv_color_hex(t->route_hex);
-    dsc.width = road_w;
-    dsc.round_start = 1;
-    dsc.round_end = 1;
-
-    route_draw_ctx_t ctx = {
-        .layer = layer,
-        .dsc = &dsc,
+    route_cache_ctx_t ctx = {
         .road_w = road_w,
         .rider_y = rider_y,
         .horizon_y = horizon_y,
@@ -755,22 +772,15 @@ static void route_draw_event_cb(lv_event_t *e)
         .fade_span_sq = fade_span_sq,
     };
 
-    int32_t clip_y1 = layer->_clip_area.y1 - road_w - 2;
-    int32_t clip_y2 = layer->_clip_area.y2 + road_w + 2;
     int32_t tail_start = rider_y + (HUD_H * 12) / 100;
     int32_t horizon_fade_end = horizon_y + ((HUD_H * 16) / 100);
-
     uint8_t n = (s_route_count > ARAHIN_MAX_VECTOR_POINTS) ? ARAHIN_MAX_VECTOR_POINTS : s_route_count;
-    int64_t draw_t0 = esp_timer_get_time();
+
     for (uint8_t i = 0U; i < (uint8_t)(n - 1U); i++) {
         int32_t x0 = (int32_t)s_route_pts[i].x;
         int32_t y0 = (int32_t)s_route_pts[i].y;
         int32_t x1 = (int32_t)s_route_pts[i + 1U].x;
         int32_t y1 = (int32_t)s_route_pts[i + 1U].y;
-
-        if ((y0 < clip_y1 && y1 < clip_y1) || (y0 > clip_y2 && y1 > clip_y2)) {
-            continue;
-        }
 
         bool in_tail = s_is_3d && s_tilt_deg > 0U && (y0 > tail_start || y1 > tail_start);
         bool in_horizon = s_is_3d && s_tilt_deg > 0U && (y0 < horizon_fade_end || y1 < horizon_fade_end);
@@ -783,24 +793,62 @@ static void route_draw_event_cb(lv_event_t *e)
                 int32_t sy0 = y0 + ((y1 - y0) * s) / k_sub_steps;
                 int32_t sx1 = x0 + ((x1 - x0) * (s + 1)) / k_sub_steps;
                 int32_t sy1 = y0 + ((y1 - y0) * (s + 1)) / k_sub_steps;
-                if ((sy0 < clip_y1 && sy1 < clip_y1) || (sy0 > clip_y2 && sy1 > clip_y2)) {
-                    continue;
-                }
-                dsc.round_start = (i == 0U && s == 0) ? 1 : 0;
-                dsc.round_end = (s == (k_sub_steps - 1)) ? 1 : 0;
-                route_draw_seg(&ctx, sx0, sy0, sx1, sy1, in_tail);
+                append_route_seg(&ctx, sx0, sy0, sx1, sy1, in_tail);
             }
         } else {
-            dsc.round_start = (i == 0U) ? 1 : 0;
-            dsc.round_end = 1;
-            route_draw_seg(&ctx, x0, y0, x1, y1, false);
+            append_route_seg(&ctx, x0, y0, x1, y1, false);
         }
+    }
+}
+
+static void route_draw_event_cb(lv_event_t *e)
+{
+    if (s_route_seg_count == 0U) {
+        return;
+    }
+
+    lv_layer_t *layer = lv_event_get_layer(e);
+    if (layer == NULL) {
+        return;
+    }
+
+    const hud_theme_palette_t *t = &s_themes[s_theme_idx];
+    lv_draw_line_dsc_t line_dsc;
+    lv_draw_line_dsc_init(&line_dsc);
+    line_dsc.color = lv_color_hex(t->route_hex);
+    line_dsc.round_end = 1;
+
+    int32_t clip_y1 = layer->_clip_area.y1;
+    int32_t clip_y2 = layer->_clip_area.y2;
+
+    int64_t draw_t0 = esp_timer_get_time();
+    for (uint16_t i = 0U; i < s_route_seg_count; i++) {
+        const hud_route_seg_t *seg = &s_route_segs[i];
+        if ((int32_t)seg->max_y < clip_y1 || (int32_t)seg->min_y > clip_y2) {
+            continue;
+        }
+        line_dsc.p1.x = (lv_value_precise_t)seg->x0;
+        line_dsc.p1.y = (lv_value_precise_t)seg->y0;
+        line_dsc.p2.x = (lv_value_precise_t)seg->x1;
+        line_dsc.p2.y = (lv_value_precise_t)seg->y1;
+        line_dsc.width = seg->width;
+        line_dsc.opa = seg->opa;
+        line_dsc.round_start = (i == 0U) ? 1 : 0;
+        lv_draw_line(layer, &line_dsc);
     }
     int64_t draw_dt = esp_timer_get_time() - draw_t0;
     if (draw_dt > 0) {
         s_perf_draw_us_acc += (uint64_t)draw_dt;
     }
     s_perf_draw_frames++;
+#ifdef CONFIG_ARAHIN_DEV_METRICS
+    taskENTER_CRITICAL(&s_dev_perf_mux);
+    if (draw_dt > 0) {
+        s_dev_draw_us_acc += (uint64_t)draw_dt;
+    }
+    s_dev_draw_frames++;
+    taskEXIT_CRITICAL(&s_dev_perf_mux);
+#endif
 }
 
 static float draw_angled_dashed_seg(lv_layer_t *layer,
@@ -869,6 +917,10 @@ static void compass_draw_event_cb(lv_event_t *e)
     if (layer == NULL) {
         return;
     }
+
+#ifdef CONFIG_ARAHIN_DEV_METRICS
+    int64_t dev_draw_t0 = esp_timer_get_time();
+#endif
 
     /* 1. Recorded breadcrumb trail (sky-blue true angled dashes + age & horizon fade, zero overlap) */
     if (s_route_count >= 2U) {
@@ -1099,6 +1151,16 @@ static void compass_draw_event_cb(lv_event_t *e)
     tri_dsc.p[2].x = (lv_value_precise_t)lroundf(px - (sin_a * base_back) - (cos_a * half_w));
     tri_dsc.p[2].y = (lv_value_precise_t)lroundf(py + (cos_a * base_back) - (sin_a * half_w));
     lv_draw_triangle(layer, &tri_dsc);
+
+#ifdef CONFIG_ARAHIN_DEV_METRICS
+    int64_t dev_draw_dt = esp_timer_get_time() - dev_draw_t0;
+    taskENTER_CRITICAL(&s_dev_perf_mux);
+    if (dev_draw_dt > 0) {
+        s_dev_draw_us_acc += (uint64_t)dev_draw_dt;
+    }
+    s_dev_draw_frames++;
+    taskEXIT_CRITICAL(&s_dev_perf_mux);
+#endif
 }
 
 static inline float wrap_signed_deg(float deg)
@@ -2486,6 +2548,8 @@ esp_err_t hud_ui_init(lv_display_t *disp)
     s_tilt_deg = 45U;
     s_heading_deg = 0U;
     s_disp_heading_deg = 0.0f;
+    s_route_count = 0U;
+    s_route_seg_count = 0U;
     s_has_prev_route_bbox = false;
     s_has_prev_ghost_bbox = false;
     s_has_prev_compass_ray_bbox = false;
@@ -2566,6 +2630,7 @@ void hud_ui_set_ble_connected(bool connected)
         }
     } else {
         s_route_count = 0U;
+        s_route_seg_count = 0U;
         s_has_prev_route_bbox = false;
         if (s_route_overlay != NULL) {
             lv_obj_invalidate(s_route_overlay);
@@ -2609,6 +2674,11 @@ void hud_ui_update_nav(const arahin_nav_state_t *nav)
     }
 
     s_perf_ble_frames++;
+#ifdef CONFIG_ARAHIN_DEV_METRICS
+    taskENTER_CRITICAL(&s_dev_perf_mux);
+    s_dev_ble_frames++;
+    taskEXIT_CRITICAL(&s_dev_perf_mux);
+#endif
     int32_t bbox_pad = get_scaled_road_width() + 4;
 
     /* 1. Ghost road branches (drawn UNDER main route polyline with smooth tip fade) */
@@ -2699,9 +2769,11 @@ void hud_ui_update_nav(const arahin_nav_state_t *nav)
     s_route_count = next_route_count;
     if (route_dirty) {
         if (s_nav_mode == ARAHIN_NAV_MODE_COMPASS) {
+            s_route_seg_count = 0U;
             invalidate_overlay_bbox(s_compass_overlay, &s_prev_route_bbox, &s_has_prev_route_bbox,
                                     &curr_route_bbox, has_curr_route);
         } else {
+            rebuild_route_draw_cache_locked();
             invalidate_overlay_bbox(s_route_overlay, &s_prev_route_bbox, &s_has_prev_route_bbox,
                                     &curr_route_bbox, has_curr_route);
         }
@@ -2885,6 +2957,7 @@ void hud_ui_set_nav_mode(uint8_t nav_mode, uint16_t dest_bearing_deg, uint16_t d
             refresh_status_pill_locked();
         }
         if (mode_changed) {
+            s_route_seg_count = 0U;
             if (s_route_overlay != NULL) {
                 lv_obj_add_flag(s_route_overlay, LV_OBJ_FLAG_HIDDEN);
             }
@@ -2922,6 +2995,7 @@ void hud_ui_set_nav_mode(uint8_t nav_mode, uint16_t dest_bearing_deg, uint16_t d
             lv_obj_remove_flag(s_ghost_overlay, LV_OBJ_FLAG_HIDDEN);
         }
         if (mode_changed) {
+            rebuild_route_draw_cache_locked();
             set_standby_dock_locked();
         }
     }
@@ -2993,6 +3067,9 @@ void hud_ui_set_road_width(uint8_t width_px)
     }
 
     s_road_width_base = width_px;
+    if (s_nav_mode == ARAHIN_NAV_MODE_ROUTE) {
+        rebuild_route_draw_cache_locked();
+    }
     apply_theme_locked();
 
     lvgl_port_unlock();
@@ -3050,6 +3127,9 @@ void hud_ui_set_view(uint8_t rider_y_240, uint8_t arrow_size_px, bool show_tbt, 
 
     if (rider_y_changed || is_3d_changed || tilt_changed) {
         update_tilt_metrics_locked();
+        if (s_nav_mode == ARAHIN_NAV_MODE_ROUTE) {
+            rebuild_route_draw_cache_locked();
+        }
         if (s_bg_overlay != NULL) {
             lv_obj_invalidate(s_bg_overlay);
         }
@@ -3111,7 +3191,7 @@ void hud_ui_set_view(uint8_t rider_y_240, uint8_t arrow_size_px, bool show_tbt, 
     if ((ghost_changed || is_3d_changed || tilt_changed) && s_ghost_overlay != NULL) {
         lv_obj_invalidate(s_ghost_overlay);
     }
-    if ((is_3d_changed || tilt_changed) && s_route_overlay != NULL) {
+    if ((rider_y_changed || is_3d_changed || tilt_changed) && s_route_overlay != NULL) {
         lv_obj_invalidate(s_route_overlay);
     }
     if (s_nav_mode != ARAHIN_NAV_MODE_COMPASS) {
@@ -3371,3 +3451,33 @@ void hud_ui_set_dimmed(bool dimmed)
 
     lvgl_port_unlock();
 }
+
+#ifdef CONFIG_ARAHIN_DEV_METRICS
+void hud_ui_take_perf_metrics(uint32_t *out_ble_frames, uint32_t *out_draw_frames, uint32_t *out_draw_cb_us_avg)
+{
+    uint32_t ble_frames;
+    uint32_t draw_frames;
+    uint64_t draw_us_acc;
+
+    taskENTER_CRITICAL(&s_dev_perf_mux);
+    ble_frames = s_dev_ble_frames;
+    draw_frames = s_dev_draw_frames;
+    draw_us_acc = s_dev_draw_us_acc;
+    s_dev_ble_frames = 0U;
+    s_dev_draw_frames = 0U;
+    s_dev_draw_us_acc = 0U;
+    taskEXIT_CRITICAL(&s_dev_perf_mux);
+
+    if (out_ble_frames != NULL) {
+        *out_ble_frames = ble_frames;
+    }
+    if (out_draw_frames != NULL) {
+        *out_draw_frames = draw_frames;
+    }
+    if (out_draw_cb_us_avg != NULL) {
+        *out_draw_cb_us_avg = (draw_frames > 0U)
+            ? (uint32_t)(draw_us_acc / (uint64_t)draw_frames)
+            : 0U;
+    }
+}
+#endif

@@ -1,6 +1,7 @@
 idf_component_register(
     SRCS
         "main.c"
+        "dev_metrics.c"
     INCLUDE_DIRS
         "."
     REQUIRES
@@ -17,4 +18,6 @@ idf_component_register(
         esp_common
     PRIV_REQUIRES
         log
+        esp_driver_usb_serial_jtag
+        esp_timer
 )

@@ -7,6 +7,11 @@
 #include "esp_lcd_panel_ops.h"
 #include "esp_lcd_panel_vendor.h"
 #include "esp_log.h"
+#ifdef CONFIG_ARAHIN_DEV_METRICS
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#endif
 
 #if BOARD_DISPLAY_CONTROLLER == BOARD_DISP_CTRL_CO5300
 #include "esp_lcd_sh8601.h"
@@ -42,6 +47,57 @@ static uint8_t s_brightness_pct = 50;
 static uint8_t s_saved_brightness_pct = 50;
 static bool s_sleeping = false;
 static uint8_t s_rotation_idx = (BOARD_DISPLAY_ROTATION / 90) & 0x03U;
+
+#ifdef CONFIG_ARAHIN_DEV_METRICS
+static portMUX_TYPE s_flush_mux = portMUX_INITIALIZER_UNLOCKED;
+static int64_t s_flush_t0 = 0;
+static int64_t s_flush_wait_t0 = 0;
+static uint64_t s_flush_us_acc = 0U;
+static uint32_t s_flush_count = 0U;
+static uint32_t s_dev_frame_count = 0U;
+
+static void flush_perf_event_cb(lv_event_t *e)
+{
+    switch (lv_event_get_code(e)) {
+    case LV_EVENT_FLUSH_START:
+        s_flush_t0 = esp_timer_get_time();
+        break;
+    case LV_EVENT_FLUSH_FINISH:
+        if (s_flush_t0 > 0) {
+            int64_t dt = esp_timer_get_time() - s_flush_t0;
+            s_flush_t0 = 0;
+            taskENTER_CRITICAL(&s_flush_mux);
+            if (dt > 0) {
+                s_flush_us_acc += (uint64_t)dt;
+            }
+            s_flush_count++;
+            taskEXIT_CRITICAL(&s_flush_mux);
+        }
+        break;
+    case LV_EVENT_FLUSH_WAIT_START:
+        s_flush_wait_t0 = esp_timer_get_time();
+        break;
+    case LV_EVENT_FLUSH_WAIT_FINISH:
+        if (s_flush_wait_t0 > 0) {
+            int64_t dt = esp_timer_get_time() - s_flush_wait_t0;
+            s_flush_wait_t0 = 0;
+            if (dt > 0) {
+                taskENTER_CRITICAL(&s_flush_mux);
+                s_flush_us_acc += (uint64_t)dt;
+                taskEXIT_CRITICAL(&s_flush_mux);
+            }
+        }
+        break;
+    case LV_EVENT_REFR_READY:
+        taskENTER_CRITICAL(&s_flush_mux);
+        s_dev_frame_count++;
+        taskEXIT_CRITICAL(&s_flush_mux);
+        break;
+    default:
+        break;
+    }
+}
+#endif
 
 #if BOARD_DISPLAY_CONTROLLER == BOARD_DISP_CTRL_CO5300
 static const sh8601_lcd_init_cmd_t s_co5300_init_cmds[] = {
@@ -347,6 +403,14 @@ esp_err_t display_hal_init(void)
         return ESP_FAIL;
     }
 
+#ifdef CONFIG_ARAHIN_DEV_METRICS
+    lv_display_add_event_cb(s_lv_disp, flush_perf_event_cb, LV_EVENT_FLUSH_START, NULL);
+    lv_display_add_event_cb(s_lv_disp, flush_perf_event_cb, LV_EVENT_FLUSH_FINISH, NULL);
+    lv_display_add_event_cb(s_lv_disp, flush_perf_event_cb, LV_EVENT_FLUSH_WAIT_START, NULL);
+    lv_display_add_event_cb(s_lv_disp, flush_perf_event_cb, LV_EVENT_FLUSH_WAIT_FINISH, NULL);
+    lv_display_add_event_cb(s_lv_disp, flush_perf_event_cb, LV_EVENT_REFR_READY, NULL);
+#endif
+
 #if BOARD_DISPLAY_CONTROLLER == BOARD_DISP_CTRL_CO5300
 #if LVGL_VERSION_MAJOR >= 9
     lv_display_add_event_cb(s_lv_disp, co5300_rounder_event_cb, LV_EVENT_INVALIDATE_AREA, NULL);
@@ -485,3 +549,32 @@ uint8_t display_hal_get_rotation(void)
 {
     return s_rotation_idx;
 }
+
+#ifdef CONFIG_ARAHIN_DEV_METRICS
+uint32_t display_hal_take_flush_us_avg(void)
+{
+    uint32_t count;
+    uint64_t us_acc;
+
+    taskENTER_CRITICAL(&s_flush_mux);
+    count = s_flush_count;
+    us_acc = s_flush_us_acc;
+    s_flush_count = 0U;
+    s_flush_us_acc = 0U;
+    taskEXIT_CRITICAL(&s_flush_mux);
+
+    return (count > 0U) ? (uint32_t)(us_acc / (uint64_t)count) : 0U;
+}
+
+uint32_t display_hal_take_frame_count(void)
+{
+    uint32_t count;
+
+    taskENTER_CRITICAL(&s_flush_mux);
+    count = s_dev_frame_count;
+    s_dev_frame_count = 0U;
+    taskEXIT_CRITICAL(&s_flush_mux);
+
+    return count;
+}
+#endif

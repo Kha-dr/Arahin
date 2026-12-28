@@ -82,6 +82,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="Copy boards.json, merged 0x0 factory binary, OTA binary, and ota_manifest.json to ../../static/firmware/",
     )
+    parser.add_argument(
+        "--dev-metrics",
+        action="store_true",
+        help="Enable CONFIG_ARAHIN_DEV_METRICS via sdkconfig.dev_metrics (dev builds only)",
+    )
     return parser.parse_args(argv)
 
 
@@ -363,6 +368,12 @@ def main(argv: list[str] | None = None) -> int:
     defaults_file = firmware_dir / "sdkconfig.defaults"
     local_defaults = firmware_dir / "sdkconfig.local"
     defaults_files = [defaults_file]
+    if args.dev_metrics:
+        dev_metrics_defaults = firmware_dir / "sdkconfig.dev_metrics"
+        if not dev_metrics_defaults.is_file():
+            raise FileNotFoundError(f"Dev metrics defaults file not found: {dev_metrics_defaults}")
+        defaults_files.append(dev_metrics_defaults)
+        print("[package_firmware] Dev metrics enabled (CONFIG_ARAHIN_DEV_METRICS=y)")
     if local_defaults.is_file():
         defaults_files.append(local_defaults)
     defaults_arg = ";".join(str(f.resolve()) for f in defaults_files)
@@ -392,6 +403,8 @@ def main(argv: list[str] | None = None) -> int:
 
         board_id_file = target_build_dir / ".board_id"
         config_signature = f"{board_id} {extra_idf_args}".strip()
+        if args.dev_metrics:
+            config_signature = f"{config_signature} dev_metrics=1"
 
         if args.clean:
             print(f"[package_firmware] Cleaning build directory: {target_build_dir}")
@@ -409,6 +422,8 @@ def main(argv: list[str] | None = None) -> int:
                 cache_file = target_build_dir / "CMakeCache.txt"
                 if cache_file.is_file():
                     cache_file.unlink()
+                if target_sdkconfig.is_file():
+                    target_sdkconfig.unlink()
 
         cmd_build = ["idf.py", "-B", str(target_build_dir)] + config_args + extra_args_list + ["build"]
         print(f"[package_firmware] Running: {' '.join(cmd_build)}")

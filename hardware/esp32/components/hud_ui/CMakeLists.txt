@@ -18,5 +18,6 @@ idf_component_register(
         esp_lvgl_port
         esp_common
     PRIV_REQUIRES
+        freertos
         log
 )

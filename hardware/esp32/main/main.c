@@ -4,6 +4,7 @@
 
 #include "ble_arahin.h"
 #include "board_config.h"
+#include "dev_metrics.h"
 #include "display_hal.h"
 #include "esp_err.h"
 #include "esp_log.h"
@@ -560,6 +561,9 @@ void app_main(void)
 
     ESP_LOGI(TAG, "Arahin firmware ready (%s, wake=%d)",
              BOARD_NAME, (int)power_mgr_get_wakeup_cause());
+
+    /* 10. Optional dev telemetry over USB Serial/JTAG (no-op unless CONFIG_ARAHIN_DEV_METRICS) */
+    dev_metrics_init();
 
     TickType_t last_telemetry_tick = xTaskGetTickCount();
     s_last_activity_tick = last_telemetry_tick;

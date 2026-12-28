@@ -12,6 +12,7 @@ import { BlePacketProtocol } from '../engine/BlePacketProtocol';
 import { GeoMath } from '../engine/GeoMath';
 import { GpxParser } from '../engine/GpxParser';
 import { offlineStorageService } from '../services/OfflineStorageService';
+import { recordGpsTick, recordSpatialCalc } from '../services/LabMetricsStore';
 
 // Engine singletons
 export const mathEngine = new SpatialTransformationEngine();
@@ -161,8 +162,16 @@ export const telemetry = writable<TelemetryData>({
 });
 
 // Subscribe telemetry service to update the Svelte store
+let isInitialTelemetryEmit = true;
 telemetryService.subscribe((data) => {
   telemetry.set(data);
+  if (isInitialTelemetryEmit) {
+    isInitialTelemetryEmit = false;
+    return;
+  }
+  if (data.currentLocation) {
+    recordGpsTick();
+  }
 });
 
 // Active Route
@@ -452,6 +461,7 @@ export const spatialResult = derived(
 
     let effectiveLocation = $telemetry.currentLocation;
     let effectiveHeading = $telemetry.heading;
+    const calcStartMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
 
     if ($lookAheadOffset > 0) {
       let nearestIdx = 0;
@@ -471,13 +481,15 @@ export const spatialResult = derived(
       }
     }
 
-    return mathEngine.transform(
+    const result = mathEngine.transform(
       effectiveLocation,
       $currentRoute.points,
       effectiveHeading,
       $hudConfig,
       $currentRoute.intersections
     );
+    recordSpatialCalc((typeof performance !== 'undefined' ? performance.now() : Date.now()) - calcStartMs);
+    return result;
   }
 );
 
