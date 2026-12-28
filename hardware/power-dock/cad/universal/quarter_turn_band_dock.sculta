@@ -1,0 +1,91 @@
+# Ultra-Minimal Garmin-Style Quarter-Turn O-Ring / Band Handlebar Dock
+# Inspired by Garmin 010-13013-10: 4-hook O-ring saddle mount for 22-28.6 mm bars/stems.
+# Mechanical bayonet carries shock/vibration; center 2-pin pogo supplies 5V/GND when locked.
+units("mm")
+
+# Core receiver puck parameters (mm)
+od_cup = 33.5
+h_cup = 8.5
+id_cavity = 30.2      # inner locking cavity ID
+h_cavity = 2.3        # inner locking cavity height (z = 5.2..7.5)
+id_ring = 22.6        # top retaining ring bore ID
+h_ring = 1.0          # top retaining ring thickness (z = 7.5..8.5)
+w_entry = 8.4         # opposing entry slot width at 0/180 deg (along X)
+
+# Center pogo pocket (oriented 90 deg from entry slots -> long axis along Y)
+pogo_l = 11.5
+pogo_w = 5.0
+pogo_d = 2.2
+cable_exit_d = 3.8
+
+# Underside handlebar saddle & 4 curved Garmin-style crescent O-ring ears (45/135/225/315 deg)
+r_saddle = 13.0       # R = 13.0 mm concave trough along X (fits 22-28.6 mm bars)
+d_saddle = 2.4        # trough depth (leaves solid 0.5 mm floor under pogo pocket)
+
+_z_cav_bot = h_cup - h_ring - h_cavity    # 5.2 mm locking cavity floor
+
+# 1. Core receiver housing (z = 0..8.5) + internal locking cavity + retaining ring + entry slots
+_cup_body = cyl(od_cup * 0.5, h_cup, segs=96, z0=0) | bevel("top_rim", 0.4, segs=1)
+_locking_cav = cyl(id_cavity * 0.5, h_cavity, segs=96, z0=_z_cav_bot)
+_ring_bore = cyl(id_ring * 0.5, h_ring + 1.0, segs=64, z0=h_cup - h_ring - 0.5)
+_entry_slots = box(id_cavity + 0.6, w_entry, h_ring + 1.0, at=(0, 0, h_cup - h_ring * 0.5))
+
+# 2. Flat locking cavity floor (3.3 mm below top -> +0.30 mm clearance under 3.0 mm male bayonet)
+_pogo_pocket = box(pogo_w, pogo_l, pogo_d + 0.5, at=(0, 0, _z_cav_bot - pogo_d + (pogo_d + 0.5) * 0.5))
+_cable_exit = (
+    cyl(cable_exit_d * 0.5, od_cup * 0.5 - 2.0, segs=32, z0=4.5)
+    | rot(90, 0, 0)
+    | move(0, 0, _z_cav_bot - cable_exit_d * 0.5)
+)
+
+# 3. Underside concave handlebar saddle trough (axis along X)
+_saddle_cut = (
+    cyl(r_saddle, od_cup + 4.0, segs=64, z0=-(od_cup * 0.5 + 2.0))
+    | rot(0, 90, 0)
+    | move(0, 0, -(r_saddle - d_saddle))
+)
+
+# 4. Four straight 45-deg radial lugs (9.5 mm wide x 6.5 mm tall, outer r = 22.5 mm)
+# Pre-filleted 1.6 mm outer tips + 3.0 mm concave root fillets where each arm meets the 33.5 mm housing,
+# with a 3.2 mm wide x 2.7 mm deep filleted O-ring groove across each arm (3.8 mm solid floor).
+def _rot2d(pts, deg) = (
+    [(p[0] * cos(deg * pi / 180.0) - p[1] * sin(deg * pi / 180.0), p[0] * sin(deg * pi / 180.0) + p[1] * cos(deg * pi / 180.0)) for p in pts]
+)
+
+_arm_tip_2d = rect2d(8.5, 9.5, at=(18.25, 0)) | fillet2d(1.6, segs=6)
+# Exact R=3.0 mm concave root fillets tangent to housing (R=16.75) and arm side (y=+/-4.75):
+# yc = 4.75 + 3.0 = 7.75, xc = sqrt((16.75 + 3.0)^2 - 7.75^2) = 18.166
+_arm_2d = _arm_tip_2d | union2d(rect2d(5.2, 15.5, at=(15.566, 0)))
+_lugs_collar_2d = (
+    circle2d(od_cup * 0.5 + 0.02, segs=96)
+    | union2d(_rot2d(_arm_2d, 45.0))
+    | union2d(_rot2d(_arm_2d, 135.0))
+    | union2d(_rot2d(_arm_2d, 225.0))
+    | union2d(_rot2d(_arm_2d, 315.0))
+)
+_root_fillet_pair = (
+    cyl(3.0, 9.0, segs=36, at=(18.166, 7.75, 3.0))
+    | add(cyl(3.0, 9.0, segs=36, at=(18.166, -7.75, 3.0)))
+)
+_root_fillets = [_root_fillet_pair | rot(0, 0, ang) for ang in [45.0, 135.0, 225.0, 315.0]]
+_lugs_collar_3d = (_lugs_collar_2d | extrude2d(-0.5, 6.5)) | cut(_root_fillets)
+
+# Filleted 3.2 mm wide x 2.7 mm deep O-ring groove across each straight arm (z = 3.8..6.5)
+_arm_groove_2d = fillet2d([(16.3, 7.0), (16.72, 3.8), (19.65, 3.8), (20.05, 7.0)], r=1.0, segs=6)
+_arm_groove_proto = _arm_groove_2d | extrude2d(-8.5, 8.5, plane="xz")
+_arm_grooves = [_arm_groove_proto | rot(0, 0, ang) for ang in [45.0, 135.0, 225.0, 315.0]]
+_z0_trim = box(60.0, 60.0, 4.0, at=(0, 0, -2.0))
+
+quarter_turn_band_dock = (
+    _cup_body
+    | add(_lugs_collar_3d)
+    | cut(_z0_trim)
+    | cut(_arm_grooves)
+    | cut(_locking_cav)
+    | cut(_ring_bore)
+    | cut(_entry_slots)
+    | cut(_pogo_pocket)
+    | cut(_cable_exit)
+    | cut(_saddle_cut)
+    | mat("asa_black", color=(0.14, 0.15, 0.17), roughness=0.42)
+)

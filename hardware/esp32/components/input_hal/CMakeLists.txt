@@ -1,6 +1,8 @@
 idf_component_register(
     SRCS
         "input_hal.c"
+        "input_button.c"
+        "input_touch.c"
     INCLUDE_DIRS
         "include"
     REQUIRES

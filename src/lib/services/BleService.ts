@@ -56,6 +56,7 @@ export interface BleDeviceInfo {
   name: string;
   batteryLevel?: number;
   hardware?: HardwareDisplayDescriptor;
+  supportsCombined?: boolean;
 }
 
 export interface BleMetrics {
@@ -176,13 +177,31 @@ export class BleService {
   private reconnectAttempts = 0;
   private maxReconnectAttempts = 5;
   private reconnectTimer: any = null;
+  private boundGattDisconnectedListener = () => {
+    void this.handleGattDisconnected();
+  };
 
-  // Concurrency guard + 20Hz BLE TX pacing (prevents Windows BLE kernel TX queue backlog)
+  // Shared device-level GATT write queue + 20Hz BLE TX pacing
+  private gattWriteQueue: Promise<unknown> = Promise.resolve();
   private isWriting = false;
   private pendingCombinedFrame: Uint8Array | null = null;
   private lastBleTxTime = 0;
   private bleTxTimer: ReturnType<typeof setTimeout> | null = null;
   private minTxIntervalMs = 50;
+
+  // Throttled metrics publication (exact internal counters, ~250ms store publish)
+  private internalPacketsSent = 0;
+  private internalBytesSent = 0;
+  private internalLastPacketTime: number | null = null;
+  private lastMetricsPublishTime = 0;
+  private metricsPublishTimer: ReturnType<typeof setTimeout> | null = null;
+  private static readonly METRICS_THROTTLE_MS = 250;
+
+  private enqueueGattWrite<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.gattWriteQueue.then(fn, fn);
+    this.gattWriteQueue = run.catch(() => {});
+    return run;
+  }
 
   setRefreshHz(hz: number): void {
     const clamped = Math.min(30, Math.max(5, Number.isFinite(hz) ? hz : 20));
@@ -244,8 +263,12 @@ export class BleService {
         optionalServices: [BLE_GATT_UUIDS.SERVICE, 'battery_service']
       });
 
+      if (this.device && this.device !== device) {
+        this.device.removeEventListener('gattserverdisconnected', this.boundGattDisconnectedListener);
+      }
       this.device = device;
-      this.device.addEventListener('gattserverdisconnected', this.handleGattDisconnected.bind(this));
+      this.device.removeEventListener('gattserverdisconnected', this.boundGattDisconnectedListener);
+      this.device.addEventListener('gattserverdisconnected', this.boundGattDisconnectedListener);
 
       return await this.setupGattConnection();
     } catch (err: any) {
@@ -386,7 +409,8 @@ export class BleService {
         device: {
           id: this.device.id,
           name: this.device.name || 'Kilas Arahin',
-          hardware: hardwareDesc
+          hardware: hardwareDesc,
+          supportsCombined: this.combinedChar !== null
         },
         lastError: null
       });
@@ -435,7 +459,12 @@ export class BleService {
       this.reconnectAttempts++;
       const delay = Math.min(1000 * Math.pow(1.5, this.reconnectAttempts), 8000);
 
+      if (this.reconnectTimer) {
+        clearTimeout(this.reconnectTimer);
+        this.reconnectTimer = null;
+      }
       this.reconnectTimer = setTimeout(async () => {
+        this.reconnectTimer = null;
         const success = await this.setupGattConnection();
         if (!success && !this.isIntentionalDisconnect) {
           this.handleGattDisconnected();
@@ -503,13 +532,18 @@ export class BleService {
         ? { ...initialOtaState, phase: 'done', percent: 100 }
         : { ...initialOtaState }
     );
+    if (this.metricsPublishTimer) {
+      this.flushTransmissionMetrics();
+    }
     if (this.bleTxTimer) {
       clearTimeout(this.bleTxTimer);
       this.bleTxTimer = null;
     }
     this.isWriting = false;
     this.pendingCombinedFrame = null;
+    this.pendingCombinedForce = false;
     this.pendingSeparate = null;
+    this.pendingSeparateForce = false;
     this.lastSentCombined = null;
     this.lastSentVector = null;
     this.lastSentIntersections = null;
@@ -547,12 +581,17 @@ export class BleService {
 
   private static readonly TBT_STRUCTURAL_MASK = 0x8D; // FULL_SYNC | HAS_ROAD_NAME | HAS_LANES | HAS_OPCODE
 
+  private static isTbtClear(tbt: Uint8Array): boolean {
+    return tbt.length === 1 && tbt[0] === 0x00;
+  }
+
   private static mergePendingTbt(prevTbt: Uint8Array | undefined, nextTbt: Uint8Array): Uint8Array {
     if (!prevTbt || prevTbt.length === 0) return nextTbt;
     if (!nextTbt || nextTbt.length === 0) return prevTbt;
-    const prevHasStructural = (prevTbt[0] & BleService.TBT_STRUCTURAL_MASK) !== 0;
-    const nextHasStructural = (nextTbt[0] & BleService.TBT_STRUCTURAL_MASK) !== 0;
-    if (prevHasStructural && !nextHasStructural) {
+    if (BleService.isTbtClear(nextTbt)) return nextTbt;
+    const prevStruct = prevTbt[0] & BleService.TBT_STRUCTURAL_MASK;
+    const nextStruct = nextTbt[0] & BleService.TBT_STRUCTURAL_MASK;
+    if (prevStruct !== 0 && (nextTbt[0] & 0x80) === 0 && (prevStruct & ~nextStruct) !== 0) {
       return prevTbt;
     }
     return nextTbt;
@@ -560,21 +599,29 @@ export class BleService {
 
   private static preserveStructuralTbtInCombined(prevFrame: Uint8Array | null, nextFrame: Uint8Array): Uint8Array {
     if (!prevFrame || prevFrame.length < 3 || nextFrame.length < 3) return nextFrame;
-    const prevLenA = prevFrame[0];
-    const prevLenB = prevFrame[1];
-    const prevLenC = prevFrame[2];
-    if (prevLenC === 0 || 3 + prevLenA + prevLenB + prevLenC > prevFrame.length) return nextFrame;
-    const prevTbt = prevFrame.subarray(3 + prevLenA + prevLenB, 3 + prevLenA + prevLenB + prevLenC);
-    if ((prevTbt[0] & BleService.TBT_STRUCTURAL_MASK) === 0) return nextFrame;
-
     const nextLenA = nextFrame[0];
     const nextLenB = nextFrame[1];
     const nextLenC = nextFrame[2];
     const nextTbt = (nextLenC > 0 && 3 + nextLenA + nextLenB + nextLenC <= nextFrame.length)
       ? nextFrame.subarray(3 + nextLenA + nextLenB, 3 + nextLenA + nextLenB + nextLenC)
       : new Uint8Array(0);
-    if (nextTbt.length > 0 && (nextTbt[0] & BleService.TBT_STRUCTURAL_MASK) !== 0) {
+    if (BleService.isTbtClear(nextTbt)) {
       return nextFrame;
+    }
+
+    const prevLenA = prevFrame[0];
+    const prevLenB = prevFrame[1];
+    const prevLenC = prevFrame[2];
+    if (prevLenC === 0 || 3 + prevLenA + prevLenB + prevLenC > prevFrame.length) return nextFrame;
+    const prevTbt = prevFrame.subarray(3 + prevLenA + prevLenB, 3 + prevLenA + prevLenB + prevLenC);
+    const prevStruct = prevTbt[0] & BleService.TBT_STRUCTURAL_MASK;
+    if (prevStruct === 0) return nextFrame;
+
+    if (nextTbt.length > 0) {
+      const nextStruct = nextTbt[0] & BleService.TBT_STRUCTURAL_MASK;
+      if ((nextTbt[0] & 0x80) !== 0 || (prevStruct & ~nextStruct) === 0) {
+        return nextFrame;
+      }
     }
 
     // Splice prevTbt into nextFrame so opcode/road_name/lanes are never dropped by 50ms throttling
@@ -588,16 +635,21 @@ export class BleService {
   }
 
   private lastSentCombined: Uint8Array | null = null;
+  private pendingCombinedForce = false;
 
   /**
    * Transmits a 1x Unified Combined Frame to the ESP32 HUD.
    * Utilizes a drop-oldest concurrency queue and byte-level deduplication so stationary/stopped state sends 0 packets.
    */
-  async sendCombinedFrame(frame: Uint8Array): Promise<boolean> {
+  async sendCombinedFrame(frame: Uint8Array, force = false): Promise<boolean> {
     if (this.isOtaActive || !this.server?.connected || !this.combinedChar) {
       return false;
     }
-    if (BleService.bytesEqual(this.lastSentCombined, frame)) {
+    if (force) {
+      this.lastSentCombined = null;
+      this.pendingCombinedFrame = null;
+      this.pendingCombinedForce = false;
+    } else if (BleService.bytesEqual(this.lastSentCombined, frame)) {
       return false;
     }
 
@@ -605,13 +657,16 @@ export class BleService {
     const elapsed = now - this.lastBleTxTime;
     if (this.isWriting || elapsed < this.minTxIntervalMs) {
       this.pendingCombinedFrame = BleService.preserveStructuralTbtInCombined(this.pendingCombinedFrame, frame);
+      this.pendingCombinedForce = this.pendingCombinedForce || force;
       if (!this.isWriting && !this.bleTxTimer) {
         const waitMs = Math.max(10, this.minTxIntervalMs - elapsed);
         this.bleTxTimer = setTimeout(() => {
           this.bleTxTimer = null;
           const next = this.pendingCombinedFrame;
+          const nextForce = this.pendingCombinedForce;
           this.pendingCombinedFrame = null;
-          if (next) this.sendCombinedFrame(next).catch(() => {});
+          this.pendingCombinedForce = false;
+          if (next) this.sendCombinedFrame(next, nextForce).catch(() => {});
         }, waitMs);
       }
       return true;
@@ -620,7 +675,12 @@ export class BleService {
     this.isWriting = true;
     this.lastBleTxTime = now;
     try {
-      const ok = await this.writeCharacteristicFast(this.combinedChar, frame);
+      const ok = await this.enqueueGattWrite(async () => {
+        if (this.isOtaActive || !this.server?.connected || !this.combinedChar) {
+          return false;
+        }
+        return await this.writeCharacteristicFast(this.combinedChar, frame);
+      });
       if (ok) {
         this.lastSentCombined = new Uint8Array(frame);
         this.recordTransmissionMetrics(frame.length);
@@ -632,8 +692,10 @@ export class BleService {
         this.bleTxTimer = setTimeout(() => {
           this.bleTxTimer = null;
           const next = this.pendingCombinedFrame;
+          const nextForce = this.pendingCombinedForce;
           this.pendingCombinedFrame = null;
-          if (next) this.sendCombinedFrame(next).catch(() => {});
+          this.pendingCombinedForce = false;
+          if (next) this.sendCombinedFrame(next, nextForce).catch(() => {});
         }, waitMs);
       }
       return ok;
@@ -644,6 +706,7 @@ export class BleService {
   }
 
   private pendingSeparate: { v: Uint8Array; i: Uint8Array; t: Uint8Array } | null = null;
+  private pendingSeparateForce = false;
   private lastSentVector: Uint8Array | null = null;
   private lastSentIntersections: Uint8Array | null = null;
 
@@ -654,10 +717,17 @@ export class BleService {
   async sendSeparatePackets(
     vectorBytes: Uint8Array,
     intersectionBytes: Uint8Array,
-    tbtBytes: Uint8Array
+    tbtBytes: Uint8Array,
+    force = false
   ): Promise<boolean> {
     if (this.isOtaActive || !this.server?.connected) {
       return false;
+    }
+    if (force) {
+      this.lastSentVector = null;
+      this.lastSentIntersections = null;
+      this.pendingSeparate = null;
+      this.pendingSeparateForce = false;
     }
 
     const now = Date.now();
@@ -666,13 +736,16 @@ export class BleService {
       // Preserve structural TBT delta (opcode / road name / lanes / full sync) across throttled ticks
       const mergedTbt = BleService.mergePendingTbt(this.pendingSeparate?.t, tbtBytes);
       this.pendingSeparate = { v: vectorBytes, i: intersectionBytes, t: mergedTbt };
+      this.pendingSeparateForce = this.pendingSeparateForce || force;
       if (!this.isWriting && !this.bleTxTimer) {
         const waitMs = Math.max(10, this.minTxIntervalMs - elapsed);
         this.bleTxTimer = setTimeout(() => {
           this.bleTxTimer = null;
           const next = this.pendingSeparate;
+          const nextForce = this.pendingSeparateForce;
           this.pendingSeparate = null;
-          if (next) this.sendSeparatePackets(next.v, next.i, next.t).catch(() => {});
+          this.pendingSeparateForce = false;
+          if (next) this.sendSeparatePackets(next.v, next.i, next.t, nextForce).catch(() => {});
         }, waitMs);
       }
       return true;
@@ -682,29 +755,34 @@ export class BleService {
     this.lastBleTxTime = now;
     let totalBytes = 0;
     try {
-      if (vectorBytes && vectorBytes.length > 0 && this.vectorChar && !BleService.bytesEqual(this.lastSentVector, vectorBytes)) {
-        const ok = await this.writeCharacteristicFast(this.vectorChar, vectorBytes);
-        if (ok) {
-          totalBytes += vectorBytes.length;
-          this.lastSentVector = new Uint8Array(vectorBytes);
+      await this.enqueueGattWrite(async () => {
+        if (this.isOtaActive || !this.server?.connected) {
+          return;
         }
-      }
-
-      if (this.intersectionChar) {
-        const nextInter = intersectionBytes || new Uint8Array(0);
-        if (!BleService.bytesEqual(this.lastSentIntersections, nextInter)) {
-          const ok = await this.writeCharacteristicFast(this.intersectionChar, nextInter);
+        if (vectorBytes && vectorBytes.length > 0 && this.vectorChar && (force || !BleService.bytesEqual(this.lastSentVector, vectorBytes))) {
+          const ok = await this.writeCharacteristicFast(this.vectorChar, vectorBytes);
           if (ok) {
-            totalBytes += nextInter.length;
-            this.lastSentIntersections = new Uint8Array(nextInter);
+            totalBytes += vectorBytes.length;
+            this.lastSentVector = new Uint8Array(vectorBytes);
           }
         }
-      }
 
-      if (tbtBytes && tbtBytes.length > 0 && this.tbtChar) {
-        const ok = await this.writeCharacteristicFast(this.tbtChar, tbtBytes);
-        if (ok) totalBytes += tbtBytes.length;
-      }
+        if (this.intersectionChar) {
+          const nextInter = intersectionBytes || new Uint8Array(0);
+          if (force || !BleService.bytesEqual(this.lastSentIntersections, nextInter)) {
+            const ok = await this.writeCharacteristicFast(this.intersectionChar, nextInter);
+            if (ok) {
+              totalBytes += nextInter.length;
+              this.lastSentIntersections = new Uint8Array(nextInter);
+            }
+          }
+        }
+
+        if (tbtBytes && tbtBytes.length > 0 && this.tbtChar) {
+          const ok = await this.writeCharacteristicFast(this.tbtChar, tbtBytes);
+          if (ok) totalBytes += tbtBytes.length;
+        }
+      });
 
       if (totalBytes > 0) {
         this.recordTransmissionMetrics(totalBytes);
@@ -716,8 +794,10 @@ export class BleService {
         this.bleTxTimer = setTimeout(() => {
           this.bleTxTimer = null;
           const next = this.pendingSeparate;
+          const nextForce = this.pendingSeparateForce;
           this.pendingSeparate = null;
-          if (next) this.sendSeparatePackets(next.v, next.i, next.t).catch(() => {});
+          this.pendingSeparateForce = false;
+          if (next) this.sendSeparatePackets(next.v, next.i, next.t, nextForce).catch(() => {});
         }, waitMs);
       }
 
@@ -728,24 +808,20 @@ export class BleService {
     }
   }
 
-  private controlQueue: Promise<boolean> = Promise.resolve(true);
-
   /**
    * Transmits a Hardware Control command (Theme, Brightness, Road Width, HUD View) sequentially
-   * so rapid bursts on connect never collide with Chrome's Web Bluetooth GATT operation lock.
+   * through the shared device-level GATT write queue so control commands never collide with nav writes.
    */
   async sendControlCommand(command: Uint8Array): Promise<boolean> {
     if (this.isOtaActive || !this.server?.connected || !this.controlChar) {
       return false;
     }
-    const run = this.controlQueue.then(async () => {
+    return await this.enqueueGattWrite(async () => {
       if (this.isOtaActive || !this.server?.connected || !this.controlChar) {
         return false;
       }
       return await this.writeCharacteristicFast(this.controlChar, command);
     });
-    this.controlQueue = run.catch(() => false);
-    return await run;
   }
 
   /**
@@ -909,13 +985,37 @@ export class BleService {
     }
   }
 
-  private recordTransmissionMetrics(bytes: number): void {
+  private flushTransmissionMetrics(): void {
+    if (this.metricsPublishTimer) {
+      clearTimeout(this.metricsPublishTimer);
+      this.metricsPublishTimer = null;
+    }
+    this.lastMetricsPublishTime = Date.now();
+    const packetsSent = this.internalPacketsSent;
+    const bytesSent = this.internalBytesSent;
+    const lastPacketTime = this.internalLastPacketTime;
     this.metrics.update((m) => ({
       ...m,
-      packetsSent: m.packetsSent + 1,
-      bytesSent: m.bytesSent + bytes,
-      lastPacketTime: Date.now()
+      packetsSent,
+      bytesSent,
+      lastPacketTime
     }));
+  }
+
+  private recordTransmissionMetrics(bytes: number): void {
+    this.internalPacketsSent += 1;
+    this.internalBytesSent += bytes;
+    const now = Date.now();
+    this.internalLastPacketTime = now;
+
+    const elapsed = now - this.lastMetricsPublishTime;
+    if (elapsed >= BleService.METRICS_THROTTLE_MS) {
+      this.flushTransmissionMetrics();
+    } else if (!this.metricsPublishTimer) {
+      this.metricsPublishTimer = setTimeout(() => {
+        this.flushTransmissionMetrics();
+      }, BleService.METRICS_THROTTLE_MS - elapsed);
+    }
   }
 
   // ==================== WIRELESS BLE OTA ====================
@@ -1079,12 +1179,17 @@ export class BleService {
     this.otaAborted = false;
 
     // Pause and clear any pending navigation BLE frames
+    if (this.metricsPublishTimer) {
+      this.flushTransmissionMetrics();
+    }
     if (this.bleTxTimer) {
       clearTimeout(this.bleTxTimer);
       this.bleTxTimer = null;
     }
     this.pendingCombinedFrame = null;
+    this.pendingCombinedForce = false;
     this.pendingSeparate = null;
+    this.pendingSeparateForce = false;
 
     try {
       this.updateOtaState({

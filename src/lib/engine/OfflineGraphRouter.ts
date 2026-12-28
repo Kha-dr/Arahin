@@ -325,7 +325,17 @@ interface BuiltAdjacency {
   maxSpeedMs: number;
 }
 
+const adjacencyCache = new WeakMap<
+  OfflineRoadGraph,
+  { nodes: OfflineRoadGraph['nodes']; edges: OfflineRoadGraph['edges']; built: BuiltAdjacency }
+>();
+
 function buildAdjacency(graph: OfflineRoadGraph): BuiltAdjacency {
+  const cached = adjacencyCache.get(graph);
+  if (cached && cached.nodes === graph.nodes && cached.edges === graph.edges) {
+    return cached.built;
+  }
+
   const nodeCount = graph.nodes.length / 2;
   const adj: AdjEdge[][] = Array.from({ length: nodeCount }, () => []);
   let maxSpeedKmh = 0;
@@ -344,7 +354,9 @@ function buildAdjacency(graph: OfflineRoadGraph): BuiltAdjacency {
   }
 
   const maxSpeedMs = (maxSpeedKmh > 0 ? maxSpeedKmh : FALLBACK_MAX_SPEED_KMH) / 3.6;
-  return { adj, maxSpeedMs };
+  const built: BuiltAdjacency = { adj, maxSpeedMs };
+  adjacencyCache.set(graph, { nodes: graph.nodes, edges: graph.edges, built });
+  return built;
 }
 
 function findNearestNode(graph: OfflineRoadGraph, target: LatLng): number {
@@ -365,15 +377,15 @@ function findNearestNode(graph: OfflineRoadGraph, target: LatLng): number {
   }
 
   let bestIdx = -1;
-  let bestDist = MAX_SNAP_DISTANCE_METERS;
+  let bestDistSq = MAX_SNAP_DISTANCE_METERS * MAX_SNAP_DISTANCE_METERS;
+  const candidate: LatLng = { lat: 0, lng: 0 };
 
   for (let i = 0; i < nodeCount; i++) {
-    const d = GeoMath.calculateDistance(target, {
-      lat: graph.nodes[i * 2],
-      lng: graph.nodes[i * 2 + 1],
-    });
-    if (d <= bestDist) {
-      bestDist = d;
+    candidate.lat = graph.nodes[i * 2];
+    candidate.lng = graph.nodes[i * 2 + 1];
+    const dSq = GeoMath.calculateDistanceFastSq(target, candidate);
+    if (dSq <= bestDistSq) {
+      bestDistSq = dSq;
       bestIdx = i;
     }
   }
@@ -416,10 +428,11 @@ function runAStarLeg(
   const closed = new Uint8Array(nodeCount);
 
   const goalCoord = nodeLatLng(graph.nodes, goalIdx);
+  const nextCoord: LatLng = { lat: 0, lng: 0 };
   const heap = new BinaryMinHeap();
 
   gScore[startIdx] = 0;
-  const h0 = GeoMath.calculateDistance(nodeLatLng(graph.nodes, startIdx), goalCoord) / maxSpeedMs;
+  const h0 = GeoMath.calculateDistanceFast(nodeLatLng(graph.nodes, startIdx), goalCoord) / maxSpeedMs;
   heap.push(startIdx, h0);
 
   while (heap.size > 0) {
@@ -475,7 +488,9 @@ function runAStarLeg(
         cameTime[next] = edge.timeSec;
         cameNameIdx[next] = edge.nameIdx;
 
-        const h = GeoMath.calculateDistance(nodeLatLng(graph.nodes, next), goalCoord) / maxSpeedMs;
+        nextCoord.lat = graph.nodes[next * 2];
+        nextCoord.lng = graph.nodes[next * 2 + 1];
+        const h = GeoMath.calculateDistanceFast(nextCoord, goalCoord) / maxSpeedMs;
         heap.push(next, tentativeG + h);
       }
     }

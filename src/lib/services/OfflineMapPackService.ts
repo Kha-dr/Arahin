@@ -368,6 +368,29 @@ export class OfflineMapPackService {
     this.persistIndex();
   }
 
+  private createProgressThrottler(initialPct: number = 0) {
+    let lastTime = Date.now();
+    let lastPct = initialPct;
+    return (pct: number, label?: string): void => {
+      const clamped = Math.min(100, Math.max(0, Math.round(pct)));
+      const now = Date.now();
+      const isBoundary = (clamped === 0 && lastPct !== 0) || (clamped === 100 && lastPct < 100);
+      if (!isBoundary && now - lastTime < 100 && clamped - lastPct < 2) {
+        return;
+      }
+      if (!isBoundary && clamped === lastPct && label === undefined) {
+        return;
+      }
+      lastTime = now;
+      lastPct = clamped;
+      if (label !== undefined) {
+        this.updateState({ downloadProgress: clamped, downloadLabel: label });
+      } else {
+        this.updateState({ downloadProgress: clamped });
+      }
+    };
+  }
+
   async importPmtilesFile(file: File): Promise<PmtilesPackMeta> {
     const id = generateId('pmtiles');
     const fileName = `${id}.pmtiles`;
@@ -388,6 +411,7 @@ export class OfflineMapPackService {
 
       let written = 0;
       const total = file.size || 0;
+      const reportProgress = this.createProgressThrottler(0);
 
       if (typeof file.stream === 'function') {
         const reader = file.stream().getReader();
@@ -398,9 +422,7 @@ export class OfflineMapPackService {
             await writableStream.write(value);
             written += value.byteLength;
             if (total > 0) {
-              this.updateState({
-                downloadProgress: Math.min(100, Math.round((written / total) * 100))
-              });
+              reportProgress((written / total) * 100);
             }
           }
         }
@@ -480,6 +502,7 @@ export class OfflineMapPackService {
       writableStream = await handle.createWritable();
 
       let receivedBytes = 0;
+      const reportProgress = this.createProgressThrottler(0);
 
       if (response.body) {
         const reader = response.body.getReader();
@@ -490,9 +513,7 @@ export class OfflineMapPackService {
             await writableStream.write(value);
             receivedBytes += value.byteLength;
             if (totalBytes > 0) {
-              this.updateState({
-                downloadProgress: Math.min(100, Math.round((receivedBytes / totalBytes) * 100))
-              });
+              reportProgress((receivedBytes / totalBytes) * 100);
             }
           }
         }
@@ -607,6 +628,7 @@ export class OfflineMapPackService {
     let processed = 0;
     let cachedCount = 0;
     const concurrency = Math.min(4, tiles.length);
+    const reportProgress = this.createProgressThrottler(0);
 
     const worker = async () => {
       while (nextIndex < tiles.length) {
@@ -628,10 +650,10 @@ export class OfflineMapPackService {
           // Skip individual tile failures so offline/partial networks still cache available tiles
         } finally {
           processed++;
-          this.updateState({
-            downloadProgress: Math.min(99, Math.round((processed / tiles.length) * 100)),
-            downloadLabel: `Caching map visuals (${processed}/${tiles.length} tiles)...`
-          });
+          reportProgress(
+            Math.min(99, Math.round((processed / tiles.length) * 100)),
+            `Caching map visuals (${processed}/${tiles.length} tiles)...`
+          );
         }
       }
     };

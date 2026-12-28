@@ -24,7 +24,6 @@
     telemetry,
     getDeviceGpsLocation,
     breadcrumbs,
-    setCompassWaypoint,
     loadRoute,
     appendRouteStop,
     addViaRouteStop,
@@ -57,6 +56,9 @@
   let mlPopup: maplibregl.Popup | null = null;
   let isFollowVehicle = true;
   let isQueryingGps = false;
+  let lastPanMs = 0;
+  let lastVehicleUpdateMs = 0;
+  const VEHICLE_THROTTLE_MS = 150;
 
   $: activePmtilesId = $packState.activePmtilesId;
   $: isOfflineVectorMode = !!activePmtilesId;
@@ -154,11 +156,6 @@
       onClose();
     };
 
-    const triggerCompass = () => {
-      setCompassWaypoint({ lat, lng }, `Target (${lat.toFixed(4)}, ${lng.toFixed(4)})`);
-      onClose();
-    };
-
     if (hasActiveRoadRoute) {
       actions.appendChild(
         createPopupActionButton(
@@ -190,14 +187,6 @@
           triggerNewRoute
         )
       );
-      actions.appendChild(
-        createPopupActionButton(
-          'explore',
-          $t.map.setCompassTarget,
-          'm3-popup-btn-tonal-emerald',
-          triggerCompass
-        )
-      );
     } else {
       actions.appendChild(
         createPopupActionButton(
@@ -205,14 +194,6 @@
           $t.map.routeHere,
           'm3-popup-btn-primary-blue',
           triggerNewRoute
-        )
-      );
-      actions.appendChild(
-        createPopupActionButton(
-          'explore',
-          $t.map.setCompassTarget,
-          'm3-popup-btn-tonal-emerald',
-          triggerCompass
         )
       );
     }
@@ -367,7 +348,7 @@
     return L.divIcon({
       className: 'm3-vehicle-map-icon',
       html: `
-        <div style="
+        <div class="m3-vehicle-arrow" style="
           width: 28px;
           height: 28px;
           background: #1a73e8;
@@ -377,7 +358,7 @@
           align-items: center;
           justify-content: center;
           box-shadow: 0 2px 8px rgba(0, 0, 0, 0.4);
-          transform: rotate(${heading}deg);
+          transform: rotate(${Math.round(heading)}deg);
           transition: transform 0.1s linear;
         ">
           <svg viewBox="0 0 24 24" width="16" height="16" fill="#ffffff">
@@ -593,11 +574,20 @@
       }).addTo(map);
     } else {
       vehicleMarker.setLatLng([lat, lng]);
-      vehicleMarker.setIcon(createVehicleIcon(heading));
+      const el = vehicleMarker.getElement()?.querySelector('.m3-vehicle-arrow') as HTMLElement | null;
+      if (el) {
+        el.style.transform = `rotate(${Math.round(heading)}deg)`;
+      } else {
+        vehicleMarker.setIcon(createVehicleIcon(heading));
+      }
     }
 
     if (isFollowVehicle && map) {
-      map.panTo([lat, lng], { animate: true, duration: 0.25 });
+      const now = Date.now();
+      if (now - lastPanMs >= VEHICLE_THROTTLE_MS) {
+        lastPanMs = now;
+        map.panTo([lat, lng], { animate: true, duration: 0.25 });
+      }
     }
   }
 
@@ -617,6 +607,7 @@
       destMarker = null;
       vehicleMarker = null;
     }
+    lastPanMs = 0;
   }
 
   function destroyMapLibreMap() {
@@ -634,6 +625,8 @@
     }
     mlLoaded = false;
     mlActivePackId = null;
+    lastPanMs = 0;
+    lastVehicleUpdateMs = 0;
   }
 
   function buildOfflineStyle(
@@ -1082,22 +1075,28 @@
 
   function updateMapLibreVehicle() {
     if (!mlMap || !mlLoaded || !$telemetry.currentLocation) return;
-    const src = mlMap.getSource('arahin-vehicle') as maplibregl.GeoJSONSource | undefined;
-    if (!src) return;
-
+    const now = Date.now();
     const { lat, lng } = $telemetry.currentLocation;
-    src.setData({
-      type: 'FeatureCollection',
-      features: [
-        {
-          type: 'Feature',
-          properties: { heading: $telemetry.heading || 0 },
-          geometry: { type: 'Point', coordinates: [lng, lat] }
-        }
-      ]
-    });
 
-    if (isFollowVehicle) {
+    if (now - lastVehicleUpdateMs >= VEHICLE_THROTTLE_MS) {
+      const src = mlMap.getSource('arahin-vehicle') as maplibregl.GeoJSONSource | undefined;
+      if (src) {
+        lastVehicleUpdateMs = now;
+        src.setData({
+          type: 'FeatureCollection',
+          features: [
+            {
+              type: 'Feature',
+              properties: { heading: $telemetry.heading || 0 },
+              geometry: { type: 'Point', coordinates: [lng, lat] }
+            }
+          ]
+        });
+      }
+    }
+
+    if (isFollowVehicle && now - lastPanMs >= VEHICLE_THROTTLE_MS) {
+      lastPanMs = now;
       mlMap.easeTo({ center: [lng, lat], duration: 250 });
     }
   }
@@ -1206,11 +1205,13 @@
     }
   }
 
+  $: navMode = $hudConfig.navigationMode;
+
   $: if (map && $appTheme) {
     updateMapTheme();
   }
 
-  $: if (map && ($currentRoute !== undefined || $hudConfig !== undefined)) {
+  $: if (map && ($currentRoute !== undefined || navMode !== undefined)) {
     updateMapLayers();
   }
 
@@ -1218,11 +1219,11 @@
     updateVehicleMarker();
   }
 
-  $: if (map && ($breadcrumbs !== undefined || $hudConfig !== undefined)) {
+  $: if (map && ($breadcrumbs !== undefined || navMode !== undefined)) {
     updateBreadcrumbsLayer();
   }
 
-  $: if (mlMap && mlLoaded && ($currentRoute !== undefined || $hudConfig !== undefined)) {
+  $: if (mlMap && mlLoaded && ($currentRoute !== undefined || navMode !== undefined)) {
     updateMapLibreRoute();
   }
 
@@ -1230,7 +1231,7 @@
     updateMapLibreVehicle();
   }
 
-  $: if (mlMap && mlLoaded && ($breadcrumbs !== undefined || $hudConfig !== undefined)) {
+  $: if (mlMap && mlLoaded && ($breadcrumbs !== undefined || navMode !== undefined)) {
     updateMapLibreBreadcrumbs();
   }
 

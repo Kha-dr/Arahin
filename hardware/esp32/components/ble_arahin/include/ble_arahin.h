@@ -46,7 +46,7 @@ extern "C" {
 #endif
 
 #ifndef FW_PAT
-#define FW_PAT 2U
+#define FW_PAT 3U
 #endif
 
 #define ARAHIN_BLE_PROTOCOL_VERSION   0x01U
@@ -217,6 +217,7 @@ typedef struct {
     uint8_t nav_mode;
     uint16_t dest_bearing_deg;
     uint16_t dest_dist_m;
+    char dest_name[48];
 } arahin_mode_state_t;
 
 typedef struct {
@@ -236,6 +237,7 @@ typedef struct {
             uint8_t arrow_size_px;
             uint8_t flags;
             uint16_t heading_deg;
+            uint8_t tilt_deg;
         } hud_view;
         arahin_telemetry_sync_t telemetry;
         arahin_mode_state_t mode_state;
@@ -252,10 +254,7 @@ typedef enum {
 typedef struct {
     arahin_ble_event_type_t type;
     uint8_t updated_mask;
-    union {
-        arahin_nav_state_t nav;
-        arahin_control_cmd_t control;
-    };
+    arahin_control_cmd_t control;
 } arahin_ble_event_t;
 
 /* -------------------------------------------------------------------------- */
@@ -337,6 +336,11 @@ esp_err_t ble_arahin_init(QueueHandle_t event_queue);
  * @brief Check whether a BLE central is currently connected.
  */
 bool ble_arahin_is_connected(void);
+
+/**
+ * @brief Thread-safe snapshot copy of the latest decoded navigation state.
+ */
+void ble_arahin_get_latest_nav(arahin_nav_state_t *out);
 
 /**
  * @brief Set whether incoming vector packets use 4-bit nibble delta compression.

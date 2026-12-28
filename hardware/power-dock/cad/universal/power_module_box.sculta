@@ -1,0 +1,58 @@
+# Under-Fairing Watertight Potting Box for 22x32 mm 12V->5V Mini-PCB
+units("mm")
+
+# Parametric dimensions (mm)
+outer_w = 27.0
+outer_l = 37.0
+outer_h = 14.0
+inner_w = 23.0
+inner_l = 33.0
+inner_h = 11.5
+
+notch_w = 4.5
+notch_d = 5.5
+
+flange_protrude = 6.0
+flange_len = 12.0
+flange_t = 3.0
+slot_l = 4.5          # along Y (zip-tie width)
+slot_w = 2.5          # along X (zip-tie thickness)
+
+# 1. Outer body with rounded vertical corners & bottom chamfer
+_body = (
+    rect2d(outer_w, outer_l)
+    | fillet2d(2.5, segs=6)
+    | extrude2d(0, outer_h)
+    | bevel("bottom_rim", 0.6, segs=1)
+)
+
+# 2. Inner open-top potting cavity (2.5 mm floor, 2.0 mm walls)
+_cavity = (
+    rect2d(inner_w, inner_l)
+    | fillet2d(1.2, segs=6)
+    | extrude2d(outer_h - inner_h, outer_h + 1.0)
+)
+
+# 3. Opposite short-end cable entry notches (12V ACC in, 5V pogo out)
+_notches = [
+    box(notch_w, 8.0, notch_d + 1.0, at=(0, y_end, outer_h - notch_d + (notch_d + 1.0) * 0.5))
+    for y_end in [-outer_l * 0.5, outer_l * 0.5]
+]
+
+# 4. Side zip-tie mounting flanges (flush at z = 0 for flat support-free print)
+def _flange(x_sign) = (
+    rect2d(flange_protrude + 2.0, flange_len)
+    | fillet2d(1.5, segs=6)
+    | cut2d(rect2d(slot_w, slot_l, at=(x_sign * 1.0, 0)))
+    | extrude2d(0, flange_t)
+    | move(x_sign * (outer_w * 0.5 + flange_protrude * 0.5 - 1.0), 0, 0)
+)
+
+power_module_box = (
+    _body
+    | add(_flange(-1))
+    | add(_flange(1))
+    | cut(_cavity)
+    | cut(_notches)
+    | mat("petg_dark", color=(0.16, 0.18, 0.21), roughness=0.40)
+)

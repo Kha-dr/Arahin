@@ -1,0 +1,370 @@
+#include "input_hal.h"
+
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include "board_config.h"
+
+#if BOARD_HAS_TOUCH
+#if BOARD_TOUCH_CONTROLLER != BOARD_TOUCH_CTRL_CST9217
+#error "Unsupported BOARD_TOUCH_CONTROLLER: only BOARD_TOUCH_CTRL_CST9217 is supported"
+#endif
+
+#include "display_hal.h"
+#include "driver/gpio.h"
+#include "driver/i2c_master.h"
+#include "esp_lcd_panel_io.h"
+#include "esp_lcd_touch_cst9217.h"
+#include "esp_log.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+
+static const char *TAG = "input_touch";
+
+#define TOUCH_I2C_PORT             I2C_NUM_0
+#define TOUCH_I2C_FREQ_HZ          400000U
+#define TOUCH_POLL_IDLE_MS         20U
+#define TOUCH_POLL_ACTIVE_MS       10U
+#define TOUCH_DOUBLE_TAP_US        380000LL
+#define TOUCH_RELEASE_DEBOUNCE_US  35000LL
+#define TOUCH_ACTION_COOLDOWN_US   140000LL
+#define TOUCH_LONG_PRESS_US        700000LL
+#define TOUCH_SWIPE_THRESH_PX      (((BOARD_DISPLAY_HEIGHT / 10) > 24) ? (BOARD_DISPLAY_HEIGHT / 10) : 24)
+#define TOUCH_DRAG_STEP_PX         (((BOARD_DISPLAY_HEIGHT / 40) > 6) ? (BOARD_DISPLAY_HEIGHT / 40) : 6)
+#define TOUCH_DRAG_MIN_INTERVAL_US 75000LL
+#define TOUCH_TAP_MAX_TRAVEL_PX    (((BOARD_DISPLAY_WIDTH / 14) > 14) ? (BOARD_DISPLAY_WIDTH / 14) : 14)
+#define TOUCH_AXIS_LOCK_PX         (((BOARD_DISPLAY_WIDTH / 16) > 12) ? (BOARD_DISPLAY_WIDTH / 16) : 12)
+#define TOUCH_TASK_STACK_SIZE      4096
+#define TOUCH_TASK_PRIO            4
+
+enum {
+    TOUCH_AXIS_NONE = 0,
+    TOUCH_AXIS_HORIZ,
+    TOUCH_AXIS_VERT,
+    TOUCH_AXIS_DIAGONAL,
+};
+
+static volatile bool s_instant_tap = false;
+static i2c_master_bus_handle_t s_touch_bus = NULL;
+static esp_lcd_touch_handle_t s_tp = NULL;
+static TaskHandle_t s_touch_task = NULL;
+
+void input_hal_set_instant_tap(bool enable)
+{
+    s_instant_tap = enable;
+}
+
+static void IRAM_ATTR touch_isr_callback(esp_lcd_touch_handle_t tp)
+{
+    (void)tp;
+    if (s_touch_task == NULL) {
+        return;
+    }
+    BaseType_t hp_woken = pdFALSE;
+    vTaskNotifyGiveFromISR(s_touch_task, &hp_woken);
+    if (hp_woken == pdTRUE) {
+        portYIELD_FROM_ISR();
+    }
+}
+
+static void touch_task(void *arg)
+{
+    (void)arg;
+    bool touch_active = false;
+    bool long_press_handled = false;
+    bool tap_pending = false;
+    int64_t tap_deadline_us = 0;
+    uint16_t tap_x = 0;
+    uint16_t tap_y = 0;
+
+    int64_t down_ts_us = 0;
+    int64_t release_ts_us = 0;
+    int64_t cooldown_until_us = 0;
+    int64_t last_drag_emit_us = 0;
+    uint16_t start_x = 0;
+    uint16_t start_y = 0;
+    uint16_t drag_anchor_y = 0;
+    bool drag_scrubbed = false;
+    int axis = TOUCH_AXIS_NONE;
+    uint16_t last_x = 0;
+    uint16_t last_y = 0;
+    uint16_t max_travel = 0;
+
+    for (;;) {
+        TickType_t wait_ticks;
+        if (touch_active) {
+            wait_ticks = pdMS_TO_TICKS(TOUCH_POLL_ACTIVE_MS);
+        } else if (tap_pending) {
+            int64_t rem_us = tap_deadline_us - esp_timer_get_time();
+            if (rem_us <= 0) {
+                wait_ticks = 0;
+            } else {
+                uint32_t rem_ms = (uint32_t)((rem_us + 999LL) / 1000LL);
+                wait_ticks = pdMS_TO_TICKS(rem_ms);
+                if (wait_ticks == 0) {
+                    wait_ticks = 1;
+                }
+            }
+        } else {
+            wait_ticks = (BOARD_TOUCH_INT_PIN >= 0)
+                ? portMAX_DELAY
+                : pdMS_TO_TICKS(TOUCH_POLL_IDLE_MS);
+        }
+        (void)ulTaskNotifyTake(pdTRUE, wait_ticks);
+        int64_t now_us = esp_timer_get_time();
+
+        uint16_t x = 0;
+        uint16_t y = 0;
+        uint8_t point_cnt = 0;
+        bool is_touched = false;
+
+        esp_err_t ret = esp_lcd_touch_read_data(s_tp);
+        if (ret == ESP_OK) {
+            is_touched = esp_lcd_touch_get_coordinates(s_tp, &x, &y, NULL, &point_cnt, 1) && (point_cnt > 0U);
+        }
+
+        if (is_touched) {
+            if (x >= BOARD_DISPLAY_WIDTH) {
+                x = BOARD_DISPLAY_WIDTH - 1;
+            }
+            if (y >= BOARD_DISPLAY_HEIGHT) {
+                y = BOARD_DISPLAY_HEIGHT - 1;
+            }
+
+            uint8_t rot = display_hal_get_rotation();
+            if (rot == 1U) {
+                uint16_t nx = y;
+                uint16_t ny = (uint16_t)((BOARD_DISPLAY_WIDTH - 1U) - x);
+                x = nx;
+                y = ny;
+            } else if (rot == 2U) {
+                x = (uint16_t)((BOARD_DISPLAY_WIDTH - 1U) - x);
+                y = (uint16_t)((BOARD_DISPLAY_HEIGHT - 1U) - y);
+            } else if (rot == 3U) {
+                uint16_t nx = (uint16_t)((BOARD_DISPLAY_HEIGHT - 1U) - y);
+                uint16_t ny = x;
+                x = nx;
+                y = ny;
+            }
+
+            release_ts_us = 0;
+
+            if (!touch_active) {
+                if (now_us < cooldown_until_us) {
+                    continue;
+                }
+                touch_active = true;
+                long_press_handled = false;
+                axis = TOUCH_AXIS_NONE;
+                drag_scrubbed = false;
+                down_ts_us = now_us;
+                start_x = x;
+                start_y = y;
+                drag_anchor_y = y;
+                last_x = x;
+                last_y = y;
+                max_travel = 0;
+                ESP_LOGD(TAG, "Touch down (%u, %u)", (unsigned)x, (unsigned)y);
+            } else {
+                last_x = x;
+                last_y = y;
+                uint16_t travel = (uint16_t)(abs((int)x - (int)start_x) + abs((int)y - (int)start_y));
+                if (travel > max_travel) {
+                    max_travel = travel;
+                }
+                if (!long_press_handled) {
+                    int adx = abs((int)x - (int)start_x);
+                    int ady = abs((int)y - (int)start_y);
+                    if (axis == TOUCH_AXIS_NONE &&
+                        (adx >= TOUCH_AXIS_LOCK_PX || ady >= TOUCH_AXIS_LOCK_PX)) {
+                        if (adx >= (ady * 2)) {
+                            axis = TOUCH_AXIS_HORIZ;
+                        } else if (ady >= (adx * 2)) {
+                            axis = TOUCH_AXIS_VERT;
+                        } else {
+                            axis = TOUCH_AXIS_DIAGONAL;
+                        }
+                        tap_pending = false;
+                    }
+                    if (axis == TOUCH_AXIS_NONE && max_travel <= TOUCH_TAP_MAX_TRAVEL_PX &&
+                        (now_us - down_ts_us) >= TOUCH_LONG_PRESS_US) {
+                        long_press_handled = true;
+                        tap_pending = false;
+                        cooldown_until_us = now_us + TOUCH_ACTION_COOLDOWN_US;
+                        ESP_LOGD(TAG, "Touch gesture: LONG_PRESS -> CYCLE_THEME (%u, %u)",
+                                 (unsigned)last_x, (unsigned)last_y);
+                        input_hal_emit(INPUT_EVT_SIGNAL, ARAHIN_SIGNAL_CYCLE_THEME, last_x, last_y);
+                    } else if (axis == TOUCH_AXIS_VERT) {
+                        int32_t drag_dy = (int32_t)y - (int32_t)drag_anchor_y;
+                        if ((now_us - last_drag_emit_us) >= TOUCH_DRAG_MIN_INTERVAL_US) {
+                            if (drag_dy <= -TOUCH_DRAG_STEP_PX) {
+                                drag_scrubbed = true;
+                                drag_anchor_y = y;
+                                last_drag_emit_us = now_us;
+                                input_hal_emit(INPUT_EVT_SIGNAL, ARAHIN_SIGNAL_LOOK_AHEAD_FORWARD,
+                                               (uint16_t)(-drag_dy), (uint16_t)BOARD_DISPLAY_HEIGHT);
+                            } else if (drag_dy >= TOUCH_DRAG_STEP_PX) {
+                                drag_scrubbed = true;
+                                drag_anchor_y = y;
+                                last_drag_emit_us = now_us;
+                                input_hal_emit(INPUT_EVT_SIGNAL, ARAHIN_SIGNAL_LOOK_AHEAD_BACK,
+                                               (uint16_t)drag_dy, (uint16_t)BOARD_DISPLAY_HEIGHT);
+                            }
+                        }
+                    }
+                }
+            }
+        } else if (touch_active) {
+            if (release_ts_us == 0) {
+                release_ts_us = now_us;
+            }
+            if ((now_us - release_ts_us) < TOUCH_RELEASE_DEBOUNCE_US) {
+                continue;
+            }
+            release_ts_us = 0;
+            touch_active = false;
+            if (!long_press_handled) {
+                if (axis == TOUCH_AXIS_HORIZ) {
+                    int32_t dx = (int32_t)last_x - (int32_t)start_x;
+                    if (dx <= -TOUCH_SWIPE_THRESH_PX) {
+                        tap_pending = false;
+                        cooldown_until_us = now_us + TOUCH_ACTION_COOLDOWN_US;
+                        ESP_LOGD(TAG, "Touch gesture: SWIPE_LEFT -> SWITCH_DASHBOARD (dx=%ld)", (long)dx);
+                        input_hal_emit(INPUT_EVT_SIGNAL, ARAHIN_SIGNAL_SWITCH_DASHBOARD, last_x, last_y);
+                    } else if (dx >= TOUCH_SWIPE_THRESH_PX) {
+                        tap_pending = false;
+                        cooldown_until_us = now_us + TOUCH_ACTION_COOLDOWN_US;
+                        ESP_LOGD(TAG, "Touch gesture: SWIPE_RIGHT -> PREV_SCREEN (dx=%ld)", (long)dx);
+                        input_hal_emit(INPUT_EVT_SIGNAL, ARAHIN_SIGNAL_PREV_SCREEN, last_x, last_y);
+                    }
+                } else if (axis == TOUCH_AXIS_VERT) {
+                    (void)drag_scrubbed;
+                    cooldown_until_us = now_us + (TOUCH_ACTION_COOLDOWN_US / 2);
+                } else if (axis == TOUCH_AXIS_DIAGONAL) {
+                    /* Ignore ambiguous diagonal swipes */
+                } else if (max_travel <= TOUCH_TAP_MAX_TRAVEL_PX) {
+                    int64_t dur_us = now_us - down_ts_us;
+                    if (dur_us >= TOUCH_LONG_PRESS_US) {
+                        tap_pending = false;
+                        cooldown_until_us = now_us + TOUCH_ACTION_COOLDOWN_US;
+                        ESP_LOGD(TAG, "Touch gesture: LONG_PRESS -> CYCLE_THEME (%u, %u)",
+                                 (unsigned)last_x, (unsigned)last_y);
+                        input_hal_emit(INPUT_EVT_SIGNAL, ARAHIN_SIGNAL_CYCLE_THEME, last_x, last_y);
+                    } else if (s_instant_tap) {
+                        tap_pending = false;
+                        cooldown_until_us = now_us + TOUCH_ACTION_COOLDOWN_US;
+                        ESP_LOGD(TAG, "Touch gesture: INSTANT_TAP -> TOGGLE_TBT (%u, %u)",
+                                 (unsigned)last_x, (unsigned)last_y);
+                        input_hal_emit(INPUT_EVT_SIGNAL, ARAHIN_SIGNAL_TOGGLE_TBT, last_x, last_y);
+                    } else if (tap_pending && now_us <= tap_deadline_us) {
+                        tap_pending = false;
+                        cooldown_until_us = now_us + TOUCH_ACTION_COOLDOWN_US;
+                        ESP_LOGD(TAG, "Touch gesture: DOUBLE_TAP -> RECENTER_GPS (%u, %u)",
+                                 (unsigned)last_x, (unsigned)last_y);
+                        input_hal_emit(INPUT_EVT_SIGNAL, ARAHIN_SIGNAL_RECENTER_GPS, last_x, last_y);
+                    } else {
+                        tap_pending = true;
+                        tap_deadline_us = now_us + TOUCH_DOUBLE_TAP_US;
+                        tap_x = last_x;
+                        tap_y = last_y;
+                    }
+                }
+            }
+        }
+
+        if (tap_pending && !touch_active && now_us >= tap_deadline_us) {
+            tap_pending = false;
+            ESP_LOGD(TAG, "Touch gesture: SINGLE_TAP -> TOGGLE_TBT (%u, %u)",
+                     (unsigned)tap_x, (unsigned)tap_y);
+            input_hal_emit(INPUT_EVT_SIGNAL, ARAHIN_SIGNAL_TOGGLE_TBT, tap_x, tap_y);
+        }
+    }
+}
+
+esp_err_t input_touch_init(void)
+{
+    const i2c_master_bus_config_t bus_cfg = {
+        .i2c_port = TOUCH_I2C_PORT,
+        .sda_io_num = (gpio_num_t)BOARD_TOUCH_I2C_SDA_PIN,
+        .scl_io_num = (gpio_num_t)BOARD_TOUCH_I2C_SCL_PIN,
+        .clk_source = I2C_CLK_SRC_DEFAULT,
+        .glitch_ignore_cnt = 7,
+        .flags.enable_internal_pullup = true,
+    };
+    esp_err_t ret = i2c_new_master_bus(&bus_cfg, &s_touch_bus);
+    if (ret != ESP_OK) {
+        ESP_LOGE(TAG, "Touch I2C master bus init failed: %s", esp_err_to_name(ret));
+        return ret;
+    }
+
+    esp_lcd_panel_io_i2c_config_t tp_io_cfg = ESP_LCD_TOUCH_IO_I2C_CST9217_CONFIG();
+    tp_io_cfg.dev_addr = BOARD_TOUCH_I2C_ADDR;
+    tp_io_cfg.scl_speed_hz = TOUCH_I2C_FREQ_HZ;
+
+    esp_lcd_panel_io_handle_t tp_io = NULL;
+    ret = esp_lcd_new_panel_io_i2c_v2(s_touch_bus, &tp_io_cfg, &tp_io);
+    if (ret != ESP_OK) {
+        ESP_LOGE(TAG, "CST9217 panel IO init failed: %s", esp_err_to_name(ret));
+        return ret;
+    }
+
+    const esp_lcd_touch_config_t tp_cfg = {
+        .x_max = BOARD_DISPLAY_WIDTH,
+        .y_max = BOARD_DISPLAY_HEIGHT,
+        .rst_gpio_num = (gpio_num_t)BOARD_TOUCH_RST_PIN,
+        .int_gpio_num = (gpio_num_t)BOARD_TOUCH_INT_PIN,
+        .levels = {
+            .reset = 0,
+            .interrupt = 0,
+        },
+        .flags = {
+            .swap_xy = 0,
+            .mirror_x = 0,
+            .mirror_y = 0,
+        },
+        .interrupt_callback = (BOARD_TOUCH_INT_PIN >= 0) ? touch_isr_callback : NULL,
+    };
+    ret = esp_lcd_touch_new_i2c_cst9217(tp_io, &tp_cfg, &s_tp);
+    if (ret != ESP_OK) {
+        ESP_LOGE(TAG, "CST9217 touch driver init failed: %s", esp_err_to_name(ret));
+        return ret;
+    }
+
+#if CONFIG_FREERTOS_NUMBER_OF_CORES > 1
+    if (xTaskCreatePinnedToCore(touch_task, "touch_hal", TOUCH_TASK_STACK_SIZE, NULL,
+                                TOUCH_TASK_PRIO, &s_touch_task, 0) != pdPASS) {
+#else
+    if (xTaskCreate(touch_task, "touch_hal", TOUCH_TASK_STACK_SIZE, NULL,
+                    TOUCH_TASK_PRIO, &s_touch_task) != pdPASS) {
+#endif
+        ESP_LOGE(TAG, "Failed to create touch_hal task");
+        return ESP_ERR_NO_MEM;
+    }
+
+    ESP_LOGI(TAG, "CST9217 touch initialized at 0x%02X (SDA=%d, SCL=%d, INT=%d, RST=%d)",
+             BOARD_TOUCH_I2C_ADDR, BOARD_TOUCH_I2C_SDA_PIN,
+             BOARD_TOUCH_I2C_SCL_PIN, BOARD_TOUCH_INT_PIN, BOARD_TOUCH_RST_PIN);
+    return ESP_OK;
+}
+
+void *input_hal_get_touch_i2c_bus(void)
+{
+    return (void *)s_touch_bus;
+}
+#else
+void input_hal_set_instant_tap(bool enable)
+{
+    (void)enable;
+}
+
+esp_err_t input_touch_init(void)
+{
+    return ESP_ERR_NOT_SUPPORTED;
+}
+
+void *input_hal_get_touch_i2c_bus(void)
+{
+    return NULL;
+}
+#endif // BOARD_HAS_TOUCH

@@ -160,6 +160,11 @@ describe('BlePacketProtocol Tests', () => {
       assert.equal(deltaResult.packet.length, 3);
       assert.deepEqual(Array.from(deltaResult.packet), [0x02, 0x01, 0xe0]);
       assert.deepEqual(deltaResult.changedFields, ['DISTANCE']);
+
+      // With alwaysIncludeOpcode=true (live BLE self-healing), opcode is attached (+1 byte)
+      const selfHeal = BlePacketProtocol.encodeTbtDeltaPacket(state2, syncResult.newState, false, false, true);
+      assert.equal(selfHeal.flags, 0x03);
+      assert.deepEqual(Array.from(selfHeal.packet), [0x03, 0x03, 0x01, 0xe0]);
     });
 
     test('subsequent tick with no change should return 0 bytes', () => {
@@ -311,6 +316,67 @@ describe('BlePacketProtocol Tests', () => {
 
       const cmdMax = BlePacketProtocol.encodeControlRoadWidth(50);
       assert.deepEqual(Array.from(cmdMax), [0xFF, 0x03, 30]);
+    });
+
+    test('should encode HUD view control command (0x06) with 8th tiltDeg byte', () => {
+      const cmd3d = BlePacketProtocol.encodeControlHudView({
+        riderY240: 154,
+        arrowSizePx: 14,
+        bleCompression: true,
+        showTurnByTurn: true,
+        showGhostRoads: true,
+        is3D: true,
+        headingDeg: 270,
+        ghostRoadStyle: 'outline',
+        displayRotation: 90,
+        tiltAngle: 52
+      });
+      assert.equal(cmd3d.length, 8);
+      assert.equal(cmd3d[0], 0xFF);
+      assert.equal(cmd3d[1], 0x06);
+      assert.equal(cmd3d[2], 154);
+      assert.equal(cmd3d[3], 14);
+      assert.equal(cmd3d[4], 1 | 2 | 4 | 8 | (1 << 4) | (1 << 6));
+      assert.equal((cmd3d[5] << 8) | cmd3d[6], 270);
+      assert.equal(cmd3d[7], 52);
+
+      // Default tiltAngle when 3D is 45, clamped at 65, and 0 when 2D
+      const cmdDefault3d = BlePacketProtocol.encodeControlHudView({
+        riderY240: 154,
+        arrowSizePx: 14,
+        bleCompression: false,
+        showTurnByTurn: true,
+        showGhostRoads: false,
+        is3D: true,
+        headingDeg: 0
+      });
+      assert.equal(cmdDefault3d.length, 8);
+      assert.equal(cmdDefault3d[7], 45);
+
+      const cmdClamped3d = BlePacketProtocol.encodeControlHudView({
+        riderY240: 154,
+        arrowSizePx: 14,
+        bleCompression: false,
+        showTurnByTurn: true,
+        showGhostRoads: false,
+        is3D: true,
+        headingDeg: 0,
+        tiltAngle: 90
+      });
+      assert.equal(cmdClamped3d[7], 65);
+
+      const cmd2d = BlePacketProtocol.encodeControlHudView({
+        riderY240: 120,
+        arrowSizePx: 14,
+        bleCompression: false,
+        showTurnByTurn: true,
+        showGhostRoads: false,
+        is3D: false,
+        headingDeg: 45,
+        tiltAngle: 45
+      });
+      assert.equal(cmd2d.length, 8);
+      assert.equal(cmd2d[7], 0);
     });
   });
 });

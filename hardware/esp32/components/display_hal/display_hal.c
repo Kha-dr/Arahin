@@ -38,8 +38,8 @@ static const uint8_t s_brightness_steps[] = {25, 50, 75, 100};
 static esp_lcd_panel_io_handle_t s_io_handle = NULL;
 static esp_lcd_panel_handle_t s_panel_handle = NULL;
 static lv_display_t *s_lv_disp = NULL;
-static uint8_t s_brightness_pct = 80;
-static uint8_t s_saved_brightness_pct = 80;
+static uint8_t s_brightness_pct = 50;
+static uint8_t s_saved_brightness_pct = 50;
 static bool s_sleeping = false;
 static uint8_t s_rotation_idx = (BOARD_DISPLAY_ROTATION / 90) & 0x03U;
 
@@ -50,7 +50,7 @@ static const sh8601_lcd_init_cmd_t s_co5300_init_cmds[] = {
     {0x3A, (uint8_t[]){0x55}, 1, 0},
     {0x35, (uint8_t[]){0x00}, 1, 0},
     {0x53, (uint8_t[]){0x20}, 1, 0},
-    {0x51, (uint8_t[]){0xFF}, 1, 0},
+    {0x51, (uint8_t[]){0x00}, 1, 0},
     {0x63, (uint8_t[]){0xFF}, 1, 0},
     {0x11, (uint8_t[]){0x00}, 0, 120},
     {0x29, (uint8_t[]){0x00}, 0, 10},
@@ -308,6 +308,7 @@ esp_err_t display_hal_init(void)
     lvgl_port_cfg_t lvgl_cfg = ESP_LVGL_PORT_INIT_CONFIG();
     lvgl_cfg.task_stack = 8192;
     lvgl_cfg.task_priority = 4;
+    lvgl_cfg.timer_period_ms = 2;
 #if CONFIG_FREERTOS_NUMBER_OF_CORES > 1
     lvgl_cfg.task_affinity = 1;
 #endif
@@ -356,9 +357,20 @@ esp_err_t display_hal_init(void)
 #endif
 #endif
 
-    ret = display_hal_set_brightness(s_brightness_pct);
+    /* Paint default LVGL screen pure black and keep brightness at 0% until hud_ui renders its first frame */
+    if (lvgl_port_lock(0)) {
+        lv_obj_t *def_scr = lv_display_get_screen_active(s_lv_disp);
+        if (def_scr != NULL) {
+            lv_obj_set_style_bg_color(def_scr, lv_color_hex(0x000000U), LV_PART_MAIN);
+            lv_obj_set_style_bg_opa(def_scr, LV_OPA_COVER, LV_PART_MAIN);
+        }
+        lv_refr_now(s_lv_disp);
+        lvgl_port_unlock();
+    }
+
+    ret = apply_brightness_hw(0U);
     if (ret != ESP_OK) {
-        ESP_LOGW(TAG, "Initial brightness set failed: %s", esp_err_to_name(ret));
+        ESP_LOGW(TAG, "Initial black-out brightness set failed: %s", esp_err_to_name(ret));
     }
 
     ESP_LOGI(TAG, "Display initialized (%s, %dx%d, pclk=%dMHz, buf_lines=%d, double_buf=%d)",

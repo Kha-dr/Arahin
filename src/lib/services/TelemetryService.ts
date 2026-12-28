@@ -121,16 +121,36 @@ export class TelemetryService {
     );
 
     if (typeof window !== 'undefined' && 'DeviceOrientationEvent' in window) {
+      let lastEmitTime = 0;
+      let lastEmittedHeading: number | null = null;
+
       this.orientationHandler = (e: Event) => {
         const orient = e as DeviceOrientationEvent;
         const webkitHeading = (orient as unknown as { webkitCompassHeading?: number }).webkitCompassHeading;
+        let rawHeading: number | null = null;
         if (typeof webkitHeading === 'number' && !isNaN(webkitHeading)) {
-          this.data.heading = Math.round(webkitHeading);
-          this.notify();
+          rawHeading = webkitHeading;
         } else if (orient.alpha !== null && !isNaN(orient.alpha)) {
-          this.data.heading = Math.round(360 - orient.alpha);
-          this.notify();
+          rawHeading = 360 - orient.alpha;
         }
+        if (rawHeading === null) return;
+
+        const normalized = ((rawHeading % 360) + 360) % 360;
+        const now = Date.now();
+        const elapsed = now - lastEmitTime;
+
+        if (lastEmittedHeading !== null) {
+          let delta = Math.abs(normalized - lastEmittedHeading);
+          if (delta > 180) delta = 360 - delta;
+          if (elapsed < 150 && (elapsed < 45 || delta < 1.5)) {
+            return;
+          }
+        }
+
+        lastEmitTime = now;
+        lastEmittedHeading = normalized;
+        this.data.heading = Math.round(normalized);
+        this.notify();
       };
 
       window.addEventListener('deviceorientation', this.orientationHandler as EventListener, true);
@@ -145,6 +165,9 @@ export class TelemetryService {
 
   stopTracking() {
     this.data.isTracking = false;
+    if (!this.data.isSimulating) {
+      this.data.speed = 0;
+    }
     backgroundKeepAliveService.stop();
     if (this.watchId !== null && navigator.geolocation) {
       navigator.geolocation.clearWatch(this.watchId);
@@ -271,6 +294,9 @@ export class TelemetryService {
 
   stopSimulation() {
     this.data.isSimulating = false;
+    if (!this.data.isTracking) {
+      this.data.speed = 0;
+    }
     if (this.simulationWorker !== null) {
       this.simulationWorker.terminate();
       this.simulationWorker = null;

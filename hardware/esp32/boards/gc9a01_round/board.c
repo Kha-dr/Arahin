@@ -43,5 +43,5 @@ void board_light_sleep_pins_init(void)
 
 esp_err_t board_input_init(void)
 {
-    return input_hal_start_default_buttons(true);
+    return input_button_init(false);
 }

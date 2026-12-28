@@ -281,7 +281,8 @@ bool arahin_proto_decode_combined(const uint8_t *data, size_t len, arahin_nav_st
 
     uint8_t updated = 0U;
 
-    const bool is_route_clear = (len_a == 0U && len_b == 0U && len_c == 1U && sec_c[0] == 0x00U);
+    const bool is_route_clear = (len_a == 0U && len_b == 0U &&
+                                 ((len_c == 1U && sec_c[0] == 0x00U) || len_c == 0U));
 
     if (len_a > 0U) {
         if (!arahin_proto_decode_vector(sec_a, len_a, &tmp_vec)) {
@@ -289,7 +290,7 @@ bool arahin_proto_decode_combined(const uint8_t *data, size_t len, arahin_nav_st
         }
         updated |= ARAHIN_UPDATE_VECTOR;
     } else if (is_route_clear) {
-        tmp_vec.count = 0U;
+        memset(&tmp_vec, 0, sizeof(tmp_vec));
         updated |= ARAHIN_UPDATE_VECTOR;
     }
 
@@ -300,7 +301,7 @@ bool arahin_proto_decode_combined(const uint8_t *data, size_t len, arahin_nav_st
         updated |= ARAHIN_UPDATE_INTERSECTIONS;
     } else if (len_a > 0U || is_route_clear) {
         /* Active road frame with 0 branches, or explicit route clear, clears prior branches */
-        tmp_int.count = 0U;
+        memset(&tmp_int, 0, sizeof(tmp_int));
         updated |= ARAHIN_UPDATE_INTERSECTIONS;
     }
 
@@ -308,6 +309,9 @@ bool arahin_proto_decode_combined(const uint8_t *data, size_t len, arahin_nav_st
         if (!arahin_proto_decode_tbt_delta(sec_c, len_c, &tmp_tbt)) {
             return false;
         }
+        updated |= ARAHIN_UPDATE_TBT;
+    } else if (is_route_clear) {
+        memset(&tmp_tbt, 0, sizeof(tmp_tbt));
         updated |= ARAHIN_UPDATE_TBT;
     }
 
@@ -388,6 +392,12 @@ bool arahin_proto_decode_control(const uint8_t *data, size_t len, arahin_control
             out_cmd->hud_view.flags = data[4];
             out_cmd->hud_view.heading_deg =
                 (uint16_t)((((uint16_t)data[5] << 8) | data[6]) % 360U);
+            if (len >= 8U) {
+                out_cmd->hud_view.tilt_deg = (data[7] > 65U) ? 65U : data[7];
+            } else {
+                out_cmd->hud_view.tilt_deg =
+                    ((out_cmd->hud_view.flags & 0x08U) != 0U) ? 45U : 0U;
+            }
             return true;
 
         case ARAHIN_CTRL_OP_TELEMETRY_SYNC:
@@ -421,6 +431,20 @@ bool arahin_proto_decode_control(const uint8_t *data, size_t len, arahin_control
             out_cmd->mode_state.nav_mode = data[3];
             out_cmd->mode_state.dest_bearing_deg = (uint16_t)(((uint16_t)data[4] << 8) | data[5]);
             out_cmd->mode_state.dest_dist_m = (uint16_t)(((uint16_t)data[6] << 8) | data[7]);
+            out_cmd->mode_state.dest_name[0] = '\0';
+            if (len >= 9U) {
+                uint8_t nlen = data[8];
+                if ((size_t)nlen > (len - 9U)) {
+                    nlen = (uint8_t)(len - 9U);
+                }
+                if (nlen >= sizeof(out_cmd->mode_state.dest_name)) {
+                    nlen = (uint8_t)(sizeof(out_cmd->mode_state.dest_name) - 1U);
+                }
+                if (nlen > 0U) {
+                    memcpy(out_cmd->mode_state.dest_name, data + 9U, nlen);
+                    out_cmd->mode_state.dest_name[nlen] = '\0';
+                }
+            }
             return true;
 
         default:

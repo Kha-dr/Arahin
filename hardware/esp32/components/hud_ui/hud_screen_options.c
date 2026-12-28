@@ -2,7 +2,7 @@
 
 #include <stdio.h>
 
-#define OPT_ROW_COUNT        6
+#define OPT_ROW_COUNT        5
 #define OPT_DEFAULT_ACCENT   0x38BDF8U
 #define OPT_BORDER_UNSEL     0x334155U
 #define OPT_TAP_FORGIVENESS_V  8
@@ -14,7 +14,6 @@ typedef enum {
     OPT_ROW_THEME,
     OPT_ROW_ROTATION,
     OPT_ROW_BLE,
-    OPT_ROW_ABOUT,
 } opt_row_idx_t;
 
 static const char *const s_row_titles[OPT_ROW_COUNT] = {
@@ -22,8 +21,7 @@ static const char *const s_row_titles[OPT_ROW_COUNT] = {
     "BRIGHTNESS",
     "THEME",
     "ROTATION",
-    "BLE LINK",
-    "ABOUT",
+    "BLUETOOTH",
 };
 
 static const hud_option_action_t s_row_actions[OPT_ROW_COUNT] = {
@@ -32,7 +30,6 @@ static const hud_option_action_t s_row_actions[OPT_ROW_COUNT] = {
     HUD_OPT_CYCLE_THEME,
     HUD_OPT_STEP_ROTATION,
     HUD_OPT_DISCONNECT_BLE,
-    HUD_OPT_ABOUT,
 };
 
 static lv_obj_t *s_root = NULL;
@@ -43,20 +40,29 @@ static lv_obj_t *s_title_label = NULL;
 static lv_obj_t *s_rows[OPT_ROW_COUNT];
 static lv_obj_t *s_title_labels[OPT_ROW_COUNT];
 static lv_obj_t *s_val_labels[OPT_ROW_COUNT];
+static lv_obj_t *s_ver_label = NULL;
 
 /* Zero-heap static string buffers for row values */
 static char s_val_bufs[OPT_ROW_COUNT][16] = {
     "ON",
-    "80%",
+    "50%",
     "WHITE",
     "0\xC2\xB0",
     "IDLE",
-    "v1.0.0",
 };
+static char s_ver_buf[16];
 
 static int s_selected_idx = 0;
 static uint32_t s_accent_hex = OPT_DEFAULT_ACCENT;
 static bool s_ble_connected = false;
+static bool s_is_dimmed = false;
+
+static bool s_cached_tbt = true;
+static uint8_t s_cached_brightness = 50U;
+static char s_cached_theme[16] = "WHITE";
+static uint8_t s_cached_rot = 0U;
+static bool s_cached_ble = false;
+static bool s_values_dirty = false;
 
 static void update_selection_styles(void)
 {
@@ -73,6 +79,9 @@ static void update_selection_styles(void)
             lv_obj_set_style_border_color(s_rows[i], lv_color_hex(OPT_BORDER_UNSEL), LV_PART_MAIN);
             lv_obj_set_style_border_width(s_rows[i], 1, LV_PART_MAIN);
             lv_obj_set_style_bg_opa(s_rows[i], LV_OPA_TRANSP, LV_PART_MAIN);
+        }
+        if (s_is_dimmed) {
+            lv_obj_set_style_opa(s_rows[i], (i == s_selected_idx) ? LV_OPA_70 : LV_OPA_20, LV_PART_MAIN);
         }
     }
 }
@@ -129,7 +138,7 @@ lv_obj_t *hud_screen_options_create(lv_obj_t *parent, const hud_theme_palette_t 
 
     const int32_t row_w = (HUD_W * 68) / 100;
     const int32_t area_top = (HUD_H * 22) / 100;
-    const int32_t area_bot = (HUD_H * 82) / 100;
+    const int32_t area_bot = (HUD_H * 78) / 100;
     const int32_t row_gap = (HUD_MIN_DIM >= 360) ? 6 : 2;
     const int32_t row_h = ((area_bot - area_top) - ((OPT_ROW_COUNT - 1) * row_gap)) / OPT_ROW_COUNT;
     const int32_t row_x = (HUD_W - row_w) / 2;
@@ -165,6 +174,14 @@ lv_obj_t *hud_screen_options_create(lv_obj_t *parent, const hud_theme_palette_t 
         s_val_labels[i] = val_lbl;
     }
 
+    snprintf(s_ver_buf, sizeof(s_ver_buf), "v%u.%u.%u",
+             (unsigned)FW_MAJ, (unsigned)FW_MIN, (unsigned)FW_PAT);
+    s_ver_label = lv_label_create(s_root);
+    lv_label_set_text_static(s_ver_label, s_ver_buf);
+    lv_obj_set_style_text_font(s_ver_label, (HUD_MIN_DIM >= 360) ? &hud_font_barlow_18 : LV_FONT_DEFAULT, LV_PART_MAIN);
+    lv_obj_set_style_text_color(s_ver_label, lv_color_hex(0x64748BU), LV_PART_MAIN);
+    lv_obj_align(s_ver_label, LV_ALIGN_BOTTOM_MID, 0, -(HUD_H * 10) / 100);
+
     update_selection_styles();
     update_value_colors();
     lv_obj_update_layout(s_root);
@@ -172,34 +189,67 @@ lv_obj_t *hud_screen_options_create(lv_obj_t *parent, const hud_theme_palette_t 
     return s_root;
 }
 
-void hud_screen_options_sync_values(bool tbt_on, uint8_t brightness_pct, const char *theme_name, uint8_t rot_idx, bool ble_connected)
+static void apply_options_values(void)
 {
     static const uint16_t k_rot_deg[4] = { 0U, 90U, 180U, 270U };
+    uint16_t deg = k_rot_deg[s_cached_rot & 0x03U];
 
-    if (brightness_pct > 100U) {
-        brightness_pct = 100U;
-    }
+    s_ble_connected = s_cached_ble;
 
-    const char *tname = (theme_name != NULL && theme_name[0] != '\0') ? theme_name : "WHITE";
-    uint16_t deg = k_rot_deg[rot_idx & 0x03U];
-    s_ble_connected = ble_connected;
-
-    snprintf(s_val_bufs[OPT_ROW_TBT], sizeof(s_val_bufs[OPT_ROW_TBT]), "%s", tbt_on ? "ON" : "OFF");
-    snprintf(s_val_bufs[OPT_ROW_BRIGHTNESS], sizeof(s_val_bufs[OPT_ROW_BRIGHTNESS]), "%u%%", (unsigned)brightness_pct);
-    snprintf(s_val_bufs[OPT_ROW_THEME], sizeof(s_val_bufs[OPT_ROW_THEME]), "%s", tname);
+    snprintf(s_val_bufs[OPT_ROW_TBT], sizeof(s_val_bufs[OPT_ROW_TBT]), "%s", s_cached_tbt ? "ON" : "OFF");
+    snprintf(s_val_bufs[OPT_ROW_BRIGHTNESS], sizeof(s_val_bufs[OPT_ROW_BRIGHTNESS]), "%u%%", (unsigned)s_cached_brightness);
+    snprintf(s_val_bufs[OPT_ROW_THEME], sizeof(s_val_bufs[OPT_ROW_THEME]), "%s", s_cached_theme);
     snprintf(s_val_bufs[OPT_ROW_ROTATION], sizeof(s_val_bufs[OPT_ROW_ROTATION]), "%u\xC2\xB0", (unsigned)deg);
-    snprintf(s_val_bufs[OPT_ROW_BLE], sizeof(s_val_bufs[OPT_ROW_BLE]), "%s", ble_connected ? "DISCONN" : "IDLE");
+    snprintf(s_val_bufs[OPT_ROW_BLE], sizeof(s_val_bufs[OPT_ROW_BLE]), "%s", s_cached_ble ? "DISCONN" : "IDLE");
+
+    s_values_dirty = false;
 
     if (s_root == NULL) {
         return;
     }
 
-    for (int i = 0; i < OPT_ROW_ABOUT; i++) {
+    for (int i = 0; i < OPT_ROW_COUNT; i++) {
         if (s_val_labels[i] != NULL) {
             lv_label_set_text_static(s_val_labels[i], s_val_bufs[i]);
         }
     }
     update_value_colors();
+}
+
+void hud_screen_options_sync_values(bool tbt_on, uint8_t brightness_pct, const char *theme_name, uint8_t rot_idx, bool ble_connected)
+{
+    if (brightness_pct > 100U) {
+        brightness_pct = 100U;
+    }
+
+    const char *tname = (theme_name != NULL && theme_name[0] != '\0') ? theme_name : "WHITE";
+
+    s_cached_tbt = tbt_on;
+    s_cached_brightness = brightness_pct;
+    size_t i = 0U;
+    while (i < (sizeof(s_cached_theme) - 1U) && tname[i] != '\0') {
+        s_cached_theme[i] = tname[i];
+        i++;
+    }
+    s_cached_theme[i] = '\0';
+    s_cached_rot = rot_idx;
+    s_cached_ble = ble_connected;
+
+    if (s_root != NULL && lv_obj_has_flag(s_root, LV_OBJ_FLAG_HIDDEN)) {
+        s_values_dirty = true;
+        return;
+    }
+
+    apply_options_values();
+}
+
+void hud_screen_options_flush_if_dirty(void)
+{
+    if (!s_values_dirty || s_root == NULL || lv_obj_has_flag(s_root, LV_OBJ_FLAG_HIDDEN)) {
+        return;
+    }
+
+    apply_options_values();
 }
 
 void hud_screen_options_apply_theme(const hud_theme_palette_t *theme)
@@ -272,4 +322,32 @@ hud_option_action_t hud_screen_options_tap(int32_t x, int32_t y)
     }
 
     return HUD_OPT_NONE;
+}
+
+void hud_screen_options_set_dimmed(bool dimmed)
+{
+    s_is_dimmed = dimmed;
+    if (s_root == NULL) {
+        return;
+    }
+
+    lv_opa_t sec_opa = dimmed ? LV_OPA_20 : LV_OPA_COVER;
+    lv_opa_t sel_opa = dimmed ? LV_OPA_70 : LV_OPA_COVER;
+
+#if (BOARD_DISPLAY_SHAPE == BOARD_SHAPE_CIRCLE)
+    if (s_bezel_ring != NULL) {
+        lv_obj_set_style_opa(s_bezel_ring, sec_opa, LV_PART_MAIN);
+    }
+#endif
+    if (s_title_label != NULL) {
+        lv_obj_set_style_opa(s_title_label, sec_opa, LV_PART_MAIN);
+    }
+    if (s_ver_label != NULL) {
+        lv_obj_set_style_opa(s_ver_label, sec_opa, LV_PART_MAIN);
+    }
+    for (int i = 0; i < OPT_ROW_COUNT; i++) {
+        if (s_rows[i] != NULL) {
+            lv_obj_set_style_opa(s_rows[i], (i == s_selected_idx) ? sel_opa : sec_opa, LV_PART_MAIN);
+        }
+    }
 }

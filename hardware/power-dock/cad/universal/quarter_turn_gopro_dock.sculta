@@ -1,0 +1,78 @@
+# Ultra-Minimal Garmin-Style Quarter-Turn Receiver -> Compact 2-Prong GoPro Adapter
+# 33.5 mm OD x 5.6 mm circular housing + 12.5 mm GoPro prong drop (~18.1 mm total height).
+units("mm")
+
+# Receiver housing parameters (mm)
+od_cup = 33.5
+h_cup = 5.6
+id_cavity = 30.2      # inner locking cavity ID
+h_cavity = 2.3        # inner locking cavity height (z = 2.3..4.6)
+id_ring = 22.6        # top retaining ring bore ID
+h_ring = 1.0          # top retaining ring thickness (z = 4.6..5.6)
+w_entry = 8.4         # opposing entry slot width at 0/180 deg (along X)
+
+# Center pogo pocket (oriented 90 deg from entry slots -> long axis along Y)
+pogo_l = 11.5
+pogo_w = 5.0
+pogo_d = 2.2
+cable_exit_d = 3.8
+
+# Compact 2-prong GoPro mount parameters (mm)
+prong_od = 13.5
+prong_t = 2.8
+prong_gap = 3.2
+prong_drop = 12.5
+m5_hole_d = 5.2
+
+_z_cav_bot = h_cup - h_ring - h_cavity    # 2.3 mm locking cavity floor
+
+# 1. Circular outer housing (33.5 mm OD, z = 0..5.6) + locking cavity + retaining bore + entry slots
+_cup_body = (
+    cyl(od_cup * 0.5, h_cup, segs=96, z0=0)
+    | bevel("top_rim", 0.4, segs=1)
+)
+_locking_cav = cyl(id_cavity * 0.5, h_cavity, segs=96, z0=_z_cav_bot)
+_ring_bore = cyl(id_ring * 0.5, h_ring + 1.0, segs=64, z0=h_cup - h_ring - 0.5)
+_entry_slots = box(id_cavity + 0.6, w_entry, h_ring + 1.0, at=(0, 0, h_cup - h_ring * 0.5))
+
+# 2. Flat locking cavity floor (3.3 mm below top -> +0.30 mm clearance under 3.0 mm male bayonet)
+_prong_saddle = box(prong_gap + 2.0 * prong_t, prong_od, 1.0, at=(0, 0, -0.4))
+_pogo_pocket = box(pogo_w, pogo_l, pogo_d + 0.5, at=(0, 0, _z_cav_bot - pogo_d + (pogo_d + 0.5) * 0.5))
+
+# Compact 3.8 mm rear cable exit notch (strictly <= 2.3 mm so clear of locking cavity)
+_cable_exit = (
+    cyl(cable_exit_d * 0.5, od_cup * 0.5 - 2.0, segs=32, z0=4.5)
+    | rot(90, 0, 0)
+    | move(0, 0, _z_cav_bot - cable_exit_d * 0.5)
+)
+
+# 3. Underside compact 2-prong GoPro mount (13.5 mm OD x 2.8 mm thick, 3.2 mm gap, 12.5 mm drop)
+_r_prong = prong_od * 0.5
+_z_hole = -(prong_drop - _r_prong)    # -5.75 mm so bottom tip sits at z = -12.5 mm
+_prong_2d = (
+    circle2d(_r_prong, at=(0, _z_hole), segs=48)
+    | union2d(rect2d(prong_od, abs(_z_hole) + 1.0, at=(0, (_z_hole + 1.0) * 0.5)))
+)
+_x_in = prong_gap * 0.5
+_x_out = _x_in + prong_t
+_prong_left = extrude2d(_prong_2d, -_x_out, -_x_in, plane="yz")
+_prong_right = extrude2d(_prong_2d, _x_in, _x_out, plane="yz")
+_m5_cut = (
+    cyl(m5_hole_d * 0.5, prong_gap + 2.0 * prong_t + 4.0, segs=32, z0=-(_x_out + 2.0))
+    | rot(0, 90, 0)
+    | move(0, 0, _z_hole)
+)
+
+quarter_turn_gopro_dock = (
+    _cup_body
+    | add(_prong_saddle)
+    | add(_prong_left)
+    | add(_prong_right)
+    | cut(_locking_cav)
+    | cut(_ring_bore)
+    | cut(_entry_slots)
+    | cut(_pogo_pocket)
+    | cut(_cable_exit)
+    | cut(_m5_cut)
+    | mat("asa_black", color=(0.14, 0.15, 0.17), roughness=0.42)
+)

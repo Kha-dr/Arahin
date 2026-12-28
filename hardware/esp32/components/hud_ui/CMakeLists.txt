@@ -5,6 +5,10 @@ idf_component_register(
         "hud_screen_options.c"
         "hud_screen_standby.c"
         "hud_screen_ota.c"
+        "fonts/hud_font_barlow_18.c"
+        "fonts/hud_font_barlow_24.c"
+        "fonts/hud_font_barlow_36.c"
+        "fonts/hud_font_barlow_64.c"
     INCLUDE_DIRS
         "include"
     REQUIRES

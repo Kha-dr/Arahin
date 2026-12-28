@@ -40,7 +40,7 @@ const defaultHudConfig: HudConfig = {
   tbtOpacity: 0.95, // TBT background opacity: 0.5..1.0 (default 0.95)
   routingProvider: 'google', // 'google' vs 'osrm'
   travelMode: 'TWO_WHEELER', // 'TWO_WHEELER' | 'DRIVE' | 'BICYCLE'
-  bleMode: 'separate', // 'separate' GATT characteristics vs 'combined' single frame
+  bleMode: 'combined', // 'combined' single frame (falls back to 'separate' if combinedChar unavailable)
   bleRefreshHz: 20, // Default 20 Hz BLE TX refresh rate
   displayRotation: 0, // Default 0 deg display orientation
   bleCompression: false, // Ultra Compression: Relative nibbles, 1B adaptive distance, prefix tokens
@@ -71,15 +71,81 @@ function loadSavedHudConfig(): HudConfig {
 
 export const hudConfig = writable<HudConfig>(loadSavedHudConfig());
 
-// Persist HUD Configuration to localStorage on change
-hudConfig.subscribe((val) => {
-  if (typeof window !== 'undefined') {
+const STORAGE_DEBOUNCE_MS = 2500;
+let pendingHudConfigToSave: HudConfig | null = null;
+let hudConfigSaveTimer: ReturnType<typeof setTimeout> | null = null;
+let pendingTripStatsToSave: TripStats | null = null;
+let tripStatsSaveTimer: ReturnType<typeof setTimeout> | null = null;
+
+function flushPendingStorage(): void {
+  if (typeof window === 'undefined') return;
+  if (hudConfigSaveTimer) {
+    clearTimeout(hudConfigSaveTimer);
+    hudConfigSaveTimer = null;
+  }
+  if (pendingHudConfigToSave) {
+    const val = pendingHudConfigToSave;
+    pendingHudConfigToSave = null;
     try {
       localStorage.setItem('arahin_hud_config', JSON.stringify(val));
     } catch (err) {
       console.warn('Could not save hud config to localStorage:', err);
     }
   }
+
+  if (tripStatsSaveTimer) {
+    clearTimeout(tripStatsSaveTimer);
+    tripStatsSaveTimer = null;
+  }
+  if (pendingTripStatsToSave) {
+    const st = pendingTripStatsToSave;
+    pendingTripStatsToSave = null;
+    try {
+      localStorage.setItem('arahin_trip_stats', JSON.stringify(st));
+    } catch {}
+  }
+}
+
+function scheduleHudConfigSave(val: HudConfig): void {
+  if (typeof window === 'undefined') return;
+  pendingHudConfigToSave = val;
+  if (hudConfigSaveTimer) clearTimeout(hudConfigSaveTimer);
+  hudConfigSaveTimer = setTimeout(() => {
+    hudConfigSaveTimer = null;
+    if (!pendingHudConfigToSave) return;
+    const toSave = pendingHudConfigToSave;
+    pendingHudConfigToSave = null;
+    try {
+      localStorage.setItem('arahin_hud_config', JSON.stringify(toSave));
+    } catch (err) {
+      console.warn('Could not save hud config to localStorage:', err);
+    }
+  }, STORAGE_DEBOUNCE_MS);
+}
+
+function scheduleTripStatsSave(st: TripStats): void {
+  if (typeof window === 'undefined') return;
+  pendingTripStatsToSave = st;
+  if (tripStatsSaveTimer) clearTimeout(tripStatsSaveTimer);
+  tripStatsSaveTimer = setTimeout(() => {
+    tripStatsSaveTimer = null;
+    if (!pendingTripStatsToSave) return;
+    const toSave = pendingTripStatsToSave;
+    pendingTripStatsToSave = null;
+    try {
+      localStorage.setItem('arahin_trip_stats', JSON.stringify(toSave));
+    } catch {}
+  }, STORAGE_DEBOUNCE_MS);
+}
+
+// Persist HUD Configuration to localStorage on change (debounced; skip initial hydration echo)
+let hudConfigHydrated = false;
+hudConfig.subscribe((val) => {
+  if (!hudConfigHydrated) {
+    hudConfigHydrated = true;
+    return;
+  }
+  scheduleHudConfigSave(val);
 });
 
 // Telemetry state: Default location is null until acquired from real device GPS
@@ -254,6 +320,11 @@ export function resetTripStats() {
     startTime: Date.now()
   };
   tripStats.set(fresh);
+  if (tripStatsSaveTimer) {
+    clearTimeout(tripStatsSaveTimer);
+    tripStatsSaveTimer = null;
+  }
+  pendingTripStatsToSave = null;
   if (typeof window !== 'undefined') {
     try {
       localStorage.setItem('arahin_trip_stats', JSON.stringify(fresh));
@@ -268,6 +339,15 @@ export const deviceBattery = writable<{ level: number; charging: boolean }>({ le
 export const activeAccuVoltage = writable<number | null>(null);
 
 if (typeof window !== 'undefined') {
+  window.addEventListener('pagehide', flushPendingStorage);
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') {
+        flushPendingStorage();
+      }
+    });
+  }
+
   // Initialize Web Battery API if available in browser
   if ('getBattery' in navigator) {
     (navigator as any).getBattery().then((battery: any) => {
@@ -319,9 +399,7 @@ if (typeof window !== 'undefined') {
               maxSpeedKmh: Math.round(maxSpd),
               isMoving: isMov
             };
-            try {
-              localStorage.setItem('arahin_trip_stats', JSON.stringify(updated));
-            } catch {}
+            scheduleTripStatsSave(updated);
             return updated;
           });
         }
@@ -333,6 +411,9 @@ if (typeof window !== 'undefined') {
   setInterval(() => {
     const t = get(telemetry);
     const isMoving = (t.speed || 0) >= 3 || t.isSimulating;
+    if (!isMoving && !t.isTracking && !get(tripStats).isMoving) {
+      return;
+    }
     tripStats.update((st) => {
       if (isMoving || t.isTracking) {
         const updated = {
@@ -340,10 +421,11 @@ if (typeof window !== 'undefined') {
           elapsedTimeSeconds: st.elapsedTimeSeconds + 1,
           isMoving
         };
-        try {
-          localStorage.setItem('arahin_trip_stats', JSON.stringify(updated));
-        } catch {}
+        scheduleTripStatsSave(updated);
         return updated;
+      }
+      if (!st.isMoving) {
+        return st;
       }
       return { ...st, isMoving: false };
     });
@@ -414,7 +496,8 @@ export const activeTbtGuidance = derived(
       backgroundKeepAliveService.updateGuidanceNotification(
         guidance.currentStep,
         guidance.distanceToManeuverMeters,
-        guidance.distanceToManeuverMeters <= NAVIGATION_CONFIG.TBT_MANEUVER_TRIGGER_METERS
+        guidance.distanceToManeuverMeters <= NAVIGATION_CONFIG.TBT_MANEUVER_TRIGGER_METERS,
+        guidance.stepIndex
       );
     }
     return guidance;
@@ -484,7 +567,8 @@ export const bleTbtDelta = derived(
       $activeTbtGuidance,
       lastSentTbtState,
       false,
-      $hudConfig.bleCompression === true
+      $hudConfig.bleCompression === true,
+      true
     );
     lastSentTbtState = result.newState;
     return result;
@@ -541,20 +625,23 @@ function buildHudViewPacket(cfg: HudConfig, headingDeg: number): Uint8Array {
     is3D,
     headingDeg,
     ghostRoadStyle: cfg.ghostRoadStyle || 'solid',
-    displayRotation: cfg.displayRotation ?? 0
+    displayRotation: cfg.displayRotation ?? 0,
+    tiltAngle: cfg.tiltAngle ?? 45
   });
 }
 
 function buildModeStatePacket(cfg: HudConfig): Uint8Array {
   const loc = get(telemetry).currentLocation;
-  const dest = get(currentRoute)?.destination;
+  const route = get(currentRoute);
+  const dest = route?.destination;
   const destBearingDeg = loc && dest ? GeoMath.calculateBearing(loc, dest) : 0;
   const destDistMeters = loc && dest ? GeoMath.calculateDistance(loc, dest) : 0;
   return BlePacketProtocol.encodeControlModeState({
     dashboardMode: cfg.dashboardMode,
     navigationMode: cfg.navigationMode,
     destBearingDeg,
-    destDistMeters
+    destDistMeters,
+    destName: route?.destinationName || ''
   });
 }
 
@@ -568,19 +655,57 @@ export async function sendFullHudSettings(cfg: HudConfig, headingDeg: number): P
 }
 
 let suppressHardwareEcho = false;
+let lastBleTxLoc: LatLng | null = null;
+let lastBleTxHeading = 0;
+let lastBleTxContextKey = '';
+
+function shouldUseCombinedMode(cfg: HudConfig): boolean {
+  return cfg.bleMode === 'combined' && get(bleService.metrics).device?.supportsCombined !== false;
+}
+
+function shouldSkipForDeadband(cfg: HudConfig): boolean {
+  if (!cfg.bleDeadband) return false;
+  const t = get(telemetry);
+  if (!t.currentLocation) return false;
+  const route = get(currentRoute);
+  const contextKey = `${route?.summary ?? ''}|${route?.points.length ?? 0}|${get(lookAheadOffset)}|${cfg.bleMode}|${cfg.bleCompression}|${cfg.scaleFactor}|${cfg.showGhostRoads}|${cfg.showTurnByTurn}|${cfg.navigationMode}|${cfg.spatialTilt}|${cfg.tiltAngle}`;
+  if (contextKey !== lastBleTxContextKey || !lastBleTxLoc) {
+    lastBleTxContextKey = contextKey;
+    lastBleTxLoc = t.currentLocation;
+    lastBleTxHeading = t.heading;
+    return false;
+  }
+  if (
+    BlePacketProtocol.isSpatialDeadband(
+      lastBleTxLoc,
+      t.currentLocation,
+      lastBleTxHeading,
+      t.heading
+    )
+  ) {
+    return true;
+  }
+  lastBleTxLoc = t.currentLocation;
+  lastBleTxHeading = t.heading;
+  return false;
+}
 
 // Auto-dispatch BLE packets to connected ESP32 HUD
 if (typeof window !== 'undefined') {
   bleCombinedFrame.subscribe(($frame) => {
     const config = get(hudConfig);
-    if (config.bleMode === 'combined' && $frame && $frame.length > 3) {
+    if (shouldUseCombinedMode(config) && $frame && $frame.length > 3) {
+      const hasTbt = $frame[2] > 0;
+      if (!hasTbt && shouldSkipForDeadband(config)) return;
       bleService.sendCombinedFrame($frame).catch(() => {});
     }
   });
 
   derived([bleVectorPacket, bleIntersectionPacket, bleTbtPacket, hudConfig], (vals) => vals).subscribe(
     ([$vector, $intersections, $tbt, $config]) => {
-      if ($config.bleMode !== 'combined') {
+      if (!shouldUseCombinedMode($config)) {
+        const hasTbt = $tbt.length > 0;
+        if (!hasTbt && shouldSkipForDeadband($config)) return;
         bleService.sendSeparatePackets($vector, $intersections, $tbt).catch(() => {});
       }
     }
@@ -594,6 +719,16 @@ if (typeof window !== 'undefined') {
   let lastGeometryKey: string = '';
   let lastHudViewKey: string = '';
   let lastModeKey: string = '';
+  let lastSentModePacketKey: string = '';
+
+  const sendModeStatePacketIfChanged = (cfg: HudConfig): boolean => {
+    const pkt = buildModeStatePacket(cfg);
+    const key = Array.from(pkt).join(',');
+    if (key === lastSentModePacketKey) return false;
+    lastSentModePacketKey = key;
+    bleService.sendControlCommand(pkt).catch(() => {});
+    return true;
+  };
 
   hudConfig.subscribe(($cfg) => {
     const refreshHz = $cfg.bleRefreshHz ?? 20;
@@ -653,14 +788,28 @@ if (typeof window !== 'undefined') {
     const modeKey = `${$cfg.dashboardMode || 'hud'}_${$cfg.navigationMode || 'route'}`;
     if (modeKey !== lastModeKey) {
       lastModeKey = modeKey;
+      lastSentModePacketKey = '';
       if (!suppressHardwareEcho) {
-        bleService.sendControlCommand(buildModeStatePacket($cfg)).catch(() => {});
+        const pkt = buildModeStatePacket($cfg);
+        if (get(bleService.metrics).status === 'connected') {
+          lastSentModePacketKey = Array.from(pkt).join(',');
+        }
+        bleService.sendControlCommand(pkt).catch(() => {});
       }
     }
   });
 
-  // Sync HUD View heading when telemetry.heading changes >= 6 deg (circular diff), throttled to 300ms
-  // so compass updates never contend with route vector packets during turns.
+  currentRoute.subscribe(() => {
+    lastSentModePacketKey = '';
+    if (get(bleService.metrics).status !== 'connected') return;
+    const cfg = get(hudConfig);
+    if (cfg.navigationMode === 'compass') {
+      sendModeStatePacketIfChanged(cfg);
+    }
+  });
+
+  // Sync HUD View heading when telemetry.heading changes (1 deg / 75ms in Compass Mode,
+  // 6 deg / 300ms in Route Mode) so compass updates stay responsive without contending with route vectors.
   let lastSentHeading = 0;
   let lastHeadingSendTime = 0;
   let headingThrottleTimer: ReturnType<typeof setTimeout> | null = null;
@@ -671,7 +820,8 @@ if (typeof window !== 'undefined') {
     if (get(bleService.metrics).status !== 'connected') return;
 
     const cfg = get(hudConfig);
-    if (cfg.navigationMode === 'compass') {
+    const isCompass = cfg.navigationMode === 'compass';
+    if (isCompass) {
       const nowMode = Date.now();
       const modeElapsed = nowMode - lastModeSyncTime;
       if (modeElapsed >= 500) {
@@ -679,46 +829,52 @@ if (typeof window !== 'undefined') {
           clearTimeout(modeSyncThrottleTimer);
           modeSyncThrottleTimer = null;
         }
-        lastModeSyncTime = nowMode;
-        bleService.sendControlCommand(buildModeStatePacket(cfg)).catch(() => {});
+        if (sendModeStatePacketIfChanged(cfg)) {
+          lastModeSyncTime = nowMode;
+        }
       } else if (!modeSyncThrottleTimer) {
         modeSyncThrottleTimer = setTimeout(() => {
           modeSyncThrottleTimer = null;
           if (get(bleService.metrics).status !== 'connected') return;
           const latestCfg = get(hudConfig);
           if (latestCfg.navigationMode !== 'compass') return;
-          lastModeSyncTime = Date.now();
-          bleService.sendControlCommand(buildModeStatePacket(latestCfg)).catch(() => {});
+          if (sendModeStatePacketIfChanged(latestCfg)) {
+            lastModeSyncTime = Date.now();
+          }
         }, 500 - modeElapsed);
       }
     }
 
+    const minHeadingDiff = isCompass ? 1 : 6;
+    const headingIntervalMs = isCompass ? 75 : 300;
     const heading = Number.isFinite($t.heading) ? $t.heading : 0;
     const diff = Math.abs((((heading - lastSentHeading) % 360) + 540) % 360 - 180);
-    if (diff < 6) return;
+    if (diff < minHeadingDiff) return;
 
     const now = Date.now();
     const elapsed = now - lastHeadingSendTime;
-    if (elapsed >= 300) {
+    if (elapsed >= headingIntervalMs) {
       if (headingThrottleTimer) {
         clearTimeout(headingThrottleTimer);
         headingThrottleTimer = null;
       }
       lastSentHeading = heading;
       lastHeadingSendTime = now;
-      bleService.sendControlCommand(buildHudViewPacket(get(hudConfig), heading)).catch(() => {});
+      bleService.sendControlCommand(buildHudViewPacket(cfg, heading)).catch(() => {});
     } else if (!headingThrottleTimer) {
       headingThrottleTimer = setTimeout(() => {
         headingThrottleTimer = null;
         if (get(bleService.metrics).status !== 'connected') return;
+        const latestCfg = get(hudConfig);
+        const latestMinHeadingDiff = latestCfg.navigationMode === 'compass' ? 1 : 6;
         const latestHeading = Number.isFinite(get(telemetry).heading) ? get(telemetry).heading : 0;
         const latestDiff = Math.abs((((latestHeading - lastSentHeading) % 360) + 540) % 360 - 180);
-        if (latestDiff >= 6) {
+        if (latestDiff >= latestMinHeadingDiff) {
           lastSentHeading = latestHeading;
           lastHeadingSendTime = Date.now();
-          bleService.sendControlCommand(buildHudViewPacket(get(hudConfig), latestHeading)).catch(() => {});
+          bleService.sendControlCommand(buildHudViewPacket(latestCfg, latestHeading)).catch(() => {});
         }
-      }, 300 - elapsed);
+      }, headingIntervalMs - elapsed);
     }
   });
 
@@ -728,6 +884,8 @@ if (typeof window !== 'undefined') {
     const isNowConnected = $m.status === 'connected';
     if (isNowConnected && !wasBleConnected) {
       lastSentTbtState = null;
+      lastBleTxLoc = null;
+      lastSentModePacketKey = '';
       const cfg = get(hudConfig);
       const initialHeading = get(telemetry).heading || 0;
       lastSentHeading = initialHeading;
@@ -745,7 +903,7 @@ if (typeof window !== 'undefined') {
           latestCfg.bleCompression === true
         );
         lastSentTbtState = fullTbt.newState;
-        if (latestCfg.bleMode === 'combined') {
+        if (shouldUseCombinedMode(latestCfg)) {
           const frame = BlePacketProtocol.encodeCombinedFrame(vec, inter, fullTbt.packet);
           if (frame.length > 3) {
             bleService.sendCombinedFrame(frame).catch(() => {});
@@ -962,6 +1120,7 @@ export function clearRoute(): void {
   currentRoute.set(null);
   routeError.set(null);
   lastSentTbtState = null;
+  lastBleTxLoc = null;
   breadcrumbs.set([]);
 
   const cfg = get(hudConfig);
@@ -973,11 +1132,11 @@ export function clearRoute(): void {
     const emptyVec = new Uint8Array(0);
     const emptyInter = new Uint8Array(0);
     const emptyTbt = new Uint8Array([0x00]); // Explicit TBT CLEARED byte per BlePacketProtocol.encodeTbtDeltaPacket
-    if (get(hudConfig).bleMode === 'combined') {
+    if (shouldUseCombinedMode(get(hudConfig))) {
       const emptyFrame = BlePacketProtocol.encodeCombinedFrame(emptyVec, emptyInter, emptyTbt);
-      bleService.sendCombinedFrame(emptyFrame).catch(() => {});
+      bleService.sendCombinedFrame(emptyFrame, true).catch(() => {});
     } else {
-      bleService.sendSeparatePackets(emptyVec, emptyInter, emptyTbt).catch(() => {});
+      bleService.sendSeparatePackets(emptyVec, emptyInter, emptyTbt, true).catch(() => {});
     }
   }
 }

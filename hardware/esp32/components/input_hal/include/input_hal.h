@@ -44,15 +44,25 @@ void input_hal_emit(arahin_input_event_type_t type, arahin_kilas_signal_t signal
                     uint16_t param1, uint16_t param2);
 
 /**
- * @brief Start default GPIO button ISR and debounce task.
- * @param single_button_nav_mode True for 1-button non-touch navigation mapping on BOOT.
+ * @brief Start GPIO button driver (BOOT and optional GPIO PWR).
+ * @param has_external_pwr True if board has an external PMU/I2C PWR button.
  */
-esp_err_t input_hal_start_default_buttons(bool single_button_nav_mode);
+esp_err_t input_button_init(bool has_external_pwr);
+
+/**
+ * @brief Inject a PMU/I2C-backed PWR button press into the button double-click state machine.
+ */
+void input_button_on_pwr_press(void);
 
 /**
  * @brief Start CST9217 I2C touch driver and gesture task (returns ESP_ERR_NOT_SUPPORTED if !BOARD_HAS_TOUCH).
  */
-esp_err_t input_hal_start_cst9217_touch(void);
+esp_err_t input_touch_init(void);
+
+/**
+ * @brief Return the active I2C master bus handle created by the touch driver (NULL if not started).
+ */
+void *input_hal_get_touch_i2c_bus(void);
 
 /**
  * @brief Board-owned input initialization hook (weak default provided by input_hal).

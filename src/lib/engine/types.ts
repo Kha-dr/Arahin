@@ -113,6 +113,7 @@ export interface HudPaletteDef {
   accent: string;
   compassTicks: string;
   vehicleFill: string;
+  lookAheadColor: string;
 }
 
 export const HUD_COLOR_PALETTES: Record<HudColorTheme, HudPaletteDef> = {
@@ -125,7 +126,8 @@ export const HUD_COLOR_PALETTES: Record<HudColorTheme, HudPaletteDef> = {
     routeFade: 'rgba(255, 255, 255, 0.70)',
     accent: '#38bdf8',
     compassTicks: '#64748b',
-    vehicleFill: '#ffffff'
+    vehicleFill: '#38bdf8',
+    lookAheadColor: '#ffb703'
   },
   cyan: {
     id: 'cyan',
@@ -136,7 +138,8 @@ export const HUD_COLOR_PALETTES: Record<HudColorTheme, HudPaletteDef> = {
     routeFade: 'rgba(0, 245, 255, 0.70)',
     accent: '#00f5ff',
     compassTicks: '#0e7490',
-    vehicleFill: '#00f5ff'
+    vehicleFill: '#ffb703',
+    lookAheadColor: '#ff5e5b'
   },
   amber: {
     id: 'amber',
@@ -147,7 +150,8 @@ export const HUD_COLOR_PALETTES: Record<HudColorTheme, HudPaletteDef> = {
     routeFade: 'rgba(255, 183, 3, 0.70)',
     accent: '#ffb703',
     compassTicks: '#b45309',
-    vehicleFill: '#ffb703'
+    vehicleFill: '#00e5ff',
+    lookAheadColor: '#ffffff'
   },
   emerald: {
     id: 'emerald',
@@ -158,7 +162,8 @@ export const HUD_COLOR_PALETTES: Record<HudColorTheme, HudPaletteDef> = {
     routeFade: 'rgba(16, 185, 129, 0.70)',
     accent: '#10b981',
     compassTicks: '#047857',
-    vehicleFill: '#10b981'
+    vehicleFill: '#ffb703',
+    lookAheadColor: '#38bdf8'
   },
   monochrome: {
     id: 'monochrome',
@@ -169,7 +174,8 @@ export const HUD_COLOR_PALETTES: Record<HudColorTheme, HudPaletteDef> = {
     routeFade: 'rgba(226, 232, 240, 0.65)',
     accent: '#94a3b8',
     compassTicks: '#475569',
-    vehicleFill: '#e2e8f0'
+    vehicleFill: '#38bdf8',
+    lookAheadColor: '#ffb703'
   }
 };
 

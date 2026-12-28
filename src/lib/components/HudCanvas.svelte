@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, afterUpdate, onDestroy } from 'svelte';
+  import { onMount, onDestroy } from 'svelte';
   import {
     spatialResult,
     hudConfig,
@@ -254,7 +254,32 @@
 
   let canvasEl: HTMLCanvasElement;
   let containerEl: HTMLDivElement;
-  let animFrameId: number | null = null;
+  let cachedCtx: CanvasRenderingContext2D | null = null;
+  let cachedCtxCanvas: HTMLCanvasElement | null = null;
+  let routeLayerCanvas: HTMLCanvasElement | null = null;
+  let routeLayerCtx: CanvasRenderingContext2D | null = null;
+  let rafId: number | null = null;
+  let smoothedBankRad = 0;
+  let prevHeadingDeg: number | null = null;
+
+  interface HudGradientCache {
+    key: string;
+    innerRingGrad: CanvasGradient | null;
+    outerRingGrad: CanvasGradient | null;
+    routeGradMain: CanvasGradient | null;
+    routeGradOffscreen: CanvasGradient | null;
+    horizonFadeGrad: CanvasGradient | null;
+    tailFadeGrad: CanvasGradient | null;
+  }
+  let gradientCache: HudGradientCache | null = null;
+
+  function scheduleRender() {
+    if (typeof window === 'undefined' || rafId !== null) return;
+    rafId = requestAnimationFrame(() => {
+      rafId = null;
+      renderHud();
+    });
+  }
 
   $: effectiveTbtStep = isDummyPreview ? dummyTbtStep : $activeTbtGuidance.currentStep;
   $: effectiveDistance = isDummyPreview ? 140 : $activeTbtGuidance.distanceToManeuverMeters;
@@ -267,7 +292,12 @@
       return; // Suspend 2D canvas draw calls when screen is off / phone in pocket
     }
     if (!canvasEl) return;
-    const ctx = canvasEl.getContext('2d');
+    if (!cachedCtx || cachedCtxCanvas !== canvasEl) {
+      cachedCtx = canvasEl.getContext('2d');
+      cachedCtxCanvas = canvasEl;
+      gradientCache = null;
+    }
+    const ctx = cachedCtx;
     if (!ctx) return;
 
     const dpr = window.devicePixelRatio || 1;
@@ -313,10 +343,15 @@
     const radius = Math.min(displayW, displayH) / 2 - 4;
     const is3D = config.spatialTilt !== false && config.dashboardMode !== 'bike_computer';
     const tiltDeg = is3D ? Math.min(65, Math.max(0, Number(config.tiltAngle ?? 45))) : 0;
+    const isPerspective3D = is3D && tiltDeg > 0;
     const tiltRad = (tiltDeg * Math.PI) / 180;
     const sinTilt = Math.sin(tiltRad);
+    const cosTilt = Math.cos(tiltRad);
     const cosTiltHalf = Math.cos(tiltRad * 0.5);
-    const riderY = is3D && tiltDeg > 0 ? centerY + (displayH * 0.20) * sinTilt : centerY;
+    const riderY = isPerspective3D ? centerY + (displayH * 0.20) * sinTilt : centerY;
+    const horizonY = isPerspective3D
+      ? Math.round(displayH * Math.min(0.30, Math.max(0.14, 0.12 + 0.18 * sinTilt)))
+      : 0;
 
     // Real-world scale-aware road width in canvas pixels (normalized to 240 wire space for >255px boards)
     const roadWidthMeters = Number(config.roadWidthMeters) || 5.0;
@@ -520,6 +555,21 @@
     }
 
     const isLookAheadActive = !isDummyPreview && ($isLookAheadMode || $lookAheadOffset > 0);
+    const activeThemeKey: HudColorTheme = config.colorTheme || 'white';
+    const activeThemePalette = HUD_COLOR_PALETTES[activeThemeKey] || HUD_COLOR_PALETTES.white;
+
+    const gradCacheKey = `${displayW}|${displayH}|${activeThemeKey}|${riderY}|${horizonY}|${isPerspective3D}`;
+    if (!gradientCache || gradientCache.key !== gradCacheKey) {
+      gradientCache = {
+        key: gradCacheKey,
+        innerRingGrad: null,
+        outerRingGrad: null,
+        routeGradMain: null,
+        routeGradOffscreen: null,
+        horizonFadeGrad: null,
+        tailFadeGrad: null
+      };
+    }
 
     // 1. Draw Clean Monochrome HUD Bezel & Boundary
     ctx.save();
@@ -528,7 +578,7 @@
       ctx.arc(centerX, centerY, radius, 0, Math.PI * 2);
       ctx.fillStyle = HUD_THEME.BG_COLOR;
       ctx.fill();
-      ctx.strokeStyle = isLookAheadActive ? '#FFB703' : HUD_THEME.BEZEL_STROKE_COLOR;
+      ctx.strokeStyle = isLookAheadActive ? activeThemePalette.lookAheadColor : HUD_THEME.BEZEL_STROKE_COLOR;
       ctx.lineWidth = isLookAheadActive ? HUD_THEME.BEZEL_STROKE_WIDTH + 1 : HUD_THEME.BEZEL_STROKE_WIDTH;
       ctx.stroke();
 
@@ -540,7 +590,7 @@
       ctx.rect(4, 4, displayW - 8, displayH - 8);
       ctx.fillStyle = HUD_THEME.BG_COLOR;
       ctx.fill();
-      ctx.strokeStyle = isLookAheadActive ? '#FFB703' : HUD_THEME.BEZEL_STROKE_COLOR;
+      ctx.strokeStyle = isLookAheadActive ? activeThemePalette.lookAheadColor : HUD_THEME.BEZEL_STROKE_COLOR;
       ctx.lineWidth = isLookAheadActive ? HUD_THEME.BEZEL_STROKE_WIDTH + 1 : HUD_THEME.BEZEL_STROKE_WIDTH;
       ctx.stroke();
 
@@ -549,54 +599,69 @@
       ctx.clip();
     }
 
-    // 2. Range Rings & Distance Markers (Clean Concentric HUD Reticles with Distant Horizon Fade)
+    // 2. Range Rings & Distance Markers (Ground-plane elliptical in 3D, circular in 2D)
     ctx.save();
     ctx.lineWidth = 1;
     ctx.setLineDash(HUD_THEME.RANGE_RINGS_DASH);
 
-    const ringCenterY = is3D ? riderY : centerY;
+    const ringCenterY = isPerspective3D ? riderY : centerY;
+    const innerRx = radius * 0.33;
+    const outerRx = radius * 0.66;
+    const ringSquash = isPerspective3D ? Math.max(0.38, cosTilt) : 1.0;
+    const innerRy = innerRx * ringSquash;
+    const outerRy = outerRx * ringSquash;
+    const innerCy = isPerspective3D ? riderY - innerRx * 0.08 * sinTilt : centerY;
+    const outerCy = isPerspective3D ? riderY - outerRx * 0.08 * sinTilt : centerY;
+
+    const strokeRangeRing = (cy: number, rx: number, ry: number) => {
+      ctx.beginPath();
+      if (isPerspective3D) {
+        ctx.ellipse(centerX, cy, rx, ry, 0, 0, Math.PI * 2);
+      } else {
+        ctx.arc(centerX, cy, rx, 0, Math.PI * 2);
+      }
+      ctx.stroke();
+    };
 
     if (!isCube) {
       // Inner Ring (Closer distance - higher clarity)
-      const innerGrad = ctx.createLinearGradient(0, ringCenterY - radius * 0.35, 0, ringCenterY + radius * 0.35);
-      innerGrad.addColorStop(0.0, is3D ? 'rgba(30, 41, 59, 0.40)' : HUD_THEME.RANGE_RINGS_COLOR);
-      innerGrad.addColorStop(0.5, HUD_THEME.RANGE_RINGS_COLOR);
-      innerGrad.addColorStop(1.0, HUD_THEME.RANGE_RINGS_COLOR);
+      if (!gradientCache.innerRingGrad) {
+        const g = ctx.createLinearGradient(0, innerCy - innerRy * 1.05, 0, innerCy + innerRy * 1.05);
+        g.addColorStop(0.0, isPerspective3D ? 'rgba(30, 41, 59, 0.40)' : HUD_THEME.RANGE_RINGS_COLOR);
+        g.addColorStop(0.5, HUD_THEME.RANGE_RINGS_COLOR);
+        g.addColorStop(1.0, HUD_THEME.RANGE_RINGS_COLOR);
+        gradientCache.innerRingGrad = g;
+      }
 
-      ctx.strokeStyle = innerGrad;
-      ctx.beginPath();
-      ctx.arc(centerX, ringCenterY, radius * 0.33, 0, Math.PI * 2);
-      ctx.stroke();
+      ctx.strokeStyle = gradientCache.innerRingGrad;
+      strokeRangeRing(innerCy, innerRx, innerRy);
 
       // Outer / Further Ring (Distant perimeter - smooth alpha fade out)
-      const outerGrad = ctx.createLinearGradient(0, ringCenterY - radius * 0.70, 0, ringCenterY + radius * 0.70);
-      outerGrad.addColorStop(0.0, is3D ? 'rgba(30, 41, 59, 0.00)' : 'rgba(30, 41, 59, 0.20)');
-      outerGrad.addColorStop(0.35, is3D ? 'rgba(30, 41, 59, 0.20)' : 'rgba(30, 41, 59, 0.40)');
-      outerGrad.addColorStop(1.0, 'rgba(30, 41, 59, 0.60)');
+      if (!gradientCache.outerRingGrad) {
+        const g = ctx.createLinearGradient(0, outerCy - outerRy * 1.05, 0, outerCy + outerRy * 1.05);
+        g.addColorStop(0.0, isPerspective3D ? 'rgba(30, 41, 59, 0.00)' : 'rgba(30, 41, 59, 0.20)');
+        g.addColorStop(0.35, isPerspective3D ? 'rgba(30, 41, 59, 0.20)' : 'rgba(30, 41, 59, 0.40)');
+        g.addColorStop(1.0, 'rgba(30, 41, 59, 0.60)');
+        gradientCache.outerRingGrad = g;
+      }
 
-      ctx.strokeStyle = outerGrad;
-      ctx.beginPath();
-      ctx.arc(centerX, ringCenterY, radius * 0.66, 0, Math.PI * 2);
-      ctx.stroke();
+      ctx.strokeStyle = gradientCache.outerRingGrad;
+      strokeRangeRing(outerCy, outerRx, outerRy);
     } else {
       ctx.strokeStyle = HUD_THEME.RANGE_RINGS_COLOR;
       ctx.beginPath();
-      ctx.moveTo(centerX, 0);
+      ctx.moveTo(centerX, isPerspective3D ? horizonY : 0);
       ctx.lineTo(centerX, displayH);
       ctx.moveTo(0, ringCenterY);
       ctx.lineTo(displayW, ringCenterY);
       ctx.stroke();
 
       ctx.strokeStyle = 'rgba(30, 41, 59, 0.70)';
-      ctx.beginPath();
-      ctx.arc(centerX, ringCenterY, radius * 0.33, 0, Math.PI * 2);
-      ctx.stroke();
+      strokeRangeRing(innerCy, innerRx, innerRy);
 
       // Outer further ring faded out
       ctx.strokeStyle = 'rgba(30, 41, 59, 0.30)';
-      ctx.beginPath();
-      ctx.arc(centerX, ringCenterY, radius * 0.66, 0, Math.PI * 2);
-      ctx.stroke();
+      strokeRangeRing(outerCy, outerRx, outerRy);
     }
     ctx.setLineDash([]);
     ctx.restore();
@@ -607,7 +672,7 @@
         if (ym >= 0) {
           const depth = 1.0 + (ym / 40.0) * sinTilt;
           return {
-            x: centerX + (xm * scaleFactor * scale) / Math.pow(depth, 0.75 * sinTilt),
+            x: centerX + (xm * scaleFactor * scale) / depth,
             y: riderY - (ym * scaleFactor * scale * cosTiltHalf) / depth
           };
         } else {
@@ -623,9 +688,9 @@
       };
     };
 
-    // Helper to build the main route Path2D directly from binary byte stream or dummy preview
-    const buildRoutePath = () => {
-      const path = new Path2D();
+    // Helper to build the main route points directly from binary byte stream or dummy preview
+    const buildRoutePoints = (): { x: number; y: number }[] => {
+      const pts: { x: number; y: number }[] = [];
       if (isDummyPreview) {
         // Metric points in real meters relative to vehicle center (0m, 0m)
         const dummyMetricPoints = [
@@ -642,13 +707,10 @@
           { xm: -60.0, ym: 96 }
         ];
 
-        const p0 = meterToPx(dummyMetricPoints[0].xm, dummyMetricPoints[0].ym);
-        path.moveTo(p0.x, p0.y);
-        for (let i = 1; i < dummyMetricPoints.length; i++) {
-          const pt = meterToPx(dummyMetricPoints[i].xm, dummyMetricPoints[i].ym);
-          path.lineTo(pt.x, pt.y);
+        for (let i = 0; i < dummyMetricPoints.length; i++) {
+          pts.push(meterToPx(dummyMetricPoints[i].xm, dummyMetricPoints[i].ym));
         }
-        return path;
+        return pts;
       }
 
       if (bytes && bytes.length >= 4) {
@@ -658,18 +720,24 @@
           const sx = bytes[i] * wireScaleX;
           const sy = bytes[i + 1] * wireScaleY;
           if (!Number.isFinite(sx) || !Number.isFinite(sy)) continue;
-          if (i === 0) {
-            path.moveTo(sx, sy);
-          } else {
-            path.lineTo(sx, sy);
-          }
+          pts.push({ x: sx, y: sy });
         }
       }
-      return path;
+      return pts;
     };
 
-    const hasRoute = isDummyPreview || (bytes && bytes.length >= 4);
-    const routePath = hasRoute ? buildRoutePath() : null;
+    const routePoints = buildRoutePoints();
+    const hasRoute = routePoints.length >= 2;
+    const horizonFadeBand = Math.max(1, (displayH - horizonY) * 0.16);
+    const tailStart = riderY + displayH * 0.12;
+    const tailEnd = Math.min(displayH, riderY + displayH * 0.30);
+    const getPerspectiveFadeAlpha = (y: number): number => {
+      if (!isPerspective3D) return 1;
+      if (y <= horizonY || y >= tailEnd) return 0;
+      const hFade = y < horizonY + horizonFadeBand ? (y - horizonY) / horizonFadeBand : 1;
+      const tFade = y > tailStart ? (tailEnd - y) / Math.max(1, tailEnd - tailStart) : 1;
+      return Math.max(0, Math.min(1, hFade, tFade));
+    };
 
     // 3. Ghost Road Branches: Crossroads (Solid, Outline, or Dashes)
     if (config.navigationMode !== 'compass' && config.showGhostRoads !== false) {
@@ -829,6 +897,11 @@
         ctx.restore();
       } else if (ghostBranches.length > 0) {
         ctx.save();
+        if (isPerspective3D) {
+          ctx.beginPath();
+          ctx.rect(0, horizonY, displayW, Math.max(0, tailEnd - horizonY));
+          ctx.clip();
+        }
         ctx.lineCap = HUD_THEME.ROUTE_LINE_CAP;
         ctx.lineJoin = HUD_THEME.ROUTE_LINE_JOIN;
 
@@ -844,6 +917,12 @@
           if (!Number.isFinite(startX) || !Number.isFinite(startY) || !Number.isFinite(endX) || !Number.isFinite(endY)) {
             continue;
           }
+
+          // Lock ghost branch fade to its junction anchor on the main route so it never floats orphaned
+          const anchorAlpha = getPerspectiveFadeAlpha(startY);
+          if (anchorAlpha < 0.04) continue;
+          const endAlpha = getPerspectiveFadeAlpha(endY);
+          ctx.globalAlpha = Math.min(anchorAlpha, Math.max(anchorAlpha * 0.25, (anchorAlpha + endAlpha) * 0.5));
 
           if (Math.abs(startX - endX) < 0.001 && Math.abs(startY - endY) < 0.001) {
             endX += 0.01;
@@ -935,6 +1014,7 @@
 
     // 3.5. Live Breadcrumbs Trail (Recorded Path History - ONLY in Compass / Off-Road Mode)
     if (config.navigationMode === 'compass' && $breadcrumbs && $breadcrumbs.length > 1 && $telemetry.currentLocation) {
+      const curLoc = $telemetry.currentLocation;
       ctx.save();
       ctx.strokeStyle = 'rgba(56, 189, 248, 0.45)';
       ctx.lineWidth = Math.max(1.8, roadWidthPx * 0.45);
@@ -943,9 +1023,12 @@
       let started = false;
       for (let i = 0; i < $breadcrumbs.length; i++) {
         const bPt = $breadcrumbs[i];
-        const dist = GeoMath.calculateDistance($telemetry.currentLocation, bPt);
+        if (Math.abs(bPt.lat - curLoc.lat) > 0.002 || Math.abs(bPt.lng - curLoc.lng) > 0.002) {
+          continue;
+        }
+        const dist = GeoMath.calculateDistance(curLoc, bPt);
         if (dist > 150) continue;
-        const bearing = GeoMath.calculateBearing($telemetry.currentLocation, bPt);
+        const bearing = GeoMath.calculateBearing(curLoc, bPt);
         const relAngle = ((bearing - ($telemetry.heading || 0) + 360) % 360) * Math.PI / 180;
         const dx = dist * Math.sin(relAngle);
         const dy = dist * Math.cos(relAngle);
@@ -954,15 +1037,15 @@
         if (is3D && tiltDeg > 0) {
           if (dy >= 0) {
             const depth = 1.0 + (dy / 40.0) * sinTilt;
-            bx = centerX + (dx * scaleFactor * scale) / Math.pow(depth, 0.75 * sinTilt);
-            by = riderY - (dy * scaleFactor * scale * cosTiltHalf) / depth;
+            bx = centerX + (dx * scaleFactor * wireScale) / depth;
+            by = riderY - (dy * scaleFactor * wireScale * cosTiltHalf) / depth;
           } else {
-            bx = centerX + dx * scaleFactor * scale;
-            by = riderY - dy * scaleFactor * scale * (1.0 - 0.25 * sinTilt);
+            bx = centerX + dx * scaleFactor * wireScale;
+            by = riderY - dy * scaleFactor * wireScale * (1.0 - 0.25 * sinTilt);
           }
         } else {
-          bx = centerX + dx * scaleFactor * scale;
-          by = centerY - dy * scaleFactor * scale;
+          bx = centerX + dx * scaleFactor * wireScale;
+          by = centerY - dy * scaleFactor * wireScale;
         }
         if (!started) {
           ctx.moveTo(bx, by);
@@ -980,120 +1063,392 @@
       const dest = $currentRoute.destination;
       if (dest.lat !== 0) {
         const targetBearing = GeoMath.calculateBearing($telemetry.currentLocation, dest);
+        const targetDistM = GeoMath.calculateDistance($telemetry.currentLocation, dest);
         const relDeg = (targetBearing - ($telemetry.heading || 0) + 360) % 360;
         const rad = (relDeg * Math.PI) / 180;
-        const ptrDist = radius - 6;
-        const px = centerX + Math.sin(rad) * ptrDist;
-        const py = (is3D ? riderY : centerY) - Math.cos(rad) * ptrDist;
 
+        if (targetDistM > 2 && isPerspective3D && horizonY > 0) {
+          const relSigned = ((relDeg + 180) % 360) - 180;
+          const absRel = Math.abs(relSigned);
+
+          // Exact bearing point on the 3D curved horizon skyline (matches section 5)
+          const nx = Math.max(-1, Math.min(1, relSigned / 65));
+          const hx = centerX + nx * (displayW * 0.37);
+          const hy = horizonY + (displayH * 0.04) * nx * nx;
+
+          // Outer bezel pointer base point
+          const ptrR = radius - 4;
+          const bx = centerX + Math.sin(rad) * ptrR;
+          const by = centerY - Math.cos(rad) * ptrR;
+
+          // Smoothly blend far endpoint from horizon skyline to outer bezel across 58°..72°
+          let wBezel = 0;
+          if (absRel >= 72) {
+            wBezel = 1;
+          } else if (absRel > 58) {
+            const s = (absRel - 58) / 14;
+            wBezel = s * s * (3 - 2 * s);
+          }
+          const farX = hx + (bx - hx) * wBezel;
+          const farY = hy + (by - hy) * wBezel;
+
+          // Projective distance range uStart..uEnd using D0 = 40 / max(0.25, sinTilt)
+          const maxRayM = Math.min(380, targetDistM);
+          const d0 = 40 / Math.max(0.25, sinTilt);
+          const uStart = Math.min(0.14, 6 / (6 + d0));
+          const uEnd = maxRayM / (maxRayM + d0);
+
+          const steps = 8;
+          const rayPts: { x: number; y: number }[] = [];
+          for (let i = 0; i <= steps; i++) {
+            const frac = i / steps;
+            const u = uStart + (uEnd - uStart) * (1 - Math.pow(1 - frac, 1.35));
+            const sx = centerX + (farX - centerX) * u;
+            const sy = riderY + (farY - riderY) * u;
+            rayPts.push({ x: sx, y: sy });
+          }
+
+          ctx.save();
+          ctx.beginPath();
+          ctx.rect(0, horizonY, displayW, Math.max(0, tailEnd - horizonY));
+          ctx.clip();
+          ctx.lineCap = 'round';
+          ctx.setLineDash([]);
+
+          const denom = Math.max(1, riderY - horizonY);
+          for (let i = 0; i < rayPts.length - 1; i++) {
+            const p0 = rayPts[i];
+            const p1 = rayPts[i + 1];
+            const midY = (p0.y + p1.y) * 0.5;
+            const fade = getPerspectiveFadeAlpha(midY);
+            if (fade <= 0) continue;
+
+            const t = Math.min(1, Math.max(0, (midY - horizonY) / denom));
+            ctx.lineWidth = Math.max(1.0, 2.6 * (0.38 + 0.62 * t));
+            ctx.strokeStyle = `rgba(0, 230, 118, ${(0.76 * fade * fade).toFixed(3)})`;
+            ctx.beginPath();
+            ctx.moveTo(p0.x, p0.y);
+            ctx.lineTo(p0.x + (p1.x - p0.x) * 0.72, p0.y + (p1.y - p0.y) * 0.72);
+            ctx.stroke();
+          }
+
+          // Draw green target pin dot when destination is within visible range
+          if (targetDistM <= 380 && rayPts.length > 0) {
+            const endPt = rayPts[rayPts.length - 1];
+            const endFade = getPerspectiveFadeAlpha(endPt.y);
+            if (endFade > 0.08) {
+              const tEnd = Math.min(1, Math.max(0, (endPt.y - horizonY) / denom));
+              const dotR = Math.max(2.5, 5.0 * (0.45 + 0.55 * tEnd));
+              ctx.fillStyle = `rgba(0, 230, 118, ${(0.95 * endFade).toFixed(3)})`;
+              ctx.beginPath();
+              ctx.arc(endPt.x, endPt.y, dotR, 0, Math.PI * 2);
+              ctx.fill();
+            }
+          }
+          ctx.restore();
+        } else if (targetDistM > 2) {
+          const startY = is3D ? riderY : centerY;
+          const ptrX = centerX + Math.sin(rad) * (radius - 4);
+          const ptrY = centerY - Math.cos(rad) * (radius - 4);
+          const vx = ptrX - centerX;
+          const vy = ptrY - startY;
+          const maxLen = Math.hypot(vx, vy);
+          const worldPx = targetDistM * scaleFactor * scale;
+          const drawLen = Math.min(maxLen - 8, worldPx);
+
+          if (drawLen > 14 && maxLen > 18) {
+            const t0 = 12 / maxLen;
+            const t1 = drawLen / maxLen;
+            const x0 = centerX + vx * t0;
+            const y0 = startY + vy * t0;
+            const x1 = centerX + vx * t1;
+            const y1 = startY + vy * t1;
+
+            ctx.save();
+            const rayGrad = ctx.createLinearGradient(x0, y0, x1, y1);
+            rayGrad.addColorStop(0, 'rgba(0, 230, 118, 0.22)');
+            rayGrad.addColorStop(1, 'rgba(0, 230, 118, 0.78)');
+            ctx.strokeStyle = rayGrad;
+            ctx.lineWidth = 2;
+            ctx.lineCap = 'round';
+            ctx.setLineDash([5, 5]);
+            ctx.beginPath();
+            ctx.moveTo(x0, y0);
+            ctx.lineTo(x1, y1);
+            ctx.stroke();
+            if (worldPx < maxLen - 8) {
+              ctx.fillStyle = '#00e676';
+              ctx.beginPath();
+              ctx.arc(x1, y1, 4, 0, Math.PI * 2);
+              ctx.fill();
+            }
+            ctx.restore();
+          }
+        }
+      }
+    }
+
+    // 4. Main Route Vector: Perspective Tapered Segments in 3D or Single-Pass Path in 2D
+    if (config.navigationMode !== 'compass' && hasRoute && Number.isFinite(radius) && radius > 0) {
+      const palette = activeThemePalette;
+
+      const gradCenterY = isPerspective3D ? riderY : centerY;
+      const gradRadius = Math.max(10, radius * 0.95);
+      const getRouteGradient = (targetCtx: CanvasRenderingContext2D, isOffscreen: boolean) => {
+        const cached = isOffscreen ? gradientCache!.routeGradOffscreen : gradientCache!.routeGradMain;
+        if (cached) return cached;
+        const grad = targetCtx.createRadialGradient(centerX, gradCenterY, 4, centerX, gradCenterY, gradRadius);
+        grad.addColorStop(0.0, palette.routeSolid);
+        grad.addColorStop(0.40, palette.routeSolid);
+        grad.addColorStop(0.70, palette.routeFade);
+        grad.addColorStop(0.88, 'rgba(255, 255, 255, 0.20)');
+        grad.addColorStop(1.0, 'rgba(255, 255, 255, 0.0)');
+        if (isOffscreen) {
+          gradientCache!.routeGradOffscreen = grad;
+        } else {
+          gradientCache!.routeGradMain = grad;
+        }
+        return grad;
+      };
+
+      if (isPerspective3D) {
+        if (!routeLayerCanvas && typeof document !== 'undefined') {
+          routeLayerCanvas = document.createElement('canvas');
+          routeLayerCtx = routeLayerCanvas.getContext('2d');
+        }
+        const rCtx = routeLayerCtx;
+        const denom = Math.max(1, riderY - horizonY);
+        const fadeBand = horizonFadeBand;
+
+        if (rCtx && routeLayerCanvas) {
+          if (routeLayerCanvas.width !== canvasEl.width || routeLayerCanvas.height !== canvasEl.height) {
+            routeLayerCanvas.width = canvasEl.width;
+            routeLayerCanvas.height = canvasEl.height;
+          }
+          rCtx.setTransform(1, 0, 0, 1, 0, 0);
+          rCtx.clearRect(0, 0, routeLayerCanvas.width, routeLayerCanvas.height);
+          rCtx.save();
+          rCtx.scale(dpr, dpr);
+
+          // Clip everything above horizonY
+          rCtx.beginPath();
+          rCtx.rect(0, horizonY, displayW, Math.max(0, displayH - horizonY));
+          rCtx.clip();
+
+          rCtx.strokeStyle = getRouteGradient(rCtx, true);
+          rCtx.lineCap = HUD_THEME.ROUTE_LINE_CAP;
+          rCtx.lineJoin = HUD_THEME.ROUTE_LINE_JOIN;
+
+          for (let i = 0; i < routePoints.length - 1; i++) {
+            const p0 = routePoints[i];
+            const p1 = routePoints[i + 1];
+            if (p0.y < horizonY && p1.y < horizonY) continue;
+            const midY = (p0.y + p1.y) * 0.5;
+            const t = Math.min(1, Math.max(0, (midY - horizonY) / denom));
+            rCtx.lineWidth = roadWidthPx * (0.38 + 0.62 * t);
+            rCtx.beginPath();
+            rCtx.moveTo(p0.x, p0.y);
+            rCtx.lineTo(p1.x, p1.y);
+            rCtx.stroke();
+          }
+
+          // Smooth horizon fade to 0 in top 16% below horizonY (isolated to offscreen route layer)
+          rCtx.globalCompositeOperation = 'destination-out';
+          if (!gradientCache.horizonFadeGrad) {
+            const g = rCtx.createLinearGradient(0, horizonY, 0, horizonY + fadeBand);
+            g.addColorStop(0.0, 'rgba(0, 0, 0, 1.0)');
+            g.addColorStop(0.55, 'rgba(0, 0, 0, 0.35)');
+            g.addColorStop(1.0, 'rgba(0, 0, 0, 0.0)');
+            gradientCache.horizonFadeGrad = g;
+          }
+          rCtx.fillStyle = gradientCache.horizonFadeGrad;
+          rCtx.fillRect(0, horizonY, displayW, fadeBand);
+
+          // Smooth trailing fade behind rider matching the ahead horizon fade
+          if (tailEnd > tailStart) {
+            if (!gradientCache.tailFadeGrad) {
+              const g = rCtx.createLinearGradient(0, tailStart, 0, tailEnd);
+              g.addColorStop(0.0, 'rgba(0, 0, 0, 0.0)');
+              g.addColorStop(0.45, 'rgba(0, 0, 0, 0.35)');
+              g.addColorStop(1.0, 'rgba(0, 0, 0, 1.0)');
+              gradientCache.tailFadeGrad = g;
+            }
+            rCtx.fillStyle = gradientCache.tailFadeGrad;
+            rCtx.fillRect(0, tailStart, displayW, tailEnd - tailStart);
+          }
+          if (displayH > tailEnd) {
+            rCtx.fillStyle = 'rgba(0, 0, 0, 1.0)';
+            rCtx.fillRect(0, tailEnd, displayW, displayH - tailEnd);
+          }
+          rCtx.restore();
+
+          ctx.drawImage(routeLayerCanvas, 0, 0, displayW, displayH);
+        } else {
+          ctx.save();
+          ctx.beginPath();
+          ctx.rect(0, horizonY, displayW, Math.max(0, displayH - horizonY));
+          ctx.clip();
+          ctx.strokeStyle = getRouteGradient(ctx, false);
+          ctx.lineCap = HUD_THEME.ROUTE_LINE_CAP;
+          ctx.lineJoin = HUD_THEME.ROUTE_LINE_JOIN;
+          for (let i = 0; i < routePoints.length - 1; i++) {
+            const p0 = routePoints[i];
+            const p1 = routePoints[i + 1];
+            if (p0.y < horizonY && p1.y < horizonY) continue;
+            const midY = (p0.y + p1.y) * 0.5;
+            const t = Math.min(1, Math.max(0, (midY - horizonY) / denom));
+            const fadeT = Math.min(1, Math.max(0, (midY - horizonY) / fadeBand));
+            const tailFadeT = tailEnd <= tailStart
+              ? (midY >= tailStart ? 0 : 1)
+              : Math.min(1, Math.max(0, (tailEnd - midY) / (tailEnd - tailStart)));
+            ctx.globalAlpha = Math.min(fadeT, tailFadeT);
+            ctx.lineWidth = roadWidthPx * (0.38 + 0.62 * t);
+            ctx.beginPath();
+            ctx.moveTo(p0.x, p0.y);
+            ctx.lineTo(p1.x, p1.y);
+            ctx.stroke();
+          }
+          ctx.restore();
+        }
+      } else {
         ctx.save();
-        ctx.strokeStyle = 'rgba(0, 230, 118, 0.45)';
-        ctx.lineWidth = 2.0;
-        ctx.setLineDash([4, 4]);
+        ctx.strokeStyle = getRouteGradient(ctx, false);
+        ctx.lineWidth = roadWidthPx;
+        ctx.lineCap = HUD_THEME.ROUTE_LINE_CAP;
+        ctx.lineJoin = HUD_THEME.ROUTE_LINE_JOIN;
         ctx.beginPath();
-        ctx.moveTo(centerX, is3D ? riderY : centerY);
-        ctx.lineTo(px, py);
+        ctx.moveTo(routePoints[0].x, routePoints[0].y);
+        for (let i = 1; i < routePoints.length; i++) {
+          ctx.lineTo(routePoints[i].x, routePoints[i].y);
+        }
         ctx.stroke();
         ctx.restore();
       }
     }
 
-    // 4. Main Route Vector: Single-Pass Path with Active Theme Palette & Smooth Soft Horizon Fade
-    if (config.navigationMode !== 'compass' && routePath && Number.isFinite(radius) && radius > 0) {
-      const activeThemeKey: HudColorTheme = config.colorTheme || 'white';
-      const palette = HUD_COLOR_PALETTES[activeThemeKey] || HUD_COLOR_PALETTES.white;
-
-      const gradCenterY = is3D ? riderY : centerY;
-      const gradRadius = Math.max(10, radius * 0.95);
-      const routeGrad = ctx.createRadialGradient(centerX, gradCenterY, 4, centerX, gradCenterY, gradRadius);
-      routeGrad.addColorStop(0.0, palette.routeSolid);
-      routeGrad.addColorStop(0.40, palette.routeSolid);
-      routeGrad.addColorStop(0.70, palette.routeFade);
-      routeGrad.addColorStop(0.88, 'rgba(255, 255, 255, 0.20)');
-      routeGrad.addColorStop(1.0, 'rgba(255, 255, 255, 0.0)');
-
-      ctx.save();
-      ctx.strokeStyle = routeGrad;
-      ctx.lineWidth = roadWidthPx;
-      ctx.lineCap = HUD_THEME.ROUTE_LINE_CAP;
-      ctx.lineJoin = HUD_THEME.ROUTE_LINE_JOIN;
-      ctx.stroke(routePath);
-
-      // In 3D Perspective Mode: apply a smooth vertical horizon alpha mask to eliminate harsh cut-offs
-      if (is3D && tiltDeg > 15) {
-        ctx.save();
-        ctx.globalCompositeOperation = 'destination-out';
-        const horizonFade = ctx.createLinearGradient(0, 0, 0, displayH * 0.38);
-        horizonFade.addColorStop(0.0, 'rgba(0, 0, 0, 1.0)');
-        horizonFade.addColorStop(0.5, 'rgba(0, 0, 0, 0.45)');
-        horizonFade.addColorStop(1.0, 'rgba(0, 0, 0, 0.0)');
-        ctx.fillStyle = horizonFade;
-        ctx.fillRect(0, 0, displayW, displayH * 0.38);
-        ctx.restore();
-      }
-
-      ctx.restore();
-    }
-
     ctx.restore(); // Restore clip
 
-    // 5. Outer Bezel Compass Marks (with Cardinal N, E, S, W Letters)
+    // 5. Outer Bezel Compass Marks (2D) & Curved 3D Horizon Skyline Compass
     // Hidden during Look-Ahead so live vehicle heading doesn't mismatch the future road preview
     if (!isCube && !($isLookAheadMode || $lookAheadOffset > 0) && Number.isFinite(radius) && radius > 0) {
       const activeThemeKey: HudColorTheme = config.colorTheme || 'white';
       const palette = HUD_COLOR_PALETTES[activeThemeKey] || HUD_COLOR_PALETTES.white;
+      const headingDeg = $telemetry.heading || 0;
+      const headingRad = (headingDeg * Math.PI) / 180;
 
       ctx.save();
-      const headingRad = (($telemetry.heading || 0) * Math.PI) / 180;
-      
-      for (let deg = 0; deg < 360; deg += 30) {
-        const rad = (deg * Math.PI) / 180 - headingRad;
-        
-        if (deg === 0) { // NORTH (0° Top)
-          const lx = centerX + Math.sin(rad) * (radius - 9);
-          const ly = centerY - Math.cos(rad) * (radius - 9);
-          ctx.font = '900 11px monospace';
-          ctx.textAlign = 'center';
-          ctx.textBaseline = 'middle';
-          ctx.fillStyle = palette.accent;
-          ctx.fillText('N', lx, ly);
-        } else if (deg === 90) { // EAST
-          const lx = centerX + Math.sin(rad) * (radius - 9);
-          const ly = centerY - Math.cos(rad) * (radius - 9);
-          ctx.font = '800 8px monospace';
-          ctx.textAlign = 'center';
-          ctx.textBaseline = 'middle';
-          ctx.fillStyle = '#94a3b8';
-          ctx.fillText('E', lx, ly);
-        } else if (deg === 180) { // SOUTH
-          const lx = centerX + Math.sin(rad) * (radius - 9);
-          const ly = centerY - Math.cos(rad) * (radius - 9);
-          ctx.font = '800 8px monospace';
-          ctx.textAlign = 'center';
-          ctx.textBaseline = 'middle';
-          ctx.fillStyle = '#94a3b8';
-          ctx.fillText('S', lx, ly);
-        } else if (deg === 270) { // WEST
-          const lx = centerX + Math.sin(rad) * (radius - 9);
-          const ly = centerY - Math.cos(rad) * (radius - 9);
-          ctx.font = '800 8px monospace';
-          ctx.textAlign = 'center';
-          ctx.textBaseline = 'middle';
-          ctx.fillStyle = '#94a3b8';
-          ctx.fillText('W', lx, ly);
-        } else {
-          ctx.strokeStyle = palette.compassTicks;
-          ctx.lineWidth = HUD_THEME.COMPASS_TICKS_WIDTH;
-          const tickLength = 4;
-          const x1 = centerX + Math.sin(rad) * (radius - 1);
-          const y1 = centerY - Math.cos(rad) * (radius - 1);
-          const x2 = centerX + Math.sin(rad) * (radius - tickLength);
-          const y2 = centerY - Math.cos(rad) * (radius - tickLength);
+      if (isPerspective3D && horizonY > 0) {
+        const halfSpan = displayW * 0.37;
+        const curveDrop = displayH * 0.04;
+        const fovHalf = 65;
 
+        // 28-segment faint curved horizon baseline
+        const segments = 28;
+        ctx.strokeStyle = palette.compassTicks;
+        ctx.lineWidth = 1;
+        for (let s = 0; s < segments; s++) {
+          const nx0 = -1 + (2 * s) / segments;
+          const nx1 = -1 + (2 * (s + 1)) / segments;
+          const nxMid = (nx0 + nx1) * 0.5;
+          ctx.globalAlpha = 0.22 * (1 - nxMid * nxMid);
           ctx.beginPath();
-          ctx.moveTo(x1, y1);
-          ctx.lineTo(x2, y2);
+          ctx.moveTo(centerX + nx0 * halfSpan, horizonY + curveDrop * nx0 * nx0);
+          ctx.lineTo(centerX + nx1 * halfSpan, horizonY + curveDrop * nx1 * nx1);
           ctx.stroke();
+        }
+
+        // Scrolling 15° vertical ticks within ±65°
+        for (let deg = 0; deg < 360; deg += 15) {
+          const rel = ((deg - headingDeg + 540) % 360) - 180;
+          if (Math.abs(rel) > fovHalf) continue;
+          const nx = rel / fovHalf;
+          const tx = centerX + nx * halfSpan;
+          const ty = horizonY + curveDrop * nx * nx;
+          const tickLen = deg % 90 === 0 ? 7 : deg % 30 === 0 ? 5 : 3;
+
+          ctx.strokeStyle = deg === 0 ? palette.accent : palette.compassTicks;
+          ctx.lineWidth = deg % 90 === 0 ? 1.5 : 1;
+          ctx.globalAlpha = Math.max(0, 1 - nx * nx);
+          ctx.beginPath();
+          ctx.moveTo(tx, ty);
+          ctx.lineTo(tx, ty - tickLen);
+          ctx.stroke();
+        }
+
+        // All 4 cardinals (N, E, S, W) with hybrid horizon/bezel placement
+        const cardinals: Array<{ deg: number; label: string }> = [
+          { deg: 0, label: 'N' },
+          { deg: 90, label: 'E' },
+          { deg: 180, label: 'S' },
+          { deg: 270, label: 'W' }
+        ];
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+
+        const compassTargetBearing =
+          config.navigationMode === 'compass' && $currentRoute?.destination && $currentRoute.destination.lat !== 0 && $telemetry.currentLocation
+            ? GeoMath.calculateBearing($telemetry.currentLocation, $currentRoute.destination)
+            : null;
+
+        for (const { deg, label } of cardinals) {
+          const isNorth = deg === 0;
+          const rel = ((deg - headingDeg + 540) % 360) - 180;
+          ctx.font = isNorth ? '900 11px monospace' : '800 8px monospace';
+          ctx.fillStyle = isNorth ? palette.accent : '#94a3b8';
+
+          if (Math.abs(rel) <= 60) {
+            const nx = rel / fovHalf;
+            const lx = centerX + nx * halfSpan;
+            const ly = horizonY + curveDrop * nx * nx - 12;
+            ctx.globalAlpha = 0.62 + 0.38 * (1 - nx * nx);
+            ctx.fillText(label, lx, ly);
+          } else {
+            const rad = (deg * Math.PI) / 180 - headingRad;
+            const nearPtr = compassTargetBearing !== null && Math.abs(((deg - compassTargetBearing + 540) % 360) - 180) <= 14;
+            const rLabel = radius - (nearPtr ? 18 : 10);
+            const lx = centerX + Math.sin(rad) * rLabel;
+            const ly = centerY - Math.cos(rad) * rLabel;
+            ctx.globalAlpha = nearPtr ? 0.45 : 0.60;
+            ctx.fillText(label, lx, ly);
+          }
+        }
+      } else {
+        const compassTargetBearing =
+          config.navigationMode === 'compass' && $currentRoute?.destination && $currentRoute.destination.lat !== 0 && $telemetry.currentLocation
+            ? GeoMath.calculateBearing($telemetry.currentLocation, $currentRoute.destination)
+            : null;
+        const cardinalLabels: Record<number, string> = { 0: 'N', 90: 'E', 180: 'S', 270: 'W' };
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+
+        for (let deg = 0; deg < 360; deg += 30) {
+          const rad = (deg * Math.PI) / 180 - headingRad;
+          const label = cardinalLabels[deg];
+
+          if (label) {
+            const isNorth = deg === 0;
+            const nearPtr = compassTargetBearing !== null && Math.abs(((deg - compassTargetBearing + 540) % 360) - 180) <= 14;
+            const rLabel = radius - (nearPtr ? 18 : 9);
+            const lx = centerX + Math.sin(rad) * rLabel;
+            const ly = centerY - Math.cos(rad) * rLabel;
+            ctx.font = isNorth ? '900 11px monospace' : '800 8px monospace';
+            ctx.fillStyle = isNorth ? palette.accent : '#94a3b8';
+            ctx.globalAlpha = nearPtr ? 0.50 : (isNorth ? 0.95 : 0.72);
+            ctx.fillText(label, lx, ly);
+          } else {
+            ctx.strokeStyle = palette.compassTicks;
+            ctx.lineWidth = HUD_THEME.COMPASS_TICKS_WIDTH;
+            ctx.globalAlpha = 0.55;
+            const x1 = centerX + Math.sin(rad) * (radius - 1);
+            const y1 = centerY - Math.cos(rad) * (radius - 1);
+            const x2 = centerX + Math.sin(rad) * (radius - 5);
+            const y2 = centerY - Math.cos(rad) * (radius - 5);
+
+            ctx.beginPath();
+            ctx.moveTo(x1, y1);
+            ctx.lineTo(x2, y2);
+            ctx.stroke();
+          }
         }
       }
       ctx.restore();
@@ -1127,8 +1482,44 @@
 
     // 6. Draw Vehicle Chevron (Rider) or Look-Ahead Preview Reticle - Dynamic from Display Settings
     const vehicleY = is3D ? riderY : centerY;
+    if (isPerspective3D && !isLookAheadActive) {
+      let targetBank = 0;
+      if (config.navigationMode !== 'compass' && routePoints.length >= 2) {
+        const aheadThreshold = riderY - 8;
+        for (let i = 1; i < routePoints.length; i++) {
+          if (routePoints[i].y < aheadThreshold) {
+            const prev = routePoints[i - 1];
+            const curr = routePoints[i];
+            const rdx = curr.x - prev.x;
+            const rdy = curr.y - prev.y;
+            if (Math.hypot(rdx, rdy) > 0.5) {
+              const angle = Math.atan2(rdx, -rdy);
+              targetBank = Math.max(-0.26, Math.min(0.26, angle));
+            }
+            break;
+          }
+        }
+      }
+
+      const currentHeading = $telemetry.heading || 0;
+      if (prevHeadingDeg !== null) {
+        const dDeg = ((((currentHeading - prevHeadingDeg) % 360) + 540) % 360) - 180;
+        const turnBank = Math.max(-0.26, Math.min(0.26, dDeg * 0.035));
+        targetBank = Math.max(-0.26, Math.min(0.26, targetBank + turnBank));
+      }
+      prevHeadingDeg = currentHeading;
+
+      smoothedBankRad += (targetBank - smoothedBankRad) * 0.18;
+    } else {
+      smoothedBankRad = 0;
+      prevHeadingDeg = null;
+    }
+
     ctx.save();
     ctx.translate(centerX, vehicleY);
+    if (isPerspective3D && !isLookAheadActive && smoothedBankRad !== 0) {
+      ctx.rotate(smoothedBankRad);
+    }
 
     const arrowSize = Math.max(6, Number(config.arrowSize) || 14);
     const arrowStrokeWidth = Math.max(1.5, Math.round(arrowSize * 0.14));
@@ -1136,7 +1527,7 @@
     if (isLookAheadActive) {
       const reticleRadius = arrowSize * 0.85;
 
-      // Hollow ring with dark outline halo and amber stroke
+      // Hollow ring with dark outline halo and theme-contrasting look-ahead stroke
       ctx.beginPath();
       ctx.arc(0, 0, reticleRadius, 0, Math.PI * 2);
       ctx.strokeStyle = '#000000';
@@ -1145,7 +1536,7 @@
 
       ctx.beginPath();
       ctx.arc(0, 0, reticleRadius, 0, Math.PI * 2);
-      ctx.strokeStyle = '#FFB703';
+      ctx.strokeStyle = activeThemePalette.lookAheadColor;
       ctx.lineWidth = arrowStrokeWidth;
       ctx.stroke();
 
@@ -1159,22 +1550,39 @@
       ctx.lineTo(reticleRadius + 4, 0);
       ctx.moveTo(-(reticleRadius - 2), 0);
       ctx.lineTo(-(reticleRadius + 4), 0);
-      ctx.strokeStyle = '#FFB703';
+      ctx.strokeStyle = activeThemePalette.lookAheadColor;
       ctx.lineWidth = arrowStrokeWidth;
       ctx.stroke();
 
       // Small solid center dot
       ctx.beginPath();
       ctx.arc(0, 0, 2.5, 0, Math.PI * 2);
-      ctx.fillStyle = '#FFB703';
+      ctx.fillStyle = activeThemePalette.lookAheadColor;
       ctx.fill();
     } else {
-      ctx.beginPath();
-      ctx.moveTo(0, -arrowSize);
-      ctx.lineTo(arrowSize * 0.75, arrowSize * 0.75);
-      ctx.lineTo(0, arrowSize * 0.3);
-      ctx.lineTo(-arrowSize * 0.75, arrowSize * 0.75);
-      ctx.closePath();
+      const vScale = isPerspective3D ? (0.52 + 0.48 * cosTilt) : 1.0;
+      const hScale = isPerspective3D ? (1.0 + 0.18 * sinTilt) : 1.0;
+
+      const traceChevron = (yOffset = 0) => {
+        ctx.beginPath();
+        ctx.moveTo(0, -arrowSize * vScale + yOffset);
+        ctx.lineTo(arrowSize * 0.75 * hScale, arrowSize * 0.75 * vScale + yOffset);
+        ctx.lineTo(0, arrowSize * 0.3 * vScale + yOffset);
+        ctx.lineTo(-arrowSize * 0.75 * hScale, arrowSize * 0.75 * vScale + yOffset);
+        ctx.closePath();
+      };
+
+      if (isPerspective3D) {
+        // Subtle 3px dark ground-thickness shadow underneath
+        traceChevron(3);
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.65)';
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(0, 0, 0, 0.85)';
+        ctx.lineWidth = arrowStrokeWidth;
+        ctx.stroke();
+      }
+
+      traceChevron(0);
 
       const activeThemeKey: HudColorTheme = config.colorTheme || 'white';
       const palette = HUD_COLOR_PALETTES[activeThemeKey] || HUD_COLOR_PALETTES.white;
@@ -1206,22 +1614,24 @@
     }
   });
 
-  afterUpdate(() => {
-    renderHud();
-  });
-
   $: if ($spatialResult || $hudConfig || $telemetry || $currentRoute || $breadcrumbs || isDummyPreview) {
-    if (typeof window !== 'undefined') {
-      if (animFrameId) cancelAnimationFrame(animFrameId);
-      animFrameId = requestAnimationFrame(renderHud);
-    }
+    scheduleRender();
   }
 
   onDestroy(() => {
-    if (animFrameId) {
-      cancelAnimationFrame(animFrameId);
-      animFrameId = null;
+    if (rafId !== null) {
+      cancelAnimationFrame(rafId);
+      rafId = null;
     }
+    if (routeLayerCanvas) {
+      routeLayerCanvas.width = 0;
+      routeLayerCanvas.height = 0;
+      routeLayerCanvas = null;
+    }
+    routeLayerCtx = null;
+    cachedCtx = null;
+    cachedCtxCanvas = null;
+    gradientCache = null;
     if (typeof document !== 'undefined' && handleVisibilityChange) {
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     }
@@ -1314,34 +1724,35 @@
 
     <!-- Look-Ahead Preview Status Pill Badge -->
     {#if $isLookAheadMode || $lookAheadOffset > 0}
-      <button class="look-ahead-badge" on:click={resetLookAhead} title="Double-Tap to Exit Look-Ahead">
-        <span class="material-symbols-outlined" style="font-size: 13px;">visibility</span>
-        <span>LOOK AHEAD {$lookAheadOffset > 0 ? `+${$lookAheadOffset}m` : 'ACTIVE'}</span>
-        <span class="recenter-hint">(Double-Tap to Exit)</span>
+      <button
+        class="look-ahead-badge"
+        style="--la-color: {activePalette.lookAheadColor};"
+        on:click={resetLookAhead}
+        title="Double-Tap to Exit Look-Ahead"
+      >
+        <span class="look-ahead-dot"></span>
+        <span>LOOK AHEAD{$lookAheadOffset > 0 ? ` +${$lookAheadOffset}m` : ''}</span>
       </button>
     {/if}
 
-    <!-- Unified Single Parent Container [roadname \n arrow] taking ~20% of bottom HUD -->
+    <!-- Unified Single Parent Container [roadname \n arrow] matching ESP32 bottom dock 1:1 -->
     {#if $hudConfig.dashboardMode !== 'bike_computer' && $hudConfig.dashboardMode !== 'options'}
       {#if $hudConfig.navigationMode === 'compass'}
-        {#if $currentRoute && $currentRoute.destination && $telemetry.currentLocation}
-          <div
-            class="hud-tbt-container compass-tbt-card"
-            style="--tbt-min-height: {$hudConfig.tbtHeightPercent || 20}%; --tbt-font-size: {$hudConfig.tbtFontSize || 10}px; --tbt-opacity: {$hudConfig.tbtOpacity ?? 0.95}; --hud-accent: #00e676; --hud-route-color: #00e676;"
-          >
-            <div class="hud-tbt-road" title={$currentRoute.destinationName || 'OFF-ROAD WAYPOINT'}>
-              {$currentRoute.destinationName || 'OFF-ROAD WAYPOINT'}
-            </div>
-            <div class="hud-tbt-maneuver-row">
-              <div class="hud-tbt-pill" style="border-color: #00e676; color: #00e676;">
-                <span class="material-symbols-outlined hud-tbt-icon" style="color: #00e676;">explore</span>
-                <span class="hud-tbt-dist">
-                  {formatTbtDistance(GeoMath.calculateDistance($telemetry.currentLocation, $currentRoute.destination))}
-                </span>
-              </div>
-            </div>
+        {@const hasTarget = Boolean($currentRoute && $currentRoute.destination && $currentRoute.destination.lat !== 0 && $telemetry.currentLocation)}
+        {@const targetDist = hasTarget ? GeoMath.calculateDistance($telemetry.currentLocation!, $currentRoute!.destination) : 0}
+        <div
+          class="hud-tbt-container"
+          style="--tbt-min-height: {$hudConfig.tbtHeightPercent || 20}%; --tbt-font-size: {$hudConfig.tbtFontSize || 10}px; --tbt-opacity: {$hudConfig.tbtOpacity ?? 0.95}; --hud-accent: #00e676; --hud-route-color: #00e676;"
+        >
+          <div class="hud-tbt-road" title={($currentRoute && $currentRoute.destinationName) || 'OFF-ROAD WAYPOINT'}>
+            {($currentRoute && $currentRoute.destinationName) || 'OFF-ROAD WAYPOINT'}
           </div>
-        {/if}
+          <div class="hud-tbt-maneuver-row">
+            <span class="hud-tbt-dist" style="color: #00e676;">
+              {hasTarget ? formatTbtDistance(targetDist) : 'NO TARGET'}
+            </span>
+          </div>
+        </div>
       {:else if showTbt && effectiveTbtStep}
         <div
           class="hud-tbt-container"
@@ -1378,6 +1789,13 @@
             {/if}
           </div>
         </div>
+      {:else if ($hudConfig.showTurnByTurn ?? true) && !($isLookAheadMode || $lookAheadOffset > 0)}
+        <div
+          class="hud-tbt-container"
+          style="--tbt-min-height: {$hudConfig.tbtHeightPercent || 20}%; --tbt-font-size: {$hudConfig.tbtFontSize || 10}px; --tbt-opacity: {$hudConfig.tbtOpacity ?? 0.95};"
+        >
+          <div class="hud-tbt-road standby-muted">NO ROUTE</div>
+        </div>
       {/if}
     {/if}
   </div>
@@ -1390,7 +1808,7 @@
       </span>
       <span class="m3-assist-chip">
         <span class="material-symbols-outlined chip-icon">info</span>
-        Firmware: v1.4.0 (OTA Pro)
+        Firmware: v1.1.3
       </span>
       <button class="m3-assist-chip" on:click={() => hudConfig.update((c) => ({ ...c, dashboardMode: 'hud' }))}>
         <span class="material-symbols-outlined chip-icon">arrow_back</span>
@@ -1618,32 +2036,32 @@
     top: 10px;
     left: 50%;
     transform: translateX(-50%);
-    background: rgba(15, 23, 42, 0.90);
-    border: 1px solid var(--hud-accent, #38bdf8);
+    background: rgba(0, 0, 0, 0.92);
+    border: 1px solid var(--la-color, #fbbf24);
     border-radius: var(--md-shape-corner-full);
     padding: 3px 10px;
-    color: var(--hud-accent, #38bdf8);
+    color: var(--la-color, #fbbf24);
     font-size: 10px;
     font-weight: 800;
     font-family: var(--md-sys-typescale-font-mono, monospace);
     display: flex;
     align-items: center;
-    gap: 4px;
+    gap: 5px;
     cursor: pointer;
     z-index: 20;
     box-shadow: 0 2px 8px rgba(0, 0, 0, 0.7);
-    animation: pulseLookAhead 1.5s infinite alternate;
   }
 
-  .recenter-hint {
-    font-size: 8px;
+  .look-ahead-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--la-color, #fbbf24);
+    flex-shrink: 0;
+  }
+
+  .standby-muted {
     color: #94a3b8;
-    margin-left: 2px;
-  }
-
-  @keyframes pulseLookAhead {
-    from { border-color: rgba(56, 189, 248, 0.4); }
-    to { border-color: rgba(56, 189, 248, 1.0); }
   }
 
   canvas {

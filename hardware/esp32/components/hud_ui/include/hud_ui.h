@@ -60,6 +60,11 @@ void hud_ui_set_ble_connected(bool connected);
 void hud_ui_update_nav(const arahin_nav_state_t *nav);
 
 /**
+ * @brief Toggle between the Kilas Arahin logo and QR code on the Standby screen.
+ */
+void hud_ui_standby_toggle_qr(void);
+
+/**
  * @brief Update live telemetry dashboard values (0xFF 0x05).
  */
 void hud_ui_update_telemetry(const arahin_telemetry_sync_t *tel);
@@ -67,7 +72,7 @@ void hud_ui_update_telemetry(const arahin_telemetry_sync_t *tel);
 /**
  * @brief Switch between Route Vector mode and Off-Road Compass mode with destination vector.
  */
-void hud_ui_set_nav_mode(uint8_t nav_mode, uint16_t dest_bearing_deg, uint16_t dest_dist_m);
+void hud_ui_set_nav_mode(uint8_t nav_mode, uint16_t dest_bearing_deg, uint16_t dest_dist_m, const char *dest_name);
 
 /**
  * @brief Return true when HUD is currently in Off-Road Compass mode.
@@ -95,9 +100,9 @@ void hud_ui_set_theme(uint8_t theme_id);
 void hud_ui_set_road_width(uint8_t width_px);
 
 /**
- * @brief Update HUD view alignment, arrow size, overlays, ghost style (0=solid,1=outline,2=dashed), 3D mode, and compass heading.
+ * @brief Update HUD view alignment, arrow size, overlays, ghost style (0=solid,1=outline,2=dashed), 3D mode, compass heading, and perspective tilt angle (0..65 deg).
  */
-void hud_ui_set_view(uint8_t rider_y_240, uint8_t arrow_size_px, bool show_tbt, bool show_ghost, uint8_t ghost_style, bool is_3d, uint16_t heading_deg);
+void hud_ui_set_view(uint8_t rider_y_240, uint8_t arrow_size_px, bool show_tbt, bool show_ghost, uint8_t ghost_style, bool is_3d, uint16_t heading_deg, uint8_t tilt_deg);
 
 /**
  * @brief Enter or exit modal Look-Ahead mode (amber outer bezel ring + hollow target reticle).
@@ -154,6 +159,11 @@ bool hud_ui_is_tbt_visible(void);
  */
 void hud_ui_update_ota_progress(uint8_t percent, uint32_t received_kb,
                                 uint32_t total_kb, const char *status_text);
+
+/**
+ * @brief Toggle AOD-style progressive dim opacity hierarchy across HUD screens.
+ */
+void hud_ui_set_dimmed(bool dimmed);
 
 #ifdef __cplusplus
 }

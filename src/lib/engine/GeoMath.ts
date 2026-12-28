@@ -2,6 +2,27 @@ import type { LatLng } from './types';
 
 export class GeoMath {
   static readonly EARTH_RADIUS = 6371000.0;
+  private static readonly DEG_TO_RAD = Math.PI / 180;
+
+  /**
+   * Fast equirectangular squared distance (in meters^2) for short-range local comparisons (<5 km).
+   * Avoids sin/atan2/sqrt overhead when only relative ordering or threshold checks are needed.
+   */
+  static calculateDistanceFastSq(p1: LatLng, p2: LatLng): number {
+    const dLat = (p2.lat - p1.lat) * this.DEG_TO_RAD;
+    const dLon = (p2.lng - p1.lng) * this.DEG_TO_RAD;
+    const midLat = (p1.lat + p2.lat) * 0.5 * this.DEG_TO_RAD;
+    const x = dLon * Math.cos(midLat);
+    const r = this.EARTH_RADIUS;
+    return (x * x + dLat * dLat) * (r * r);
+  }
+
+  /**
+   * Fast equirectangular distance (in meters) for short-range local approximations (<5 km).
+   */
+  static calculateDistanceFast(p1: LatLng, p2: LatLng): number {
+    return Math.sqrt(this.calculateDistanceFastSq(p1, p2));
+  }
 
   /**
    * Calculates Haversine great-circle distance between two coordinates in meters.

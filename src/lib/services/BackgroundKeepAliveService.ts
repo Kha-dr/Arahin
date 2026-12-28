@@ -12,6 +12,7 @@ import type { RouteStep } from '../engine/types';
 export class BackgroundKeepAliveService {
   private audioElement: HTMLAudioElement | null = null;
   private isRunning = false;
+  private lastNotifKey: string | null = null;
   public isActive = writable<boolean>(false);
 
   // Minimal 1-second silent WAV base64
@@ -74,6 +75,7 @@ export class BackgroundKeepAliveService {
       }
     }
     this.isRunning = false;
+    this.lastNotifKey = null;
     this.isActive.set(false);
 
     if (typeof navigator !== 'undefined' && 'mediaSession' in navigator) {
@@ -87,13 +89,17 @@ export class BackgroundKeepAliveService {
   updateGuidanceNotification(
     currentStep: RouteStep | null,
     distanceMeters: number,
-    isTurnNow: boolean
+    isTurnNow: boolean,
+    stepIndex: number = -1
   ): void {
     if (typeof navigator === 'undefined' || !('mediaSession' in navigator) || !this.isRunning) {
       return;
     }
 
     if (!currentStep) {
+      const emptyKey = 'NO_STEP';
+      if (this.lastNotifKey === emptyKey) return;
+      this.lastNotifKey = emptyKey;
       navigator.mediaSession.metadata = new MediaMetadata({
         title: 'Kilas Arahin Navigation',
         artist: 'Kilas Connected & Streaming',
@@ -103,6 +109,12 @@ export class BackgroundKeepAliveService {
     }
 
     const distStr = isTurnNow ? 'NOW' : distanceMeters >= 1000 ? `${(distanceMeters / 1000).toFixed(1)}km` : `${distanceMeters}m`;
+    const notifKey = `${stepIndex}|${currentStep.instruction || ''}|${currentStep.streetName || ''}|${currentStep.maneuver}|${distStr}`;
+    if (this.lastNotifKey === notifKey) {
+      return;
+    }
+    this.lastNotifKey = notifKey;
+
     const cleanStreet = currentStep.streetName && currentStep.streetName !== 'Unnamed Road'
       ? currentStep.streetName.replace(/^(Head|Turn left onto|Turn right onto|Belok kiri ke|Belok kanan ke|Belok kiri|Belok kanan|Belok sedikit ke kiri|Belok sedikit ke kanan|Putar balik|Masuk ke|Ambil jalur ke|Tiba di|Continue onto|Take the ramp onto|Arrive at destination|Head towards destination|ke arah|menuju ke|menuju|ke|Ke)\s+/i, '').trim()
       : 'Continue along route';
@@ -121,6 +133,7 @@ export class BackgroundKeepAliveService {
       return;
     }
 
+    this.lastNotifKey = null;
     navigator.mediaSession.metadata = new MediaMetadata({
       title: 'Kilas Arahin Navigation',
       artist: 'Kilas Active & Streaming',

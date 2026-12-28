@@ -202,7 +202,7 @@ lv_obj_t *hud_screen_dash_create(lv_obj_t *parent, const hud_theme_palette_t *th
     lv_obj_remove_flag(s_ble_dot, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
     lv_obj_align(s_ble_dot, LV_ALIGN_TOP_MID, 0, header_y + dot_y_off);
 
-    snprintf(s_power_buf, sizeof(s_power_buf), "PH:--%%");
+    snprintf(s_power_buf, sizeof(s_power_buf), "--%%");
     s_power_lbl = lv_label_create(s_root);
     lv_obj_set_style_text_font(s_power_lbl, HUD_FONT_DIST, LV_PART_MAIN);
     lv_obj_set_style_text_color(s_power_lbl, lv_color_hex(s_theme.accent_hex), LV_PART_MAIN);
@@ -295,7 +295,7 @@ void hud_screen_dash_update_telemetry(const arahin_telemetry_sync_t *tel)
                      (unsigned)(tel->accu_volts_x10 % 10U));
         } else {
             uint8_t pct = (tel->phone_batt > 100U) ? 100U : tel->phone_batt;
-            snprintf(s_power_buf, sizeof(s_power_buf), "PH:%u%%", (unsigned)pct);
+            snprintf(s_power_buf, sizeof(s_power_buf), "%u%%", (unsigned)pct);
         }
         lv_label_set_text_static(s_power_lbl, s_power_buf);
     }
@@ -422,5 +422,49 @@ void hud_screen_dash_apply_theme(const hud_theme_palette_t *theme)
             lv_obj_set_style_text_color(s_power_lbl, lv_color_hex(s_theme.accent_hex), LV_PART_MAIN);
             s_last_power_color_hex = s_theme.accent_hex;
         }
+    }
+}
+
+void hud_screen_dash_set_dimmed(bool dimmed)
+{
+    if (s_root == NULL) {
+        return;
+    }
+
+    lv_opa_t sec_opa = dimmed ? LV_OPA_20 : LV_OPA_COVER;
+    lv_opa_t hero_opa = dimmed ? LV_OPA_80 : LV_OPA_COVER;
+    lv_opa_t hint_opa = dimmed ? LV_OPA_TRANSP : LV_OPA_COVER;
+
+#if BOARD_DISPLAY_SHAPE == BOARD_SHAPE_CIRCLE
+    if (s_bezel_ring != NULL) {
+        lv_obj_set_style_opa(s_bezel_ring, sec_opa, LV_PART_MAIN);
+    }
+    if (s_ticks_overlay != NULL) {
+        lv_obj_set_style_opa(s_ticks_overlay, sec_opa, LV_PART_MAIN);
+    }
+#endif
+    if (s_clock_lbl != NULL) {
+        lv_obj_set_style_opa(s_clock_lbl, sec_opa, LV_PART_MAIN);
+    }
+    if (s_ble_dot != NULL) {
+        lv_obj_set_style_opa(s_ble_dot, sec_opa, LV_PART_MAIN);
+    }
+    if (s_power_lbl != NULL) {
+        lv_obj_set_style_opa(s_power_lbl, sec_opa, LV_PART_MAIN);
+    }
+    if (s_hero_sub_lbl != NULL) {
+        lv_obj_set_style_opa(s_hero_sub_lbl, sec_opa, LV_PART_MAIN);
+    }
+    if (s_trip_lbl != NULL) {
+        lv_obj_set_style_opa(s_trip_lbl, sec_opa, LV_PART_MAIN);
+    }
+    if (s_time_lbl != NULL) {
+        lv_obj_set_style_opa(s_time_lbl, sec_opa, LV_PART_MAIN);
+    }
+    if (s_hint_lbl != NULL) {
+        lv_obj_set_style_opa(s_hint_lbl, hint_opa, LV_PART_MAIN);
+    }
+    if (s_hero_lbl != NULL) {
+        lv_obj_set_style_opa(s_hero_lbl, hero_opa, LV_PART_MAIN);
     }
 }

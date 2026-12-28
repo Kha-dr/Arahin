@@ -24,30 +24,15 @@ extern "C" {
 #define HUD_BEZEL_RADIUS    ((HUD_MIN_DIM / 2) - HUD_BEZEL_PAD)
 #define HUD_BEZEL_STROKE_W  ((HUD_MIN_DIM >= 360) ? 3 : 2)
 
-/* Multi-Board Responsive Fonts */
-#if defined(LV_FONT_MONTSERRAT_48) && LV_FONT_MONTSERRAT_48 && defined(LV_FONT_MONTSERRAT_28) && LV_FONT_MONTSERRAT_28
-#define HUD_FONT_SPEED ((HUD_MIN_DIM >= 360) ? &lv_font_montserrat_48 : &lv_font_montserrat_28)
-#elif defined(LV_FONT_MONTSERRAT_28) && LV_FONT_MONTSERRAT_28
-#define HUD_FONT_SPEED (&lv_font_montserrat_28)
-#elif defined(LV_FONT_MONTSERRAT_20) && LV_FONT_MONTSERRAT_20
-#define HUD_FONT_SPEED (&lv_font_montserrat_20)
-#else
-#define HUD_FONT_SPEED LV_FONT_DEFAULT
-#endif
+/* Multi-Board Responsive Fonts (Barlow Condensed Bold) */
+LV_FONT_DECLARE(hud_font_barlow_64);
+LV_FONT_DECLARE(hud_font_barlow_36);
+LV_FONT_DECLARE(hud_font_barlow_24);
+LV_FONT_DECLARE(hud_font_barlow_18);
 
-#if defined(LV_FONT_MONTSERRAT_20) && LV_FONT_MONTSERRAT_20
-#define HUD_FONT_DIST (&lv_font_montserrat_20)
-#elif defined(LV_FONT_MONTSERRAT_16) && LV_FONT_MONTSERRAT_16
-#define HUD_FONT_DIST (&lv_font_montserrat_16)
-#else
-#define HUD_FONT_DIST LV_FONT_DEFAULT
-#endif
-
-#if defined(LV_FONT_MONTSERRAT_16) && LV_FONT_MONTSERRAT_16
-#define HUD_FONT_ROAD ((HUD_MIN_DIM >= 360) ? &lv_font_montserrat_16 : LV_FONT_DEFAULT)
-#else
-#define HUD_FONT_ROAD LV_FONT_DEFAULT
-#endif
+#define HUD_FONT_SPEED ((HUD_MIN_DIM >= 360) ? &hud_font_barlow_64 : &hud_font_barlow_36)
+#define HUD_FONT_DIST  ((HUD_MIN_DIM >= 360) ? &hud_font_barlow_24 : &hud_font_barlow_18)
+#define HUD_FONT_ROAD  ((HUD_MIN_DIM >= 360) ? &hud_font_barlow_24 : &hud_font_barlow_18)
 
 /* Shared Pure-Black AMOLED Colors */
 #define HUD_COLOR_BG           0x000000U
@@ -68,6 +53,7 @@ typedef struct {
     uint32_t accent_hex;
     uint32_t compass_hex;
     uint32_t vehicle_hex;
+    uint32_t look_ahead_hex;
 } hud_theme_palette_t;
 
 /* Screen 2: Telemetry Dashboard (Bike Computer) */
@@ -75,18 +61,25 @@ lv_obj_t *hud_screen_dash_create(lv_obj_t *parent, const hud_theme_palette_t *th
 void hud_screen_dash_update_telemetry(const arahin_telemetry_sync_t *tel);
 void hud_screen_dash_set_ble_connected(bool connected);
 void hud_screen_dash_apply_theme(const hud_theme_palette_t *theme);
+void hud_screen_dash_set_dimmed(bool dimmed);
 
 /* Screen 3: Capability-Driven Options Menu */
 lv_obj_t *hud_screen_options_create(lv_obj_t *parent, const hud_theme_palette_t *theme);
 void hud_screen_options_sync_values(bool tbt_on, uint8_t brightness_pct, const char *theme_name, uint8_t rot_idx, bool ble_connected);
+void hud_screen_options_flush_if_dirty(void);
 void hud_screen_options_apply_theme(const hud_theme_palette_t *theme);
 void hud_screen_options_move(int delta);
 hud_option_action_t hud_screen_options_activate(void);
 hud_option_action_t hud_screen_options_tap(int32_t x, int32_t y);
+void hud_screen_options_set_dimmed(bool dimmed);
 
 /* Screen 4: Standby Pairing Screen (Disconnected) */
 lv_obj_t *hud_screen_standby_create(lv_obj_t *parent, const hud_theme_palette_t *theme);
 void hud_screen_standby_apply_theme(const hud_theme_palette_t *theme);
+void hud_screen_standby_set_qr_visible(bool show_qr);
+void hud_screen_standby_toggle_qr(void);
+void hud_screen_standby_set_dimmed(bool dimmed);
+void hud_screen_standby_play_boot_anim(void);
 
 /* Screen 5: Wireless BLE OTA Progress Screen */
 lv_obj_t *hud_screen_ota_create(lv_obj_t *parent, const hud_theme_palette_t *theme);

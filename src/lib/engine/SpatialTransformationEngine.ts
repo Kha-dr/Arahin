@@ -69,6 +69,20 @@ export class GhostRoadEngine {
 
 export class SpatialTransformationEngine {
   static readonly DEFAULT_SCALE_FACTOR = 2.0;
+  private cumulativeDistancesCache = new WeakMap<LatLng[], Float64Array>();
+
+  private getCumulativeDistances(nodes: LatLng[]): Float64Array {
+    const cached = this.cumulativeDistancesCache.get(nodes);
+    if (cached && cached.length === nodes.length) {
+      return cached;
+    }
+    const cum = new Float64Array(nodes.length);
+    for (let i = 0; i < nodes.length - 1; i++) {
+      cum[i + 1] = cum[i] + GeoMath.calculateDistance(nodes[i], nodes[i + 1]);
+    }
+    this.cumulativeDistancesCache.set(nodes, cum);
+    return cum;
+  }
 
   /**
    * Transforms a list of LatLng nodes into a localized binary byte array and screen vectors.
@@ -120,24 +134,28 @@ export class SpatialTransformationEngine {
     const outerRadiusSq = outerRadius * outerRadius;
 
     const coords: number[] = [];
-    let minDistance = Infinity;
+    let minDistanceSq = Infinity;
     let nearestIndex = 0;
 
-    // 1. Find closest route node to vehicle location
+    // 1. Find closest route node to vehicle location using fast equirectangular comparison
     for (let i = 0; i < nodes.length; i++) {
       const node = nodes[i];
       if (!node || isNaN(node.lat) || isNaN(node.lng)) continue;
 
-      const distance = GeoMath.calculateDistance(currentLocation, node);
-      if (distance < minDistance) {
-        minDistance = distance;
+      const distSq = GeoMath.calculateDistanceFastSq(currentLocation, node);
+      if (distSq < minDistanceSq) {
+        minDistanceSq = distSq;
         nearestIndex = i;
       }
     }
 
+    const minDistance = Number.isFinite(minDistanceSq)
+      ? GeoMath.calculateDistance(currentLocation, nodes[nearestIndex])
+      : Infinity;
+
     // 2. Focus transformation on visible path with generous trailing route behind vehicle
-    const startIndex = Math.max(0, nearestIndex - 6);
-    const endIndex = Math.min(nodes.length, startIndex + 28);
+    const startIndex = Math.max(0, nearestIndex - 12);
+    const endIndex = Math.min(nodes.length, nearestIndex + 24);
 
     const is3D = config.spatialTilt !== false;
     const tiltDeg = is3D ? Math.min(65, Math.max(0, Number(config.tiltAngle ?? 45))) : 0;
@@ -164,7 +182,7 @@ export class SpatialTransformationEngine {
       if (is3D && tiltDeg > 0) {
         if (dy >= 0) {
           const depth = 1.0 + (dy / 40.0) * sinTilt;
-          rawX = centerX + (dx * safeScaleFactor) / Math.pow(depth, 0.75 * sinTilt);
+          rawX = centerX + (dx * safeScaleFactor) / depth;
           rawY = riderY - (dy * safeScaleFactor * cosTiltHalf) / depth;
         } else {
           rawX = centerX + dx * safeScaleFactor;
@@ -200,16 +218,12 @@ export class SpatialTransformationEngine {
       }
     }
 
-    // Calculate remaining route distance to destination from nearest node
+    // Calculate remaining route distance to destination from nearest node in O(1)
     let distanceToDestinationMeters = 0;
     if (nodes.length > 0) {
       if (Number.isFinite(minDistance)) distanceToDestinationMeters += minDistance;
-      for (let j = nearestIndex; j < nodes.length - 1; j++) {
-        distanceToDestinationMeters += GeoMath.calculateDistance(
-          nodes[j],
-          nodes[j + 1],
-        );
-      }
+      const cumDistances = this.getCumulativeDistances(nodes);
+      distanceToDestinationMeters += Math.max(0, cumDistances[nodes.length - 1] - cumDistances[nearestIndex]);
     }
 
     // Transform curved real-world road intersections from OpenStreetMap
@@ -221,18 +235,18 @@ export class SpatialTransformationEngine {
       realIntersections &&
       realIntersections.length > 0
     ) {
+      const viewRadiusMeters = outerRadius / safeScaleFactor;
+      const cullRadius = viewRadiusMeters + 40;
+      const cullRadiusSq = cullRadius * cullRadius;
+      const nearbyIntersections = realIntersections.filter(
+        (inter) => GeoMath.calculateDistanceFastSq(currentLocation, inter.location) <= cullRadiusSq
+      );
       const intersections = generateGhostRoads(
-        realIntersections,
+        nearbyIntersections,
         42,
       );
-      const viewRadiusMeters = outerRadius / safeScaleFactor;
 
       for (const inter of intersections) {
-        const distToCenter = GeoMath.calculateDistance(
-          currentLocation,
-          inter.center,
-        );
-        if (distToCenter > viewRadiusMeters + 40) continue;
 
         for (const branchPath of inter.branches) {
           if (branchPath.length < 2) continue;
@@ -365,7 +379,7 @@ export class SpatialTransformationEngine {
       const cosTiltHalf = Math.cos(tiltRad * 0.5);
       if (dy >= 0) {
         const depth = 1.0 + (dy / 40.0) * sinTilt;
-        x = Math.round(centerX + (dx * scaleFactor) / Math.pow(depth, 0.75 * sinTilt));
+        x = Math.round(centerX + (dx * scaleFactor) / depth);
         y = Math.round(riderY - (dy * scaleFactor * cosTiltHalf) / depth);
       } else {
         x = Math.round(centerX + dx * scaleFactor);

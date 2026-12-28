@@ -2,6 +2,9 @@ import type { LatLng, ManeuverType, TbtGuidanceState } from './types';
 import { GeoMath } from './GeoMath';
 import { NAVIGATION_CONFIG } from '../config/navigationConfig';
 
+const TEXT_ENCODER = new TextEncoder();
+const TEXT_DECODER = new TextDecoder();
+
 export const MANEUVER_OPCODES: Record<ManeuverType, number> = {
   STRAIGHT: 0x01,
   TURN_LEFT: 0x02,
@@ -83,8 +86,7 @@ export class BlePacketProtocol {
     for (const { prefix, token } of PREFIX_TOKENS) {
       if (cleanName.startsWith(prefix)) {
         const remaining = cleanName.slice(prefix.length);
-        const encoder = new TextEncoder();
-        const remBytes = encoder.encode(remaining);
+        const remBytes = TEXT_ENCODER.encode(remaining);
         const tokenized = new Uint8Array(1 + remBytes.length);
         tokenized[0] = token;
         tokenized.set(remBytes, 1);
@@ -92,8 +94,7 @@ export class BlePacketProtocol {
       }
     }
 
-    const encoder = new TextEncoder();
-    return encoder.encode(cleanName);
+    return TEXT_ENCODER.encode(cleanName);
   }
 
   /**
@@ -104,11 +105,9 @@ export class BlePacketProtocol {
     const first = bytes[0];
     const match = PREFIX_TOKENS.find(p => p.token === first);
     if (match) {
-      const decoder = new TextDecoder();
-      return match.prefix + decoder.decode(bytes.slice(1));
+      return match.prefix + TEXT_DECODER.decode(bytes.slice(1));
     }
-    const decoder = new TextDecoder();
-    return decoder.decode(bytes);
+    return TEXT_DECODER.decode(bytes);
   }
 
   /**
@@ -227,7 +226,8 @@ export class BlePacketProtocol {
     current: TbtGuidanceState | null,
     previous: CachedTbtState | null,
     forceFullSync: boolean = false,
-    useUltraCompression: boolean = false
+    useUltraCompression: boolean = false,
+    alwaysIncludeOpcode: boolean = false
   ): DeltaPacketResult {
     if (!current || !current.currentStep) {
       if (previous !== null) {
@@ -305,6 +305,11 @@ export class BlePacketProtocol {
       };
     }
 
+    if (alwaysIncludeOpcode && !(flags & TBT_DELTA_FLAGS.HAS_OPCODE)) {
+      flags |= TBT_DELTA_FLAGS.HAS_OPCODE;
+      changedFields.push('OPCODE');
+    }
+
     // Ultra Compression: 1-byte distance when distance <= 255m
     const is8BitDist = useUltraCompression && (flags & TBT_DELTA_FLAGS.HAS_DISTANCE) && distanceMeters <= 255;
     if (is8BitDist) {
@@ -313,7 +318,7 @@ export class BlePacketProtocol {
 
     // Ultra Compression: Tokenize road name prefix
     const roadNameBytes = (flags & TBT_DELTA_FLAGS.HAS_ROAD_NAME)
-      ? (useUltraCompression ? this.tokenizeRoadName(cleanRoadName) : new TextEncoder().encode(cleanRoadName))
+      ? (useUltraCompression ? this.tokenizeRoadName(cleanRoadName) : TEXT_ENCODER.encode(cleanRoadName))
       : new Uint8Array(0);
 
     // Calculate dynamic buffer size
@@ -381,8 +386,7 @@ export class BlePacketProtocol {
     }
 
     const cleanRoadName = this.getCleanRoadName(state.currentStep.streetName);
-    const encoder = new TextEncoder();
-    const roadNameBytes = encoder.encode(cleanRoadName);
+    const roadNameBytes = TEXT_ENCODER.encode(cleanRoadName);
 
     const packet = new Uint8Array(5 + roadNameBytes.length);
     packet[0] = maneuverOpcode;
@@ -477,7 +481,7 @@ export class BlePacketProtocol {
 
   /**
    * Encodes HUD View & Perspective settings (Opcode 0x06 on Control Characteristic).
-   * Format: [0xFF, 0x06, riderY240 (60..200), arrowSizePx (6..28), flags, heading_H, heading_L]
+   * Format: [0xFF, 0x06, riderY240 (60..200), arrowSizePx (6..28), flags, heading_H, heading_L, tiltDeg (0..65)]
    */
   static encodeControlHudView(params: {
     riderY240: number;
@@ -489,6 +493,7 @@ export class BlePacketProtocol {
     headingDeg: number;
     ghostRoadStyle?: 'solid' | 'outline' | 'dashed';
     displayRotation?: 0 | 90 | 180 | 270;
+    tiltAngle?: number;
   }): Uint8Array {
     const riderY = Math.min(200, Math.max(60, Math.round(params.riderY240)));
     const arrowSize = Math.min(28, Math.max(6, Math.round(params.arrowSizePx)));
@@ -504,6 +509,7 @@ export class BlePacketProtocol {
       ((ghostStyleBits & 0x03) << 4) |
       (rotBits << 6);
     const heading = ((Math.round(params.headingDeg) % 360) + 360) % 360;
+    const tiltByte = params.is3D ? Math.min(65, Math.max(0, Math.round(params.tiltAngle ?? 45))) : 0;
 
     return new Uint8Array([
       0xFF,
@@ -512,35 +518,44 @@ export class BlePacketProtocol {
       arrowSize,
       flags,
       (heading >> 8) & 0xFF,
-      heading & 0xFF
+      heading & 0xFF,
+      tiltByte
     ]);
   }
 
   /**
    * Encodes Dashboard & Navigation Mode State + Destination Compass Vector (Opcode 0x07).
-   * Format: [0xFF, 0x07, dashCode, navCode, brg_H, brg_L, dist_H, dist_L]
+   * Format: [0xFF, 0x07, dashCode, navCode, brg_H, brg_L, dist_H, dist_L, (optional) nameLen, ...nameUtf8]
    */
   static encodeControlModeState(params: {
     dashboardMode?: 'hud' | 'bike_computer' | 'options';
     navigationMode?: 'route' | 'compass';
     destBearingDeg?: number;
     destDistMeters?: number;
+    destName?: string;
   }): Uint8Array {
     const dashCode = params.dashboardMode === 'bike_computer' ? 1 : params.dashboardMode === 'options' ? 2 : 0;
     const navCode = params.navigationMode === 'compass' ? 1 : 0;
     const brg = ((Math.round(params.destBearingDeg || 0) % 360) + 360) % 360;
     const dist = Math.min(65535, Math.max(0, Math.round(params.destDistMeters || 0)));
+    const rawName = (params.destName || '').trim();
+    const encodedName = rawName ? TEXT_ENCODER.encode(rawName).slice(0, 47) : null;
 
-    return new Uint8Array([
-      0xFF,
-      0x07,
-      dashCode,
-      navCode,
-      (brg >> 8) & 0xFF,
-      brg & 0xFF,
-      (dist >> 8) & 0xFF,
-      dist & 0xFF
-    ]);
+    const totalLen = encodedName && encodedName.length > 0 ? 9 + encodedName.length : 8;
+    const out = new Uint8Array(totalLen);
+    out[0] = 0xFF;
+    out[1] = 0x07;
+    out[2] = dashCode;
+    out[3] = navCode;
+    out[4] = (brg >> 8) & 0xFF;
+    out[5] = brg & 0xFF;
+    out[6] = (dist >> 8) & 0xFF;
+    out[7] = dist & 0xFF;
+    if (encodedName && encodedName.length > 0) {
+      out[8] = encodedName.length;
+      out.set(encodedName, 9);
+    }
+    return out;
   }
 
   /**
@@ -756,9 +771,8 @@ export class BlePacketProtocol {
     totalDistanceMeters: number,
     pointCount: number
   ): Uint8Array {
-    const encoder = new TextEncoder();
     const cleanName = name.slice(0, 31);
-    const nameBytes = encoder.encode(cleanName);
+    const nameBytes = TEXT_ENCODER.encode(cleanName);
 
     const packet = new Uint8Array(11 + nameBytes.length);
     packet[0] = 0xFD;
@@ -798,7 +812,7 @@ export class BlePacketProtocol {
     const totalDistanceMeters = ((bytes[6] << 24) | (bytes[7] << 16) | (bytes[8] << 8) | bytes[9]) >>> 0;
     const nameLen = bytes[10];
     const nameBytes = bytes.slice(11, 11 + nameLen);
-    const name = new TextDecoder().decode(nameBytes);
+    const name = TEXT_DECODER.decode(nameBytes);
 
     return { routeId, pointCount, totalDistanceMeters, name };
   }
@@ -909,7 +923,7 @@ export class BlePacketProtocol {
       if (offset + fnLen + 13 > bytes.length) break;
 
       const fnBytes = bytes.slice(offset, offset + fnLen);
-      const filename = new TextDecoder().decode(fnBytes);
+      const filename = TEXT_DECODER.decode(fnBytes);
       offset += fnLen;
 
       const startTimestamp = view.getUint32(offset, false);
@@ -934,7 +948,7 @@ export class BlePacketProtocol {
    * Encodes a request to read a chunk from a specific ride log (Opcode 0xFE 0x02).
    */
   static encodeReadLogChunkRequest(filename: string, byteOffset: number, maxLen = 256): Uint8Array {
-    const fnBytes = new TextEncoder().encode(filename);
+    const fnBytes = TEXT_ENCODER.encode(filename);
     const packet = new Uint8Array(9 + fnBytes.length);
 
     packet[0] = 0xFE;
@@ -987,7 +1001,7 @@ export class BlePacketProtocol {
    * Encodes a request to mark a ride log as synced on the ESP32 (Opcode 0xFE 0x03).
    */
   static encodeMarkLogSyncedRequest(filename: string): Uint8Array {
-    const fnBytes = new TextEncoder().encode(filename);
+    const fnBytes = TEXT_ENCODER.encode(filename);
     const packet = new Uint8Array(3 + fnBytes.length);
     packet[0] = 0xFE;
     packet[1] = 0x03;
@@ -1075,7 +1089,7 @@ export class BlePacketProtocol {
     // Find null terminator
     let nullIdx = nameBytes.indexOf(0);
     if (nullIdx === -1) nullIdx = nameBytes.length;
-    const name = new TextDecoder().decode(nameBytes.slice(0, nullIdx));
+    const name = TEXT_DECODER.decode(nameBytes.slice(0, nullIdx));
 
     return {
       magic,

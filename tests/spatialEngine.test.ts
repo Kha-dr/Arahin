@@ -44,11 +44,19 @@ describe('SpatialTransformationEngine Tests', () => {
 
   it('testTruncation - should clip distant points outside HUD radius', () => {
     const current: LatLng = { lat: 0.0, lng: 0.0 };
-    const farNode: LatLng = { lat: 1.0, lng: 1.0 };
-    const result = engine.transform(current, [farNode], 0, defaultConfig);
+    // In 3D perspective, a far lateral point outside the forward horizon frustum is clipped
+    const farEastNode: LatLng = { lat: 0.0, lng: 1.0 };
+    const result3D = engine.transform(current, [farEastNode], 0, defaultConfig);
 
-    assert.equal(result.binaryData.length, 0);
-    assert.equal(result.visiblePointsCount, 0);
+    assert.equal(result3D.binaryData.length, 0);
+    assert.equal(result3D.visiblePointsCount, 0);
+
+    // In 2D mode, a distant diagonal point is also clipped outside the HUD radius
+    const farNode: LatLng = { lat: 1.0, lng: 1.0 };
+    const result2D = engine.transform(current, [farNode], 0, { ...defaultConfig, spatialTilt: false });
+
+    assert.equal(result2D.binaryData.length, 0);
+    assert.equal(result2D.visiblePointsCount, 0);
   });
 
   it('testHeadingUpRotation - 90 deg East bearing should rotate East node to straight UP', () => {

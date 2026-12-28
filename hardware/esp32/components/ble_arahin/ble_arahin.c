@@ -74,6 +74,7 @@ static portMUX_TYPE s_state_mux = portMUX_INITIALIZER_UNLOCKED;
 
 /* Static buffers used strictly on the single NimBLE host task */
 static uint8_t s_rx_buf[ARAHIN_BLE_MAX_PACKET_LEN];
+static arahin_nav_state_t s_rx_nav_state;
 static arahin_nav_state_t s_nav_state;
 static arahin_ble_event_t s_tx_event;
 
@@ -169,47 +170,65 @@ static int ble_arahin_gatt_access(uint16_t conn_handle, uint16_t attr_handle,
     switch (chr_id) {
         case ARAHIN_CHR_COMBINED: {
             uint8_t updated = 0U;
-            if (!arahin_proto_decode_combined(s_rx_buf, copied_len, &s_nav_state, &updated)) {
+            if (!arahin_proto_decode_combined(s_rx_buf, copied_len, &s_rx_nav_state, &updated)) {
                 return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
             }
             if (updated != 0U) {
+                taskENTER_CRITICAL(&s_state_mux);
+                s_nav_state = s_rx_nav_state;
+                taskEXIT_CRITICAL(&s_state_mux);
                 s_tx_event.type = ARAHIN_BLE_EVT_NAV_UPDATE;
                 s_tx_event.updated_mask = updated;
-                s_tx_event.nav = s_nav_state;
                 post_event_nonblocking(&s_tx_event);
             }
             return 0;
         }
 
         case ARAHIN_CHR_VECTOR: {
-            if (!arahin_proto_decode_vector(s_rx_buf, copied_len, &s_nav_state.vector)) {
+            if (!arahin_proto_decode_vector(s_rx_buf, copied_len, &s_rx_nav_state.vector)) {
                 return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
             }
+            taskENTER_CRITICAL(&s_state_mux);
+            s_nav_state.vector = s_rx_nav_state.vector;
+            taskEXIT_CRITICAL(&s_state_mux);
             s_tx_event.type = ARAHIN_BLE_EVT_NAV_UPDATE;
             s_tx_event.updated_mask = ARAHIN_UPDATE_VECTOR;
-            s_tx_event.nav = s_nav_state;
             post_event_nonblocking(&s_tx_event);
             return 0;
         }
 
         case ARAHIN_CHR_INTERSECTION: {
-            if (!arahin_proto_decode_intersections(s_rx_buf, copied_len, &s_nav_state.intersections)) {
+            if (!arahin_proto_decode_intersections(s_rx_buf, copied_len, &s_rx_nav_state.intersections)) {
                 return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
             }
+            taskENTER_CRITICAL(&s_state_mux);
+            s_nav_state.intersections = s_rx_nav_state.intersections;
+            taskEXIT_CRITICAL(&s_state_mux);
             s_tx_event.type = ARAHIN_BLE_EVT_NAV_UPDATE;
             s_tx_event.updated_mask = ARAHIN_UPDATE_INTERSECTIONS;
-            s_tx_event.nav = s_nav_state;
             post_event_nonblocking(&s_tx_event);
             return 0;
         }
 
         case ARAHIN_CHR_TBT: {
-            if (!arahin_proto_decode_tbt_delta(s_rx_buf, copied_len, &s_nav_state.tbt)) {
+            if (!arahin_proto_decode_tbt_delta(s_rx_buf, copied_len, &s_rx_nav_state.tbt)) {
                 return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
             }
+            uint8_t updated_mask = ARAHIN_UPDATE_TBT;
+            if (copied_len == 1U && s_rx_buf[0] == 0x00U) {
+                memset(&s_rx_nav_state.vector, 0, sizeof(s_rx_nav_state.vector));
+                memset(&s_rx_nav_state.intersections, 0, sizeof(s_rx_nav_state.intersections));
+                updated_mask = ARAHIN_UPDATE_VECTOR | ARAHIN_UPDATE_INTERSECTIONS | ARAHIN_UPDATE_TBT;
+                taskENTER_CRITICAL(&s_state_mux);
+                s_nav_state = s_rx_nav_state;
+                taskEXIT_CRITICAL(&s_state_mux);
+            } else {
+                taskENTER_CRITICAL(&s_state_mux);
+                s_nav_state.tbt = s_rx_nav_state.tbt;
+                taskEXIT_CRITICAL(&s_state_mux);
+            }
             s_tx_event.type = ARAHIN_BLE_EVT_NAV_UPDATE;
-            s_tx_event.updated_mask = ARAHIN_UPDATE_TBT;
-            s_tx_event.nav = s_nav_state;
+            s_tx_event.updated_mask = updated_mask;
             post_event_nonblocking(&s_tx_event);
             return 0;
         }
@@ -344,14 +363,15 @@ static int ble_arahin_gap_event(struct ble_gap_event *event, void *arg)
     switch (event->type) {
         case BLE_GAP_EVENT_CONNECT:
             if (event->connect.status == 0) {
+                memset(&s_rx_nav_state, 0, sizeof(s_rx_nav_state));
                 taskENTER_CRITICAL(&s_state_mux);
                 s_conn_handle = event->connect.conn_handle;
                 s_notify_enabled = false;
                 s_ota_notify_enabled = false;
                 s_conn_mtu = 23U;
+                memset(&s_nav_state, 0, sizeof(s_nav_state));
                 taskEXIT_CRITICAL(&s_state_mux);
 
-                memset(&s_nav_state, 0, sizeof(s_nav_state));
                 arahin_proto_set_vector_compressed(false);
                 s_tx_event.type = ARAHIN_BLE_EVT_CONNECTED;
                 s_tx_event.updated_mask = 0U;
@@ -376,14 +396,15 @@ static int ble_arahin_gap_event(struct ble_gap_event *event, void *arg)
             return 0;
 
         case BLE_GAP_EVENT_DISCONNECT:
+            memset(&s_rx_nav_state, 0, sizeof(s_rx_nav_state));
             taskENTER_CRITICAL(&s_state_mux);
             s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
             s_notify_enabled = false;
             s_ota_notify_enabled = false;
             s_conn_mtu = 23U;
+            memset(&s_nav_state, 0, sizeof(s_nav_state));
             taskEXIT_CRITICAL(&s_state_mux);
 
-            memset(&s_nav_state, 0, sizeof(s_nav_state));
             arahin_proto_set_vector_compressed(false);
             s_tx_event.type = ARAHIN_BLE_EVT_DISCONNECTED;
             s_tx_event.updated_mask = 0U;
@@ -479,6 +500,7 @@ esp_err_t ble_arahin_init(QueueHandle_t event_queue)
     }
 
     s_event_queue = event_queue;
+    memset(&s_rx_nav_state, 0, sizeof(s_rx_nav_state));
     memset(&s_nav_state, 0, sizeof(s_nav_state));
     memset(&s_tx_event, 0, sizeof(s_tx_event));
 
@@ -527,6 +549,16 @@ bool ble_arahin_is_connected(void)
     handle = s_conn_handle;
     taskEXIT_CRITICAL(&s_state_mux);
     return (handle != BLE_HS_CONN_HANDLE_NONE);
+}
+
+void ble_arahin_get_latest_nav(arahin_nav_state_t *out)
+{
+    if (out == NULL) {
+        return;
+    }
+    taskENTER_CRITICAL(&s_state_mux);
+    *out = s_nav_state;
+    taskEXIT_CRITICAL(&s_state_mux);
 }
 
 void ble_arahin_set_vector_compressed(bool compressed)
