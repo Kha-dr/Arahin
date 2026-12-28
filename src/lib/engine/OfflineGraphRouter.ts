@@ -405,7 +405,8 @@ function runAStarLeg(
   adj: AdjEdge[][],
   maxSpeedMs: number,
   startIdx: number,
-  goalIdx: number
+  goalIdx: number,
+  initialHeading?: number
 ): LegResult | null {
   if (startIdx === goalIdx) {
     return {
@@ -428,6 +429,9 @@ function runAStarLeg(
   const closed = new Uint8Array(nodeCount);
 
   const goalCoord = nodeLatLng(graph.nodes, goalIdx);
+  const hasInitialHeading = initialHeading !== undefined && Number.isFinite(initialHeading);
+  const startCoord = hasInitialHeading ? nodeLatLng(graph.nodes, startIdx) : null;
+  const normInitialHeading = hasInitialHeading ? ((initialHeading! % 360) + 360) % 360 : 0;
   const nextCoord: LatLng = { lat: 0, lng: 0 };
   const heap = new BinaryMinHeap();
 
@@ -480,7 +484,21 @@ function runAStarLeg(
       const next = edge.to;
       if (closed[next]) continue;
 
-      const tentativeG = currentG + edge.timeSec;
+      nextCoord.lat = graph.nodes[next * 2];
+      nextCoord.lng = graph.nodes[next * 2 + 1];
+
+      let departurePenaltySec = 0;
+      if (current === startIdx && startCoord) {
+        const edgeBearing = GeoMath.calculateBearing(startCoord, nextCoord);
+        const angleDiff = Math.abs(((edgeBearing - normInitialHeading + 540) % 360) - 180);
+        if (angleDiff > 120) {
+          departurePenaltySec = 45;
+        } else if (angleDiff > 90) {
+          departurePenaltySec = 15;
+        }
+      }
+
+      const tentativeG = currentG + edge.timeSec + departurePenaltySec;
       if (tentativeG < gScore[next]) {
         gScore[next] = tentativeG;
         cameFrom[next] = current;
@@ -488,8 +506,6 @@ function runAStarLeg(
         cameTime[next] = edge.timeSec;
         cameNameIdx[next] = edge.nameIdx;
 
-        nextCoord.lat = graph.nodes[next * 2];
-        nextCoord.lng = graph.nodes[next * 2 + 1];
         const h = GeoMath.calculateDistanceFast(nextCoord, goalCoord) / maxSpeedMs;
         heap.push(next, tentativeG + h);
       }
@@ -696,7 +712,8 @@ export function routeOffline(
   graph: OfflineRoadGraph,
   origin: LatLng,
   destination: LatLng,
-  waypoints?: LatLng[]
+  waypoints?: LatLng[],
+  heading?: number
 ): RouteInfo | null {
   if (!graph || graph.nodes.length < 2) return null;
 
@@ -717,7 +734,14 @@ export function routeOffline(
   const combinedEdgeNames: number[] = [];
 
   for (let i = 0; i < snappedIndices.length - 1; i++) {
-    const leg = runAStarLeg(graph, adj, maxSpeedMs, snappedIndices[i], snappedIndices[i + 1]);
+    const leg = runAStarLeg(
+      graph,
+      adj,
+      maxSpeedMs,
+      snappedIndices[i],
+      snappedIndices[i + 1],
+      i === 0 ? heading : undefined
+    );
     if (!leg) return null;
 
     if (i === 0) {

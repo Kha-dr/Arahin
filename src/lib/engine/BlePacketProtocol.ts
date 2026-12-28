@@ -1,4 +1,4 @@
-import type { LatLng, ManeuverType, TbtGuidanceState } from './types';
+import type { BoardCapabilities, LatLng, ManeuverType, TbtGuidanceState } from './types';
 import { GeoMath } from './GeoMath';
 import { NAVIGATION_CONFIG } from '../config/navigationConfig';
 
@@ -587,7 +587,7 @@ export class BlePacketProtocol {
   }
 
   /**
-   * Decodes incoming Hardware Descriptor Packet [0xAA, TypeByte, Width_H, Width_L, Height_H, Height_L, (Opt) ProtoVer, FwMajor, FwMinor, FwPatch]
+   * Decodes incoming Hardware Descriptor Packet [0xAA, TypeByte, Width_H, Width_L, Height_H, Height_L, (Opt) ProtoVer, FwMajor, FwMinor, FwPatch, (Opt) CapFlags]
    */
   static decodeHardwareDescriptor(bytes: Uint8Array): HardwareDisplayDescriptor | null {
     if (!bytes || bytes.length < 2 || bytes[0] !== 0xAA) {
@@ -605,6 +605,16 @@ export class BlePacketProtocol {
       firmwareVersion = `${bytes[7]}.${bytes[8]}.${bytes[9]}`;
     }
 
+    const capFlags = bytes.length >= 11 ? bytes[10] : undefined;
+    const capabilities: BoardCapabilities | undefined =
+      capFlags !== undefined
+        ? {
+            supportsColorTheme: (capFlags & 0x01) !== 0,
+            supportsBrightness: (capFlags & 0x02) !== 0,
+            supportsRotation: (capFlags & 0x04) !== 0
+          }
+        : undefined;
+
     const transmittedWidth = bytes.length >= 6 ? ((bytes[2] << 8) | bytes[3]) : 0;
     const transmittedHeight = bytes.length >= 6 ? ((bytes[4] << 8) | bytes[5]) : 0;
 
@@ -616,7 +626,8 @@ export class BlePacketProtocol {
         height: transmittedHeight > 0 ? transmittedHeight : known.height,
         protocolVersion,
         firmwareVersion,
-        isCompatible: true
+        isCompatible: true,
+        ...(capFlags !== undefined ? { capFlags, capabilities } : {})
       };
     }
 
@@ -634,7 +645,8 @@ export class BlePacketProtocol {
         hasTouch: false,
         protocolVersion,
         firmwareVersion,
-        isCompatible: true
+        isCompatible: true,
+        ...(capFlags !== undefined ? { capFlags, capabilities } : {})
       };
     }
 
@@ -1297,6 +1309,8 @@ export interface HardwareDisplayDescriptor {
   protocolVersion?: string;
   firmwareVersion?: string;
   isCompatible?: boolean;
+  capFlags?: number;
+  capabilities?: BoardCapabilities;
 }
 
 export const HARDWARE_DISPLAY_TYPES: Record<number, HardwareDisplayDescriptor> = {

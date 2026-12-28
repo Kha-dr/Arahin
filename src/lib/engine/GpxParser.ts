@@ -129,7 +129,7 @@ export class GpxParser {
   static serialize(
     points: LatLng[],
     trackName = 'Arahin Ride Track',
-    creator = 'Arahin HUD Navigation (https://arahin.com)'
+    creator = 'Arahin Navigation (https://arahin.khadr.dev)'
   ): string {
     if (!points || points.length === 0) {
       throw new Error('Cannot export empty points array to GPX.');

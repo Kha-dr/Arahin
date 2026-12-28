@@ -41,10 +41,8 @@ const defaultHudConfig: HudConfig = {
   tbtOpacity: 0.95, // TBT background opacity: 0.5..1.0 (default 0.95)
   routingProvider: 'google', // 'google' vs 'osrm'
   travelMode: 'TWO_WHEELER', // 'TWO_WHEELER' | 'DRIVE' | 'BICYCLE'
-  bleMode: 'combined', // 'combined' single frame (falls back to 'separate' if combinedChar unavailable)
   bleRefreshHz: 20, // Default 20 Hz BLE TX refresh rate
   displayRotation: 0, // Default 0 deg display orientation
-  bleCompression: false, // Ultra Compression: Relative nibbles, 1B adaptive distance, prefix tokens
   bleDeadband: false, // Spatial Deadband Throttling: Suppress redundant radio ticks when stationary
   spatialTilt: true, // 2.5D Spatial Perspective: Tilted forward for depth perception & horizon vanishing look
   tiltAngle: 45, // Default 45° perspective pitch
@@ -58,9 +56,10 @@ function loadSavedHudConfig(): HudConfig {
       const saved = localStorage.getItem('arahin_hud_config');
       if (saved) {
         const parsed = JSON.parse(saved);
+        const { bleMode: _legacyBleMode, bleCompression: _legacyBleCompression, ...rest } = parsed ?? {};
         return {
           ...defaultHudConfig,
-          ...parsed
+          ...rest
         };
       }
     } catch (err) {
@@ -174,8 +173,121 @@ telemetryService.subscribe((data) => {
   }
 });
 
+export type RecoveryMode =
+  | 'none'
+  | 'to_start_road'
+  | 'to_start_compass'
+  | 'gpx_rejoin_road'
+  | 'gpx_rejoin_compass'
+  | 'off_route_compass';
+
+export interface RecoveryState {
+  mode: RecoveryMode;
+  targetPoint: LatLng | null;
+  targetLabel: string;
+  distanceMeters: number;
+  approachRoute: RouteInfo | null;
+}
+
+export const recoveryState = writable<RecoveryState>({
+  mode: 'none',
+  targetPoint: null,
+  targetLabel: '',
+  distanceMeters: 0,
+  approachRoute: null
+});
+
+export function isCompassRecoveryActive(rec: { mode: RecoveryMode }): boolean {
+  return (
+    rec.mode === 'to_start_compass' ||
+    rec.mode === 'gpx_rejoin_compass' ||
+    rec.mode === 'off_route_compass'
+  );
+}
+
+interface RecoveryRouteState {
+  mode: RecoveryMode;
+  approachRoute: RouteInfo | null;
+}
+
+let lastRecoveryRouteMode: RecoveryMode = 'none';
+let lastRecoveryApproachRoute: RouteInfo | null = null;
+
+// Decouples frequent distanceMeters/targetPoint updates from the spatial + BLE derived pipeline
+const recoveryRouteState = derived<typeof recoveryState, RecoveryRouteState>(
+  recoveryState,
+  ($rec, set) => {
+    if ($rec.mode !== lastRecoveryRouteMode || $rec.approachRoute !== lastRecoveryApproachRoute) {
+      lastRecoveryRouteMode = $rec.mode;
+      lastRecoveryApproachRoute = $rec.approachRoute;
+      set({ mode: $rec.mode, approachRoute: $rec.approachRoute });
+    }
+  },
+  { mode: 'none' as RecoveryMode, approachRoute: null as RouteInfo | null }
+);
+
+export function findNearestPointOnRoute(
+  loc: LatLng,
+  route: RouteInfo
+): { point: LatLng; distanceMeters: number; index: number } {
+  const points = route?.points;
+  if (!points || points.length === 0) {
+    const fallback = route?.origin ?? loc;
+    return {
+      point: fallback,
+      distanceMeters: GeoMath.calculateDistance(loc, fallback),
+      index: 0
+    };
+  }
+
+  let minDistSq = Infinity;
+  let bestIdx = 0;
+  for (let i = 0; i < points.length; i++) {
+    const pt = points[i];
+    if (!pt || isNaN(pt.lat) || isNaN(pt.lng)) continue;
+    const dSq = GeoMath.calculateDistanceFastSq(loc, pt);
+    if (dSq < minDistSq) {
+      minDistSq = dSq;
+      bestIdx = i;
+    }
+  }
+
+  const bestPt = points[bestIdx] ?? route.origin;
+  return {
+    point: bestPt,
+    distanceMeters: GeoMath.calculateDistance(loc, bestPt),
+    index: bestIdx
+  };
+}
+
+let activeTripTravelMode: 'TWO_WHEELER' | 'DRIVE' | 'BICYCLE' | null = null;
+
+let lastHandoffCheckMs = 0;
+let lastHandoffMode: RecoveryMode = 'none';
+const HANDOFF_CHECK_INTERVAL_MS = 250;
+const HANDOFF_ARRIVAL_SQ = 40 * 40;
+
+function clearRecoveryState(): void {
+  lastHandoffCheckMs = 0;
+  lastHandoffMode = 'none';
+  recoveryState.set({
+    mode: 'none',
+    targetPoint: null,
+    targetLabel: '',
+    distanceMeters: 0,
+    approachRoute: null
+  });
+}
+
+function setRecoveryState(next: RecoveryState): void {
+  lastHandoffCheckMs = 0;
+  recoveryState.set(next);
+}
+
 // Active Route
 export const currentRoute = writable<RouteInfo | null>(null);
+export const customOrigin = writable<{ location: LatLng; name: string } | null>(null);
+export const isJourneyActive = writable<boolean>(false);
 export const isLoadingRoute = writable<boolean>(false);
 export const routeError = writable<string | null>(null);
 
@@ -396,29 +508,37 @@ if (typeof window !== 'undefined') {
             });
           }
 
-          // Accumulate trip distance for Bike Computer
-          tripStats.update((st) => {
-            const nextDist = st.totalDistanceMeters + dist;
-            const currentSpeed = t.speed || 0;
-            const maxSpd = Math.max(st.maxSpeedKmh, currentSpeed);
-            const isMov = currentSpeed >= 3;
-            const updated: TripStats = {
-              ...st,
-              totalDistanceMeters: Math.round(nextDist),
-              maxSpeedKmh: Math.round(maxSpd),
-              isMoving: isMov
-            };
-            scheduleTripStatsSave(updated);
-            return updated;
-          });
+          // Accumulate trip distance for Bike Computer only during active journey or simulation
+          if (get(isJourneyActive) || t.isSimulating) {
+            tripStats.update((st) => {
+              const nextDist = st.totalDistanceMeters + dist;
+              const currentSpeed = t.speed || 0;
+              const maxSpd = Math.max(st.maxSpeedKmh, currentSpeed);
+              const isMov = currentSpeed >= 3;
+              const updated: TripStats = {
+                ...st,
+                totalDistanceMeters: Math.round(nextDist),
+                maxSpeedKmh: Math.round(maxSpd),
+                isMoving: isMov
+              };
+              scheduleTripStatsSave(updated);
+              return updated;
+            });
+          }
         }
       }
     }
   });
 
-  // Increment trip elapsed time timer every 1s when riding
+  // Increment trip elapsed time timer every 1s when riding in an active journey or simulation
   setInterval(() => {
     const t = get(telemetry);
+    if (!get(isJourneyActive) && !t.isSimulating) {
+      if (get(tripStats).isMoving) {
+        tripStats.update((st) => ({ ...st, isMoving: false }));
+      }
+      return;
+    }
     const isMoving = (t.speed || 0) >= 3 || t.isSimulating;
     if (!isMoving && !t.isTracking && !get(tripStats).isMoving) {
       return;
@@ -441,15 +561,21 @@ if (typeof window !== 'undefined') {
   }, 1000);
 }
 
-// Derived Spatial Result: Automatically recalculates when location, heading, route, HUD config, or look-ahead changes
+// Derived Spatial Result: Automatically recalculates when location, heading, route, HUD config, look-ahead, journey state, or recovery state changes
 export const spatialResult = derived(
-  [telemetry, currentRoute, hudConfig, lookAheadOffset],
-  ([$telemetry, $currentRoute, $hudConfig, $lookAheadOffset]): SpatialResult => {
-    if (!$telemetry.currentLocation || !$currentRoute || $currentRoute.points.length === 0) {
+  [telemetry, currentRoute, hudConfig, lookAheadOffset, isJourneyActive, recoveryRouteState],
+  ([$telemetry, $currentRoute, $hudConfig, $lookAheadOffset, $isJourneyActive, $recoveryRouteState]): SpatialResult => {
+    const activeRoute = $recoveryRouteState.approachRoute ?? $currentRoute;
+    if (
+      (!$isJourneyActive && !$telemetry.isSimulating) ||
+      !$telemetry.currentLocation ||
+      !activeRoute ||
+      activeRoute.points.length === 0
+    ) {
       return {
         binaryData: new Uint8Array(0),
         visiblePointsCount: 0,
-        totalRoutePoints: $currentRoute ? $currentRoute.points.length : 0,
+        totalRoutePoints: activeRoute ? activeRoute.points.length : 0,
         nearestNodeIndex: -1,
         distanceToDestinationMeters: 0,
         crossTrackDistanceMeters: 0,
@@ -466,15 +592,15 @@ export const spatialResult = derived(
     if ($lookAheadOffset > 0) {
       let nearestIdx = 0;
       let minD = Infinity;
-      for (let i = 0; i < $currentRoute.points.length; i++) {
-        const d = GeoMath.calculateDistance($telemetry.currentLocation, $currentRoute.points[i]);
+      for (let i = 0; i < activeRoute.points.length; i++) {
+        const d = GeoMath.calculateDistance($telemetry.currentLocation, activeRoute.points[i]);
         if (d < minD) {
           minD = d;
           nearestIdx = i;
         }
       }
 
-      const lookAhead = GeoMath.findLookAheadPosition($currentRoute.points, nearestIdx, $lookAheadOffset);
+      const lookAhead = GeoMath.findLookAheadPosition(activeRoute.points, nearestIdx, $lookAheadOffset);
       if (lookAhead) {
         effectiveLocation = lookAhead.location;
         effectiveHeading = lookAhead.bearing;
@@ -483,10 +609,10 @@ export const spatialResult = derived(
 
     const result = mathEngine.transform(
       effectiveLocation,
-      $currentRoute.points,
+      activeRoute.points,
       effectiveHeading,
       $hudConfig,
-      $currentRoute.intersections
+      activeRoute.intersections
     );
     recordSpatialCalc((typeof performance !== 'undefined' ? performance.now() : Date.now()) - calcStartMs);
     return result;
@@ -497,13 +623,39 @@ import { backgroundKeepAliveService } from '../services/BackgroundKeepAliveServi
 
 // Derived Turn-by-Turn & Lane Guidance State
 export const activeTbtGuidance = derived(
-  [telemetry, currentRoute, spatialResult],
-  ([$telemetry, $currentRoute, $spatialResult]): TbtGuidanceState => {
-    const guidance = guidanceEngine.calculateGuidance(
+  [telemetry, currentRoute, spatialResult, isJourneyActive, recoveryRouteState, isRerouting],
+  ([$telemetry, $currentRoute, $spatialResult, $isJourneyActive, $recoveryRouteState, $isRerouting]): TbtGuidanceState => {
+    const effectiveRoute = $recoveryRouteState.approachRoute ?? $currentRoute;
+    const activeRoute = ($isJourneyActive || $telemetry.isSimulating) ? effectiveRoute : null;
+    let guidance = guidanceEngine.calculateGuidance(
       $telemetry.currentLocation,
-      $currentRoute,
+      activeRoute,
       $spatialResult.nearestNodeIndex
     );
+
+    if ($isRerouting && !isCompassRecoveryActive($recoveryRouteState) && ($isJourneyActive || $telemetry.isSimulating)) {
+      if (guidance.currentStep) {
+        guidance = {
+          ...guidance,
+          currentStep: {
+            ...guidance.currentStep,
+            streetName: 'REROUTING...'
+          }
+        };
+      } else if (activeRoute) {
+        guidance = {
+          ...guidance,
+          currentStep: {
+            instruction: 'Rerouting...',
+            streetName: 'REROUTING...',
+            maneuver: 'STRAIGHT',
+            location: $telemetry.currentLocation || activeRoute.destination,
+            distanceMeters: 0
+          }
+        };
+      }
+    }
+
     if (typeof window !== 'undefined') {
       backgroundKeepAliveService.updateGuidanceNotification(
         guidance.currentStep,
@@ -520,10 +672,13 @@ import type { CachedTbtState, DeltaPacketResult } from '../engine/BlePacketProto
 
 let lastSentTbtState: CachedTbtState | null = null;
 
-// Derived Road Vector Packet (supports relative nibble delta compression when enabled)
+// Derived Road Vector Packet (locked 4-bit relative nibble delta compression)
 export const bleVectorPacket = derived(
-  [spatialResult, hudConfig, breadcrumbs, telemetry],
-  ([$spatialResult, $hudConfig, $breadcrumbs, $telemetry]): Uint8Array => {
+  [spatialResult, hudConfig, breadcrumbs, telemetry, recoveryRouteState],
+  ([$spatialResult, $hudConfig, $breadcrumbs, $telemetry, $recoveryRouteState]): Uint8Array => {
+    if (isCompassRecoveryActive($recoveryRouteState)) {
+      return new Uint8Array(0);
+    }
     if ($hudConfig.navigationMode === 'compass') {
       if (!$telemetry.currentLocation || !$breadcrumbs || $breadcrumbs.length < 2) {
         return new Uint8Array(0);
@@ -538,26 +693,20 @@ export const bleVectorPacket = derived(
       if (!trailRes.binaryData || trailRes.binaryData.length === 0) {
         return new Uint8Array(0);
       }
-      if ($hudConfig.bleCompression === true) {
-        return BlePacketProtocol.encodeRelativeVector(trailRes.binaryData);
-      }
-      return trailRes.binaryData;
+      return BlePacketProtocol.encodeRelativeVector(trailRes.binaryData);
     }
     if (!$spatialResult.binaryData || $spatialResult.binaryData.length === 0) {
       return new Uint8Array(0);
     }
-    if ($hudConfig.bleCompression === true) {
-      return BlePacketProtocol.encodeRelativeVector($spatialResult.binaryData);
-    }
-    return $spatialResult.binaryData;
+    return BlePacketProtocol.encodeRelativeVector($spatialResult.binaryData);
   }
 );
 
-// Derived Delta Compressed Turn-by-Turn Packet (transmits ONLY modified fields)
+// Derived Delta Compressed Turn-by-Turn Packet (transmits ONLY modified fields, locked compression + opcode)
 export const bleTbtDelta = derived(
-  [activeTbtGuidance, hudConfig],
-  ([$activeTbtGuidance, $hudConfig]): DeltaPacketResult => {
-    if ($hudConfig.navigationMode === 'compass') {
+  [activeTbtGuidance, hudConfig, recoveryRouteState],
+  ([$activeTbtGuidance, $hudConfig, $recoveryRouteState]): DeltaPacketResult => {
+    if ($hudConfig.navigationMode === 'compass' || isCompassRecoveryActive($recoveryRouteState)) {
       lastSentTbtState = null;
       return {
         packet: new Uint8Array(0),
@@ -579,7 +728,7 @@ export const bleTbtDelta = derived(
       $activeTbtGuidance,
       lastSentTbtState,
       false,
-      $hudConfig.bleCompression === true,
+      true,
       true
     );
     lastSentTbtState = result.newState;
@@ -597,9 +746,9 @@ export const bleTbtPacket = derived(
 
 // Derived Minimal BLE Real Road Intersections Packet (0 bytes if disabled, 4 bytes per visible branch)
 export const bleIntersectionPacket = derived(
-  [spatialResult, hudConfig],
-  ([$spatialResult, $hudConfig]): Uint8Array => {
-    if ($hudConfig.navigationMode === 'compass') {
+  [spatialResult, hudConfig, recoveryRouteState],
+  ([$spatialResult, $hudConfig, $recoveryRouteState]): Uint8Array => {
+    if ($hudConfig.navigationMode === 'compass' || isCompassRecoveryActive($recoveryRouteState)) {
       return new Uint8Array(0);
     }
     if ($hudConfig.showGhostRoads === false || !$spatialResult.ghostSegments || $spatialResult.ghostSegments.length === 0) {
@@ -624,26 +773,36 @@ export const bleCombinedFrame = derived(
 import { bleService } from '../services/BleService';
 export { bleService };
 
-function buildHudViewPacket(cfg: HudConfig, headingDeg: number): Uint8Array {
+function buildHudViewPacket(cfg: HudConfig, headingDeg: number, includeDisplayRotation = true): Uint8Array {
   const is3D = cfg.spatialTilt !== false;
   const tiltDeg = is3D ? Math.min(65, Math.max(0, Number(cfg.tiltAngle ?? 45))) : 0;
   const riderY240 = is3D && tiltDeg > 0 ? Math.round(120 + 48 * Math.sin((tiltDeg * Math.PI) / 180)) : 120;
   return BlePacketProtocol.encodeControlHudView({
     riderY240,
     arrowSizePx: cfg.arrowSize ?? 14,
-    bleCompression: cfg.bleCompression === true,
+    bleCompression: true,
     showTurnByTurn: cfg.showTurnByTurn !== false,
     showGhostRoads: cfg.showGhostRoads !== false,
     is3D,
     headingDeg,
     ghostRoadStyle: cfg.ghostRoadStyle || 'solid',
-    displayRotation: cfg.displayRotation ?? 0,
+    ...(includeDisplayRotation ? { displayRotation: cfg.displayRotation ?? 0 } : {}),
     tiltAngle: cfg.tiltAngle ?? 45
   });
 }
 
 function buildModeStatePacket(cfg: HudConfig): Uint8Array {
   const loc = get(telemetry).currentLocation;
+  const rec = get(recoveryState);
+  if (isCompassRecoveryActive(rec) && rec.targetPoint && loc) {
+    return BlePacketProtocol.encodeControlModeState({
+      dashboardMode: cfg.dashboardMode,
+      navigationMode: 'compass',
+      destBearingDeg: GeoMath.calculateBearing(loc, rec.targetPoint),
+      destDistMeters: GeoMath.calculateDistance(loc, rec.targetPoint),
+      destName: rec.targetLabel
+    });
+  }
   const route = get(currentRoute);
   const dest = route?.destination;
   const destBearingDeg = loc && dest ? GeoMath.calculateBearing(loc, dest) : 0;
@@ -658,11 +817,23 @@ function buildModeStatePacket(cfg: HudConfig): Uint8Array {
 }
 
 export async function sendFullHudSettings(cfg: HudConfig, headingDeg: number): Promise<void> {
-  await bleService.sendControlCommand(BlePacketProtocol.encodeControlTheme(cfg.colorTheme || 'white')).catch(() => {});
-  await bleService.sendControlCommand(BlePacketProtocol.encodeControlBrightness(cfg.brightness ?? 100)).catch(() => {});
+  // Board is source of truth on initial connect for brightness, colorTheme, displayRotation, and hardware geometry.
+  const hasHardware = Boolean(get(bleService.metrics).device?.hardware);
+  if (!hasHardware) {
+    await bleService
+      .sendControlCommand(
+        BlePacketProtocol.encodeControlScreenGeometry(
+          cfg.shape,
+          cfg.width || 240,
+          cfg.height || 240,
+          cfg.diameter || 240
+        )
+      )
+      .catch(() => {});
+  }
   const roadWidthPx = Math.round((cfg.roadWidthMeters || 5.0) * (cfg.scaleFactor || 2.0));
   await bleService.sendControlCommand(BlePacketProtocol.encodeControlRoadWidth(roadWidthPx)).catch(() => {});
-  await bleService.sendControlCommand(buildHudViewPacket(cfg, headingDeg)).catch(() => {});
+  await bleService.sendControlCommand(buildHudViewPacket(cfg, headingDeg, false)).catch(() => {});
   await bleService.sendControlCommand(buildModeStatePacket(cfg)).catch(() => {});
 }
 
@@ -671,16 +842,13 @@ let lastBleTxLoc: LatLng | null = null;
 let lastBleTxHeading = 0;
 let lastBleTxContextKey = '';
 
-function shouldUseCombinedMode(cfg: HudConfig): boolean {
-  return cfg.bleMode === 'combined' && get(bleService.metrics).device?.supportsCombined !== false;
-}
-
 function shouldSkipForDeadband(cfg: HudConfig): boolean {
   if (!cfg.bleDeadband) return false;
   const t = get(telemetry);
   if (!t.currentLocation) return false;
   const route = get(currentRoute);
-  const contextKey = `${route?.summary ?? ''}|${route?.points.length ?? 0}|${get(lookAheadOffset)}|${cfg.bleMode}|${cfg.bleCompression}|${cfg.scaleFactor}|${cfg.showGhostRoads}|${cfg.showTurnByTurn}|${cfg.navigationMode}|${cfg.spatialTilt}|${cfg.tiltAngle}`;
+  const rec = get(recoveryState);
+  const contextKey = `${route?.summary ?? ''}|${route?.points.length ?? 0}|${get(lookAheadOffset)}|${cfg.scaleFactor}|${cfg.showGhostRoads}|${cfg.showTurnByTurn}|${cfg.navigationMode}|${cfg.spatialTilt}|${cfg.tiltAngle}|${rec.mode}|${rec.approachRoute?.points.length ?? 0}`;
   if (contextKey !== lastBleTxContextKey || !lastBleTxLoc) {
     lastBleTxContextKey = contextKey;
     lastBleTxLoc = t.currentLocation;
@@ -702,26 +870,17 @@ function shouldSkipForDeadband(cfg: HudConfig): boolean {
   return false;
 }
 
-// Auto-dispatch BLE packets to connected ESP32 HUD
+// Auto-dispatch BLE combined frame packets to connected ESP32 HUD
 if (typeof window !== 'undefined') {
   bleCombinedFrame.subscribe(($frame) => {
+    if (!get(isJourneyActive) && !get(telemetry).isSimulating) return;
     const config = get(hudConfig);
-    if (shouldUseCombinedMode(config) && $frame && $frame.length > 3) {
+    if ($frame && $frame.length > 3) {
       const hasTbt = $frame[2] > 0;
       if (!hasTbt && shouldSkipForDeadband(config)) return;
       bleService.sendCombinedFrame($frame).catch(() => {});
     }
   });
-
-  derived([bleVectorPacket, bleIntersectionPacket, bleTbtPacket, hudConfig], (vals) => vals).subscribe(
-    ([$vector, $intersections, $tbt, $config]) => {
-      if (!shouldUseCombinedMode($config)) {
-        const hasTbt = $tbt.length > 0;
-        if (!hasTbt && shouldSkipForDeadband($config)) return;
-        bleService.sendSeparatePackets($vector, $intersections, $tbt).catch(() => {});
-      }
-    }
-  );
 
   // Auto-dispatch Hardware Control commands (Theme, Brightness, Road Width, Geometry, HUD View) on the fly
   let lastTheme: string | undefined = undefined;
@@ -743,6 +902,9 @@ if (typeof window !== 'undefined') {
   };
 
   hudConfig.subscribe(($cfg) => {
+    const hw = get(bleService.metrics).device?.hardware;
+    const caps = bleService.getBoardCapabilities(hw);
+
     const refreshHz = $cfg.bleRefreshHz ?? 20;
     if (refreshHz !== lastRefreshHz) {
       lastRefreshHz = refreshHz;
@@ -750,7 +912,7 @@ if (typeof window !== 'undefined') {
     }
     if ($cfg.colorTheme && $cfg.colorTheme !== lastTheme) {
       lastTheme = $cfg.colorTheme;
-      if (!suppressHardwareEcho) {
+      if (!suppressHardwareEcho && caps.supportsColorTheme) {
         const cmd = BlePacketProtocol.encodeControlTheme($cfg.colorTheme);
         bleService.sendControlCommand(cmd).catch(() => {});
       }
@@ -758,7 +920,7 @@ if (typeof window !== 'undefined') {
 
     if ($cfg.brightness !== undefined && $cfg.brightness !== lastBrightness) {
       lastBrightness = $cfg.brightness;
-      if (!suppressHardwareEcho) {
+      if (!suppressHardwareEcho && caps.supportsBrightness) {
         const cmd = BlePacketProtocol.encodeControlBrightness($cfg.brightness);
         bleService.sendControlCommand(cmd).catch(() => {});
       }
@@ -777,7 +939,7 @@ if (typeof window !== 'undefined') {
     const geoKey = `${$cfg.shape}_${$cfg.width}_${$cfg.height}_${$cfg.diameter}`;
     if (geoKey !== lastGeometryKey) {
       lastGeometryKey = geoKey;
-      if (!suppressHardwareEcho) {
+      if (!suppressHardwareEcho && !hw) {
         const cmd = BlePacketProtocol.encodeControlScreenGeometry(
           $cfg.shape,
           $cfg.width || 240,
@@ -788,11 +950,12 @@ if (typeof window !== 'undefined') {
       }
     }
 
-    const hudViewKey = `${$cfg.spatialTilt !== false}_${$cfg.tiltAngle ?? 45}_${$cfg.arrowSize ?? 14}_${$cfg.bleCompression === true}_${$cfg.showTurnByTurn !== false}_${$cfg.showGhostRoads !== false}_${$cfg.ghostRoadStyle || 'solid'}_${$cfg.displayRotation ?? 0}`;
+    const effectiveRotation = caps.supportsRotation ? ($cfg.displayRotation ?? 0) : 0;
+    const hudViewKey = `${$cfg.spatialTilt !== false}_${$cfg.tiltAngle ?? 45}_${$cfg.arrowSize ?? 14}_${$cfg.showTurnByTurn !== false}_${$cfg.showGhostRoads !== false}_${$cfg.ghostRoadStyle || 'solid'}_${effectiveRotation}`;
     if (hudViewKey !== lastHudViewKey) {
       lastHudViewKey = hudViewKey;
       if (!suppressHardwareEcho) {
-        const cmd = buildHudViewPacket($cfg, get(telemetry).heading || 0);
+        const cmd = buildHudViewPacket($cfg, get(telemetry).heading || 0, caps.supportsRotation);
         bleService.sendControlCommand(cmd).catch(() => {});
       }
     }
@@ -815,7 +978,7 @@ if (typeof window !== 'undefined') {
     lastSentModePacketKey = '';
     if (get(bleService.metrics).status !== 'connected') return;
     const cfg = get(hudConfig);
-    if (cfg.navigationMode === 'compass') {
+    if (cfg.navigationMode === 'compass' || isCompassRecoveryActive(get(recoveryState))) {
       sendModeStatePacketIfChanged(cfg);
     }
   });
@@ -827,12 +990,26 @@ if (typeof window !== 'undefined') {
   let headingThrottleTimer: ReturnType<typeof setTimeout> | null = null;
   let lastModeSyncTime = 0;
   let modeSyncThrottleTimer: ReturnType<typeof setTimeout> | null = null;
+  let lastRecoveryMode: RecoveryMode = get(recoveryState).mode;
+
+  recoveryState.subscribe(($rec) => {
+    const modeChanged = $rec.mode !== lastRecoveryMode;
+    if (modeChanged) {
+      lastRecoveryMode = $rec.mode;
+      lastSentModePacketKey = '';
+      if (get(bleService.metrics).status === 'connected') {
+        if (sendModeStatePacketIfChanged(get(hudConfig))) {
+          lastModeSyncTime = Date.now();
+        }
+      }
+    }
+  });
 
   telemetry.subscribe(($t) => {
     if (get(bleService.metrics).status !== 'connected') return;
 
     const cfg = get(hudConfig);
-    const isCompass = cfg.navigationMode === 'compass';
+    const isCompass = cfg.navigationMode === 'compass' || isCompassRecoveryActive(get(recoveryState));
     if (isCompass) {
       const nowMode = Date.now();
       const modeElapsed = nowMode - lastModeSyncTime;
@@ -849,7 +1026,9 @@ if (typeof window !== 'undefined') {
           modeSyncThrottleTimer = null;
           if (get(bleService.metrics).status !== 'connected') return;
           const latestCfg = get(hudConfig);
-          if (latestCfg.navigationMode !== 'compass') return;
+          const latestCompass =
+            latestCfg.navigationMode === 'compass' || isCompassRecoveryActive(get(recoveryState));
+          if (!latestCompass) return;
           if (sendModeStatePacketIfChanged(latestCfg)) {
             lastModeSyncTime = Date.now();
           }
@@ -904,7 +1083,9 @@ if (typeof window !== 'undefined') {
       lastHeadingSendTime = Date.now();
       // Serialize settings first (ensuring bleCompression / riderY land before initial nav frame)
       sendFullHudSettings(cfg, initialHeading).then(() => {
-        const latestCfg = get(hudConfig);
+        if (!get(isJourneyActive) && !get(telemetry).isSimulating) {
+          return;
+        }
         const tbtState = get(activeTbtGuidance);
         const vec = get(bleVectorPacket);
         const inter = get(bleIntersectionPacket);
@@ -912,16 +1093,13 @@ if (typeof window !== 'undefined') {
           tbtState,
           null,
           true,
-          latestCfg.bleCompression === true
+          true,
+          true
         );
         lastSentTbtState = fullTbt.newState;
-        if (shouldUseCombinedMode(latestCfg)) {
-          const frame = BlePacketProtocol.encodeCombinedFrame(vec, inter, fullTbt.packet);
-          if (frame.length > 3) {
-            bleService.sendCombinedFrame(frame).catch(() => {});
-          }
-        } else {
-          bleService.sendSeparatePackets(vec, inter, fullTbt.packet).catch(() => {});
+        const frame = BlePacketProtocol.encodeCombinedFrame(vec, inter, fullTbt.packet);
+        if (frame.length > 3) {
+          bleService.sendCombinedFrame(frame).catch(() => {});
         }
       }).catch(() => {});
     }
@@ -929,23 +1107,28 @@ if (typeof window !== 'undefined') {
 
     if (isNowConnected && $m.device?.hardware) {
       const hw = $m.device.hardware;
-      hudConfig.update((cfg) => {
-        if (
-          cfg.shape !== hw.shape ||
-          cfg.width !== hw.width ||
-          cfg.height !== hw.height ||
-          cfg.diameter !== hw.diameter
-        ) {
-          return {
-            ...cfg,
-            shape: hw.shape,
-            width: hw.width,
-            height: hw.height,
-            diameter: hw.diameter
-          };
-        }
-        return cfg;
-      });
+      suppressHardwareEcho = true;
+      try {
+        hudConfig.update((cfg) => {
+          if (
+            cfg.shape !== hw.shape ||
+            cfg.width !== hw.width ||
+            cfg.height !== hw.height ||
+            cfg.diameter !== hw.diameter
+          ) {
+            return {
+              ...cfg,
+              shape: hw.shape,
+              width: hw.width,
+              height: hw.height,
+              diameter: hw.diameter
+            };
+          }
+          return cfg;
+        });
+      } finally {
+        suppressHardwareEcho = false;
+      }
     }
   });
 }
@@ -963,6 +1146,32 @@ export async function getDeviceGpsLocation(): Promise<LatLng> {
 }
 
 /**
+ * Projects a reroute origin forward along the rider's current heading and speed
+ * so reroutes avoid proposing immediate uncatchable turns or routing behind them.
+ */
+export function projectRerouteOrigin(
+  origin: LatLng,
+  heading: number | undefined,
+  speedKmh: number | null | undefined,
+  destination?: LatLng
+): { origin: LatLng; heading?: number } {
+  const hasHeading = heading !== undefined && Number.isFinite(heading);
+  if (!hasHeading || speedKmh === null || speedKmh === undefined || !Number.isFinite(speedKmh) || speedKmh < 8) {
+    return { origin, heading: undefined };
+  }
+  const speedMps = speedKmh / 3.6;
+  let lookaheadMeters = speedKmh < 10 ? 0 : Math.min(120, Math.max(15, speedMps * 3.0));
+  if (lookaheadMeters > 0 && destination) {
+    const distToDest = GeoMath.calculateDistance(origin, destination);
+    if (distToDest <= lookaheadMeters * 1.5) {
+      lookaheadMeters = 0;
+    }
+  }
+  const projected = lookaheadMeters > 0 ? GeoMath.offsetCoordinate(origin, lookaheadMeters, heading!) : origin;
+  return { origin: projected, heading };
+}
+
+/**
  * Fetch and set route from an origin and destination directly.
  */
 export async function loadRoute(
@@ -972,7 +1181,8 @@ export async function loadRoute(
   destNameHint?: string,
   heading?: number,
   isSilentReroute: boolean = false,
-  waypoints?: LatLng[]
+  waypoints?: LatLng[],
+  travelModeOverride?: 'TWO_WHEELER' | 'DRIVE' | 'BICYCLE'
 ): Promise<boolean> {
   if (isSilentReroute) {
     isRerouting.set(true);
@@ -983,7 +1193,7 @@ export async function loadRoute(
 
   try {
     const provider = get(hudConfig).routingProvider || 'google';
-    const travelMode = get(hudConfig).travelMode || 'TWO_WHEELER';
+    const travelMode = travelModeOverride ?? get(hudConfig).travelMode ?? 'TWO_WHEELER';
     const route = await routesService.getRoute(origin, destination, originNameHint, destNameHint, heading, provider, travelMode, waypoints);
     // When idle (not live-tracking or simulating), snap TelemetryService origin & heading BEFORE currentRoute.set
     // so the very first derived spatial/BLE frame has the exact start location and bearing.
@@ -996,13 +1206,14 @@ export async function loadRoute(
       telemetryService.setLocation(origin);
     }
 
+    if (!isSilentReroute && !get(telemetry).isSimulating) {
+      isJourneyActive.set(false);
+    }
+    if (!isSilentReroute) {
+      clearRecoveryState();
+    }
     currentRoute.set(route);
     autoRerouteEngine.reset();
-
-    // Auto-save route to offline IndexedDB storage
-    offlineStorageService.saveRoute(route).catch((err) => {
-      console.warn('[OfflineStorage] Auto-save route failed:', err);
-    });
 
     if (isSilentReroute) {
       isRerouting.set(false);
@@ -1020,6 +1231,9 @@ export async function loadRoute(
     });
 
     if (match) {
+      if (!isSilentReroute && !get(telemetry).isSimulating) {
+        isJourneyActive.set(false);
+      }
       currentRoute.set(match);
       autoRerouteEngine.reset();
       if (!isSilentReroute) {
@@ -1097,17 +1311,107 @@ export async function addViaRouteStop(point: LatLng): Promise<boolean> {
 }
 
 /**
- * Remove an intermediate waypoint by index and recalculate the route.
+ * Set a custom route origin point (overriding live GPS start for new routes).
  */
-export async function removeRouteStop(index: number): Promise<boolean> {
-  const cur = get(currentRoute);
-  const curTel = get(telemetry);
+export function setCustomOrigin(point: LatLng, name?: string): void {
+  const label = name || `Start (${point.lat.toFixed(4)}, ${point.lng.toFixed(4)})`;
+  customOrigin.set({ location: point, name: label });
+}
 
-  if (!cur || !cur.waypoints || index < 0 || index >= cur.waypoints.length) {
+/**
+ * Clear any custom route origin override.
+ */
+export function clearCustomOrigin(): void {
+  customOrigin.set(null);
+}
+
+/**
+ * Swap the active route's origin and destination, reversing any intermediate waypoints.
+ */
+export async function swapRouteOriginDestination(
+  travelModeOverride?: 'TWO_WHEELER' | 'DRIVE' | 'BICYCLE'
+): Promise<boolean> {
+  const route = get(currentRoute);
+  if (!route) {
     return false;
   }
 
-  const remaining = cur.waypoints.filter((_, i) => i !== index);
+  const revWaypoints = route.waypoints?.length ? [...route.waypoints].reverse() : undefined;
+  return await loadRoute(
+    route.destination,
+    route.origin,
+    route.destinationName,
+    route.originName,
+    undefined,
+    false,
+    revWaypoints,
+    travelModeOverride
+  );
+}
+
+/**
+ * Reorder any point (origin, intermediate stops, or destination) in the active route.
+ */
+export async function reorderRoutePoints(
+  fromIndex: number,
+  toIndex: number,
+  travelModeOverride?: 'TWO_WHEELER' | 'DRIVE' | 'BICYCLE'
+): Promise<boolean> {
+  const route = get(currentRoute);
+  if (!route) {
+    return false;
+  }
+
+  const list: Array<{ point: LatLng; name: string }> = [
+    { point: route.origin, name: route.originName || 'Start' },
+    ...(route.waypoints || []).map((w, i) => ({ point: w, name: `Stop ${i + 1}` })),
+    { point: route.destination, name: route.destinationName || 'Destination' }
+  ];
+
+  if (
+    fromIndex < 0 ||
+    fromIndex >= list.length ||
+    toIndex < 0 ||
+    toIndex >= list.length ||
+    fromIndex === toIndex
+  ) {
+    return false;
+  }
+
+  const [moved] = list.splice(fromIndex, 1);
+  list.splice(toIndex, 0, moved);
+
+  const nextOrigin = list[0];
+  const nextDest = list[list.length - 1];
+  const nextWaypoints = list.length > 2 ? list.slice(1, -1).map((x) => x.point) : undefined;
+
+  return await loadRoute(
+    nextOrigin.point,
+    nextDest.point,
+    nextOrigin.name,
+    nextDest.name,
+    undefined,
+    false,
+    nextWaypoints,
+    travelModeOverride
+  );
+}
+
+/**
+ * Remove an intermediate waypoint by index and recalculate the route.
+ */
+export async function removeRouteStop(
+  waypointIndex: number,
+  travelModeOverride?: 'TWO_WHEELER' | 'DRIVE' | 'BICYCLE'
+): Promise<boolean> {
+  const cur = get(currentRoute);
+  const curTel = get(telemetry);
+
+  if (!cur || !cur.waypoints || waypointIndex < 0 || waypointIndex >= cur.waypoints.length) {
+    return false;
+  }
+
+  const remaining = cur.waypoints.filter((_, i) => i !== waypointIndex);
   const origin = curTel.isTracking && curTel.currentLocation ? curTel.currentLocation : cur.origin;
   return await loadRoute(
     origin,
@@ -1116,8 +1420,114 @@ export async function removeRouteStop(index: number): Promise<boolean> {
     cur.destinationName,
     curTel.heading,
     false,
-    remaining.length > 0 ? remaining : undefined
+    remaining.length > 0 ? remaining : undefined,
+    travelModeOverride
   );
+}
+
+function sendClearRouteFrameToBle(): void {
+  if (get(bleService.metrics).status !== 'connected') return;
+  const emptyVec = new Uint8Array(0);
+  const emptyInter = new Uint8Array(0);
+  const emptyTbt = new Uint8Array([0x00]); // Explicit TBT CLEARED byte per BlePacketProtocol.encodeTbtDeltaPacket
+  const emptyFrame = BlePacketProtocol.encodeCombinedFrame(emptyVec, emptyInter, emptyTbt);
+  bleService.sendCombinedFrame(emptyFrame, true).catch(() => {});
+}
+
+/**
+ * Transitions from Pre-Journey preview into Active Journey navigation,
+ * starting GPS tracking if idle, evaluating lead-in to start, and flushing the initial BLE HUD frame.
+ */
+export function startJourney(travelModeOverride?: 'TWO_WHEELER' | 'DRIVE' | 'BICYCLE'): void {
+  activeTripTravelMode = travelModeOverride ?? null;
+  clearRecoveryState();
+  lastSentTbtState = null;
+  lastBleTxLoc = null;
+  autoRerouteEngine.reset();
+  isJourneyActive.set(true);
+
+  const tel = get(telemetry);
+  if (!tel.isTracking && !tel.isSimulating && typeof window !== 'undefined' && navigator.geolocation) {
+    telemetryService.startTracking();
+  }
+
+  const route = get(currentRoute);
+  const loc = get(telemetry).currentLocation;
+  const cfg = get(hudConfig);
+
+  if (route && loc && cfg.navigationMode !== 'compass') {
+    const distToStart = GeoMath.calculateDistance(loc, route.origin);
+    const nearest = findNearestPointOnRoute(loc, route);
+
+    if (distToStart > 45 && nearest.distanceMeters > 45) {
+      setRecoveryState({
+        mode: 'to_start_compass',
+        targetPoint: route.origin,
+        targetLabel: 'TO START',
+        distanceMeters: Math.round(distToStart),
+        approachRoute: null
+      });
+
+      const provider = cfg.routingProvider || 'google';
+      const travelMode = activeTripTravelMode ?? cfg.travelMode ?? 'TWO_WHEELER';
+      const projected = projectRerouteOrigin(loc, tel.heading, tel.speed, route.origin);
+      routesService
+        .getRoute(
+          projected.origin,
+          route.origin,
+          'My Location',
+          route.originName || 'Start',
+          projected.heading,
+          provider,
+          travelMode
+        )
+        .then((leadIn) => {
+          const curRec = get(recoveryState);
+          if (
+            get(isJourneyActive) &&
+            get(currentRoute) === route &&
+            (curRec.mode === 'to_start_compass' || curRec.mode === 'to_start_road')
+          ) {
+            setRecoveryState({
+              mode: 'to_start_road',
+              targetPoint: route.origin,
+              targetLabel: 'TO START',
+              distanceMeters: Math.round(leadIn.distanceMeters),
+              approachRoute: leadIn
+            });
+          }
+        })
+        .catch(() => {
+          // Stay gracefully in to_start_compass (100% local GPS bearing to Start)
+        });
+    }
+  }
+
+  if (get(bleService.metrics).status === 'connected') {
+    bleService.sendControlCommand(buildModeStatePacket(get(hudConfig))).catch(() => {});
+    const frame = get(bleCombinedFrame);
+    if (frame && frame.length > 3) {
+      bleService.sendCombinedFrame(frame, true).catch(() => {});
+    }
+  }
+}
+
+/**
+ * Ends the active journey, optionally preserving the route preview on the map
+ * while returning the ESP32 HUD to standby.
+ */
+export function stopJourney(keepPreview: boolean = true): void {
+  activeTripTravelMode = null;
+  clearRecoveryState();
+  autoRerouteEngine.reset();
+  isJourneyActive.set(false);
+  if (!keepPreview) {
+    clearRoute();
+    return;
+  }
+  lastSentTbtState = null;
+  lastBleTxLoc = null;
+  sendClearRouteFrameToBle();
 }
 
 /**
@@ -1125,11 +1535,16 @@ export async function removeRouteStop(index: number): Promise<boolean> {
  * and immediately sends an empty/standby frame to a connected ESP32 HUD.
  */
 export function clearRoute(): void {
+  activeTripTravelMode = null;
+  clearRecoveryState();
+  autoRerouteEngine.reset();
   if (get(telemetry).isSimulating) {
     telemetryService.stopSimulation();
   }
+  isJourneyActive.set(false);
   resetLookAhead();
   currentRoute.set(null);
+  customOrigin.set(null);
   routeError.set(null);
   lastSentTbtState = null;
   lastBleTxLoc = null;
@@ -1140,17 +1555,19 @@ export function clearRoute(): void {
     hudConfig.update((c) => ({ ...c, navigationMode: 'route' }));
   }
 
-  if (get(bleService.metrics).status === 'connected') {
-    const emptyVec = new Uint8Array(0);
-    const emptyInter = new Uint8Array(0);
-    const emptyTbt = new Uint8Array([0x00]); // Explicit TBT CLEARED byte per BlePacketProtocol.encodeTbtDeltaPacket
-    if (shouldUseCombinedMode(get(hudConfig))) {
-      const emptyFrame = BlePacketProtocol.encodeCombinedFrame(emptyVec, emptyInter, emptyTbt);
-      bleService.sendCombinedFrame(emptyFrame, true).catch(() => {});
-    } else {
-      bleService.sendSeparatePackets(emptyVec, emptyInter, emptyTbt, true).catch(() => {});
-    }
+  sendClearRouteFrameToBle();
+}
+
+/**
+ * Explicitly saves the currently active route to offline IndexedDB storage.
+ */
+export async function saveCurrentRoute(isFavorite: boolean = false): Promise<boolean> {
+  const route = get(currentRoute);
+  if (!route || !route.points || route.points.length === 0) {
+    return false;
   }
+  const saved = await offlineStorageService.saveRoute(route, isFavorite);
+  return saved !== null;
 }
 
 /**
@@ -1213,10 +1630,6 @@ export function loadGpxRoute(gpxText: string, fileName = 'Imported Trail'): bool
     currentRoute.set(route);
     autoRerouteEngine.reset();
     hudConfig.update((c) => ({ ...c, navigationMode: 'route', dashboardMode: 'hud' }));
-
-    offlineStorageService.saveRoute(route).catch((err) => {
-      console.warn('[OfflineStorage] Auto-save GPX route failed:', err);
-    });
 
     isLoadingRoute.set(false);
     return true;
@@ -1298,6 +1711,25 @@ export function exportCurrentGpx(trackName = 'Arahin Ride Track'): string {
 }
 
 /**
+ * Export the currently loaded route polyline as a downloadable GPX 1.1 file.
+ */
+export function exportActiveRouteGpx(): boolean {
+  const route = get(currentRoute);
+  if (!route || !route.points || route.points.length === 0) {
+    return false;
+  }
+  const trackName = route.destinationName || route.summary || 'Arahin Route';
+  const gpxXml = GpxParser.serialize(route.points, trackName);
+  const safeFileName =
+    trackName
+      .replace(/[^a-zA-Z0-9_-]/g, '_')
+      .replace(/_+/g, '_')
+      .replace(/^_|_$/g, '') || 'Arahin_Route';
+  downloadGpxFile(gpxXml, `${safeFileName}.gpx`);
+  return true;
+}
+
+/**
  * Triggers a browser file download of the GPX string.
  */
 export function downloadGpxFile(gpxXml: string, fileName = 'Arahin_Track.gpx') {
@@ -1324,9 +1756,7 @@ export async function resolveAndLoadRoute(
   routeError.set(null);
 
   try {
-    // Acquire real GPS position for origin if not explicitly provided
-    let effectiveOrigin = fallbackOrigin || (await getDeviceGpsLocation());
-
+    const customStart = get(customOrigin);
     const currentT = get(telemetry);
     const heading = currentT.heading;
 
@@ -1335,6 +1765,17 @@ export async function resolveAndLoadRoute(
       routeError.set('Could not parse destination from URL or input.');
       isLoadingRoute.set(false);
       return false;
+    }
+
+    const hasExplicitUrlOrigin = resolved.type === 'coordinates' && !!resolved.originLatLng;
+    let originNameHint: string | undefined = undefined;
+    let effectiveOrigin: LatLng;
+    if (customStart && !hasExplicitUrlOrigin) {
+      effectiveOrigin = customStart.location;
+      originNameHint = customStart.name;
+    } else {
+      // Acquire real GPS position for origin if not explicitly provided
+      effectiveOrigin = fallbackOrigin || (await getDeviceGpsLocation());
     }
 
     let destinationLatLng: LatLng | null = null;
@@ -1366,7 +1807,18 @@ export async function resolveAndLoadRoute(
     } else if (resolved.type === 'placeId') {
       const provider = get(hudConfig).routingProvider || 'google';
       const travelMode = get(hudConfig).travelMode || 'TWO_WHEELER';
-      const route = await routesService.getRoute(effectiveOrigin, resolved.placeId, undefined, undefined, heading, provider, travelMode);
+      const route = await routesService.getRoute(
+        effectiveOrigin,
+        resolved.placeId,
+        originNameHint,
+        undefined,
+        heading,
+        provider,
+        travelMode
+      );
+      if (!get(telemetry).isSimulating) {
+        isJourneyActive.set(false);
+      }
       currentRoute.set(route);
       isLoadingRoute.set(false);
       return true;
@@ -1376,7 +1828,15 @@ export async function resolveAndLoadRoute(
       throw new Error('Destination location could not be determined.');
     }
 
-    return await loadRoute(effectiveOrigin, destinationLatLng, undefined, destNameHint, heading, false, waypoints);
+    return await loadRoute(
+      effectiveOrigin,
+      destinationLatLng,
+      originNameHint,
+      destNameHint,
+      heading,
+      false,
+      waypoints
+    );
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : String(err);
     routeError.set(msg);
@@ -1385,59 +1845,243 @@ export async function resolveAndLoadRoute(
   }
 }
 
+// Auto-Handoff Monitor: updates live distance/target during recovery and hands off back to main route on arrival
+telemetry.subscribe(($t) => {
+  const rec = get(recoveryState);
+  if (rec.mode === 'none') return;
+
+  if (!get(isJourneyActive) && !$t.isSimulating) return;
+  const loc = $t.currentLocation;
+  const route = get(currentRoute);
+  if (!loc || !route || route.points.length === 0) return;
+
+  const isToStart = rec.mode === 'to_start_road' || rec.mode === 'to_start_compass';
+  if (isToStart) {
+    if (GeoMath.calculateDistanceFastSq(loc, route.origin) <= HANDOFF_ARRIVAL_SQ) {
+      clearRecoveryState();
+      autoRerouteEngine.reset();
+      return;
+    }
+  } else if (rec.targetPoint) {
+    if (GeoMath.calculateDistanceFastSq(loc, rec.targetPoint) <= HANDOFF_ARRIVAL_SQ) {
+      clearRecoveryState();
+      autoRerouteEngine.reset();
+      return;
+    }
+  }
+
+  const now = Date.now();
+  if (rec.mode === lastHandoffMode && now - lastHandoffCheckMs < HANDOFF_CHECK_INTERVAL_MS) {
+    return;
+  }
+  lastHandoffCheckMs = now;
+  lastHandoffMode = rec.mode;
+
+  const nearest = findNearestPointOnRoute(loc, route);
+
+  if (isToStart) {
+    if (nearest.distanceMeters <= 35) {
+      clearRecoveryState();
+      autoRerouteEngine.reset();
+    } else {
+      const distToStart = GeoMath.calculateDistance(loc, route.origin);
+      const nextDist = Math.round(distToStart);
+      if (rec.distanceMeters !== nextDist) {
+        recoveryState.update((r) => ({ ...r, distanceMeters: nextDist }));
+      }
+    }
+    return;
+  }
+
+  if (
+    rec.mode === 'gpx_rejoin_road' ||
+    rec.mode === 'gpx_rejoin_compass' ||
+    rec.mode === 'off_route_compass'
+  ) {
+    if (nearest.distanceMeters <= 40) {
+      clearRecoveryState();
+      autoRerouteEngine.reset();
+    } else {
+      const nextDist = Math.round(nearest.distanceMeters);
+      if (
+        rec.distanceMeters !== nextDist ||
+        rec.targetPoint?.lat !== nearest.point.lat ||
+        rec.targetPoint?.lng !== nearest.point.lng
+      ) {
+        recoveryState.update((r) => ({
+          ...r,
+          targetPoint: nearest.point,
+          distanceMeters: nextDist
+        }));
+      }
+    }
+  }
+});
+
 // Automatic Off-Route Reroute Monitor:
 // Continuously evaluates distance to route when driving or simulating in Route Mode
-if (typeof window !== 'undefined') {
-  spatialResult.subscribe((res) => {
-    const config = get(hudConfig);
-    if (config.navigationMode === 'compass') {
-      return; // Never trigger auto-reroute in Off-Road Compass mode
-    }
+spatialResult.subscribe((res) => {
+  const config = get(hudConfig);
+  if ((!get(isJourneyActive) && !get(telemetry).isSimulating) || config.navigationMode === 'compass') {
+    return;
+  }
 
-    if (res && res.isOffRoute) {
-      const currentT = get(telemetry);
-      const currentR = get(currentRoute);
+  const rec = get(recoveryState);
+  if (rec.mode === 'to_start_road' || rec.mode === 'to_start_compass') {
+    return; // Let to_start handoff handle reaching the route start
+  }
 
-      if (currentT.currentLocation && currentR && currentR.points.length > 0) {
+  if (res && res.isOffRoute) {
+    const currentT = get(telemetry);
+    const currentR = get(currentRoute);
+
+    if (currentT.currentLocation && currentR && currentR.points.length > 0) {
+      if (currentR.source === 'custom') {
+        const provider = config.routingProvider || 'google';
+        const travelMode = activeTripTravelMode ?? config.travelMode ?? 'TWO_WHEELER';
+
         autoRerouteEngine.process(
           currentT.currentLocation,
           currentT.heading,
           currentR,
           res.crossTrackDistanceMeters,
-          async (origin, dest, heading) => {
-            // Filter remaining waypoints that have not yet been passed by vehicle
-            let remainingWaypoints: LatLng[] | undefined = undefined;
-            if (currentR.waypoints && currentR.waypoints.length > 0 && currentR.points.length > 0) {
-              const vehiclePolyIdx = res.nearestNodeIndex;
-              remainingWaypoints = currentR.waypoints.filter((wp) => {
-                let minD = Infinity;
-                let wpPolyIdx = 0;
-                for (let i = 0; i < currentR.points.length; i++) {
-                  const d = GeoMath.calculateDistance(wp, currentR.points[i]);
-                  if (d < minD) {
-                    minD = d;
-                    wpPolyIdx = i;
-                  }
-                }
-                return vehiclePolyIdx < wpPolyIdx - 2;
+          async (origin, _dest, heading) => {
+            if (get(currentRoute) !== currentR) return false;
+            const projected = projectRerouteOrigin(origin, heading, currentT.speed);
+            const targetNearest = findNearestPointOnRoute(projected.origin, currentR);
+            isRerouting.set(true);
+            try {
+              const rejoinRoute = await routesService.getRoute(
+                projected.origin,
+                targetNearest.point,
+                'My Location',
+                'Rejoin Trail',
+                projected.heading,
+                provider,
+                travelMode
+              );
+              if (
+                (!get(isJourneyActive) && !get(telemetry).isSimulating) ||
+                get(currentRoute) !== currentR
+              ) {
+                return false;
+              }
+              const latestLoc = get(telemetry).currentLocation || origin;
+              const latestNearest = findNearestPointOnRoute(latestLoc, currentR);
+              if (latestNearest.distanceMeters <= 40) {
+                clearRecoveryState();
+                return true;
+              }
+              setRecoveryState({
+                mode: 'gpx_rejoin_road',
+                targetPoint: targetNearest.point,
+                targetLabel: 'REJOIN TRAIL',
+                distanceMeters: Math.round(rejoinRoute.distanceMeters),
+                approachRoute: rejoinRoute
               });
-              if (remainingWaypoints.length === 0) remainingWaypoints = undefined;
+              return true;
+            } catch {
+              if (
+                (!get(isJourneyActive) && !get(telemetry).isSimulating) ||
+                get(currentRoute) !== currentR
+              ) {
+                return false;
+              }
+              const latestLoc = get(telemetry).currentLocation || origin;
+              const latestNearest = findNearestPointOnRoute(latestLoc, currentR);
+              if (latestNearest.distanceMeters <= 40) {
+                clearRecoveryState();
+                return true;
+              }
+              setRecoveryState({
+                mode: 'gpx_rejoin_compass',
+                targetPoint: latestNearest.point,
+                targetLabel: 'REJOIN TRAIL',
+                distanceMeters: Math.round(latestNearest.distanceMeters),
+                approachRoute: null
+              });
+              return false;
+            } finally {
+              isRerouting.set(false);
             }
-
-            return await loadRoute(
-              origin,
-              dest,
-              currentR?.originName,
-              currentR?.destinationName,
-              heading,
-              true, // silent background reroute
-              remainingWaypoints
-            );
           }
         );
+        return;
       }
+
+      autoRerouteEngine.process(
+        currentT.currentLocation,
+        currentT.heading,
+        currentR,
+        res.crossTrackDistanceMeters,
+        async (origin, dest, heading) => {
+          const projected = projectRerouteOrigin(origin, heading, currentT.speed, dest);
+          // Filter remaining waypoints that have not yet been passed by vehicle
+          let remainingWaypoints: LatLng[] | undefined = undefined;
+          if (currentR.waypoints && currentR.waypoints.length > 0 && currentR.points.length > 0) {
+            const vehiclePolyIdx =
+              projected.origin !== origin
+                ? findNearestPointOnRoute(projected.origin, currentR).index
+                : res.nearestNodeIndex >= 0
+                  ? res.nearestNodeIndex
+                  : findNearestPointOnRoute(origin, currentR).index;
+            remainingWaypoints = currentR.waypoints.filter((wp) => {
+              let minD = Infinity;
+              let wpPolyIdx = 0;
+              for (let i = 0; i < currentR.points.length; i++) {
+                const d = GeoMath.calculateDistance(wp, currentR.points[i]);
+                if (d < minD) {
+                  minD = d;
+                  wpPolyIdx = i;
+                }
+              }
+              return vehiclePolyIdx < wpPolyIdx - 2;
+            });
+            if (remainingWaypoints.length === 0) remainingWaypoints = undefined;
+          }
+
+          const ok = await loadRoute(
+            projected.origin,
+            dest,
+            currentR?.originName,
+            currentR?.destinationName,
+            projected.heading,
+            true, // silent background reroute
+            remainingWaypoints,
+            activeTripTravelMode ?? undefined
+          );
+          if (ok) {
+            clearRecoveryState();
+            return true;
+          }
+          if (
+            (!get(isJourneyActive) && !get(telemetry).isSimulating) ||
+            get(currentRoute) !== currentR
+          ) {
+            return false;
+          }
+          const latestLoc = get(telemetry).currentLocation || origin;
+          const latestNearest = findNearestPointOnRoute(latestLoc, currentR);
+          if (latestNearest.distanceMeters <= 40) {
+            clearRecoveryState();
+            return true;
+          }
+          setRecoveryState({
+            mode: 'off_route_compass',
+            targetPoint: latestNearest.point,
+            targetLabel: 'OFF ROUTE',
+            distanceMeters: Math.round(latestNearest.distanceMeters),
+            approachRoute: null
+          });
+          return false;
+        }
+      );
     }
-  });
+  }
+});
+
+// Automatic Off-Route Reroute Monitor & Hardware Event Listeners
+if (typeof window !== 'undefined') {
 
   // Global Hardware Input Signal Dispatch Listener from Physical Display / Handlebar Controls
   bleService.setOnTouchGesture((signal, param1, param2) => {

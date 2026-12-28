@@ -9,7 +9,7 @@ import {
   OpfsPmtilesSource,
   OfflineMapPackService,
   offlineMapPackService,
-  type RoutingProviderMode
+  type RoutingMode
 } from '../src/lib/services/OfflineMapPackService';
 
 describe('OfflineMapPackService', () => {
@@ -70,11 +70,45 @@ describe('OfflineMapPackService', () => {
   describe('state & Node/SSR resilience', () => {
     it('updates routingMode reactively via setRoutingMode', () => {
       const service = new OfflineMapPackService();
-      const modes: RoutingProviderMode[] = ['opensource', 'offline', 'google', 'auto'];
+      const modes: RoutingMode[] = ['offline', 'auto'];
 
       for (const mode of modes) {
         service.setRoutingMode(mode);
+        assert.equal(service.getRoutingMode(), mode);
         assert.equal(get(service.state).routingMode, mode);
+      }
+    });
+
+    it('maps legacy persisted "opensource" and "google" routing modes to "auto" on init()', async () => {
+      const origStorage = globalThis.localStorage;
+      const store = new Map<string, string>();
+      globalThis.localStorage = {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => {
+          store.set(k, v);
+        },
+        removeItem: (k: string) => {
+          store.delete(k);
+        },
+        clear: () => store.clear(),
+        key: () => null,
+        length: 0
+      } as Storage;
+
+      try {
+        for (const legacy of ['opensource', 'google']) {
+          store.set('arahin_offline_map_packs_v1', JSON.stringify({ routingMode: legacy }));
+          const service = new OfflineMapPackService();
+          await service.init();
+          assert.equal(service.getRoutingMode(), 'auto');
+        }
+
+        store.set('arahin_offline_map_packs_v1', JSON.stringify({ routingMode: 'offline' }));
+        const offlineService = new OfflineMapPackService();
+        await offlineService.init();
+        assert.equal(offlineService.getRoutingMode(), 'offline');
+      } finally {
+        globalThis.localStorage = origStorage;
       }
     });
 

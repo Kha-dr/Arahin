@@ -3,7 +3,8 @@ import type { RangeResponse, Source } from 'pmtiles';
 import type { LatLng } from '../engine/types';
 import type { OfflineRoadGraph } from '../engine/OfflineGraphRouter';
 
-export type RoutingProviderMode = 'auto' | 'opensource' | 'offline' | 'google';
+export type RoutingMode = 'auto' | 'offline';
+export type RoutingProviderMode = RoutingMode;
 
 export interface PmtilesPackMeta {
   id: string;
@@ -62,10 +63,12 @@ const OVERPASS_ENDPOINTS = [
 
 const VALID_ROUTING_MODES: ReadonlySet<string> = new Set([
   'auto',
-  'opensource',
-  'offline',
-  'google'
+  'offline'
 ]);
+
+function normalizeRoutingMode(mode: unknown): RoutingMode {
+  return mode === 'offline' ? 'offline' : 'auto';
+}
 
 /**
  * Compute geographic bounding box [south, west, north, east] around a center point.
@@ -269,10 +272,7 @@ export class OfflineMapPackService {
       const raw = localStorage.getItem(STORAGE_INDEX_KEY);
       if (!raw) return {};
       const parsed = JSON.parse(raw) as Partial<PersistedIndex>;
-      const routingMode: RoutingProviderMode =
-        typeof parsed.routingMode === 'string' && VALID_ROUTING_MODES.has(parsed.routingMode)
-          ? (parsed.routingMode as RoutingProviderMode)
-          : 'auto';
+      const routingMode: RoutingMode = normalizeRoutingMode(parsed.routingMode);
       const pmtilesPacks = Array.isArray(parsed.pmtilesPacks) ? parsed.pmtilesPacks : [];
       const graphPacks = Array.isArray(parsed.graphPacks) ? parsed.graphPacks : [];
       const activePmtilesId =
@@ -356,8 +356,13 @@ export class OfflineMapPackService {
     });
   }
 
-  setRoutingMode(mode: RoutingProviderMode): void {
-    this.updateState({ routingMode: mode });
+  getRoutingMode(): RoutingMode {
+    return this.currentState.routingMode;
+  }
+
+  setRoutingMode(mode: RoutingMode): void {
+    const normalized = VALID_ROUTING_MODES.has(mode) ? mode : 'auto';
+    this.updateState({ routingMode: normalized });
     this.persistIndex();
   }
 

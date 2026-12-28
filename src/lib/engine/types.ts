@@ -50,6 +50,12 @@ export interface TbtGuidanceState {
 
 export type HudColorTheme = 'white' | 'cyan' | 'amber' | 'emerald' | 'monochrome';
 
+export interface BoardCapabilities {
+  supportsBrightness: boolean;
+  supportsColorTheme: boolean;
+  supportsRotation: boolean;
+}
+
 export interface HudConfig {
   shape: HudShape;
   width: number;
@@ -67,10 +73,8 @@ export interface HudConfig {
   tbtOpacity?: number; // TBT background opacity: 0.5..1.0 (default 0.95)
   routingProvider?: 'google' | 'osrm'; // Google Routes API vs OpenStreetMap (OSRM)
   travelMode?: 'TWO_WHEELER' | 'DRIVE' | 'BICYCLE'; // Vehicle travel mode for routing engine
-  bleMode?: 'separate' | 'combined'; // Separate GATT characteristics vs Single Combined Frame
   bleRefreshHz?: 10 | 15 | 20 | 30; // BLE frame TX refresh rate in Hz (default 20)
   displayRotation?: 0 | 90 | 180 | 270; // Hardware display orientation in degrees (default 0)
-  bleCompression?: boolean; // Ultra Compression: Relative nibble coordinates, 1B adaptive dist, prefix tokens
   bleDeadband?: boolean; // Spatial Deadband Throttling: Suppress redundant radio ticks when stationary
   dashboardMode?: 'hud' | 'bike_computer' | 'options'; // HUD Navigation view vs Standby Bike Computer vs Options
   navigationMode?: 'route' | 'compass'; // On-road Turn-by-Turn vs Off-road Waypoint Compass
@@ -119,19 +123,19 @@ export interface HudPaletteDef {
 export const HUD_COLOR_PALETTES: Record<HudColorTheme, HudPaletteDef> = {
   white: {
     id: 'white',
-    name: 'Classic White',
+    name: 'Default',
     opcode: 0x01,
-    previewColor: '#ffffff',
-    routeSolid: '#ffffff',
-    routeFade: 'rgba(255, 255, 255, 0.70)',
-    accent: '#38bdf8',
-    compassTicks: '#64748b',
-    vehicleFill: '#38bdf8',
+    previewColor: '#7eb6ff',
+    routeSolid: '#7eb6ff',
+    routeFade: 'rgba(126, 182, 255, 0.70)',
+    accent: '#5b9bf0',
+    compassTicks: '#475569',
+    vehicleFill: '#e2f1ff',
     lookAheadColor: '#ffb703'
   },
   cyan: {
     id: 'cyan',
-    name: 'Fighter-Jet Cyan',
+    name: 'Cyan',
     opcode: 0x02,
     previewColor: '#00f5ff',
     routeSolid: '#00f5ff',
@@ -143,7 +147,7 @@ export const HUD_COLOR_PALETTES: Record<HudColorTheme, HudPaletteDef> = {
   },
   amber: {
     id: 'amber',
-    name: 'High-Vis Amber',
+    name: 'Amber',
     opcode: 0x03,
     previewColor: '#ffb703',
     routeSolid: '#ffb703',
@@ -155,7 +159,7 @@ export const HUD_COLOR_PALETTES: Record<HudColorTheme, HudPaletteDef> = {
   },
   emerald: {
     id: 'emerald',
-    name: 'Matrix Emerald',
+    name: 'Emerald',
     opcode: 0x04,
     previewColor: '#10b981',
     routeSolid: '#10b981',
@@ -167,7 +171,7 @@ export const HUD_COLOR_PALETTES: Record<HudColorTheme, HudPaletteDef> = {
   },
   monochrome: {
     id: 'monochrome',
-    name: 'OLED Monochrome',
+    name: 'Mono',
     opcode: 0x05,
     previewColor: '#e2e8f0',
     routeSolid: '#e2e8f0',

@@ -169,7 +169,7 @@ describe('Flasher, Geometry Sync & Hardware Descriptor Tests', () => {
       await assert.rejects(
         () =>
           EspFlasherService.resolveFirmwareBinary({
-            binaryUrl: '/firmware/arahin_gc9a01_round.bin'
+            binaryUrl: '/firmware/arahin_waveshare_s3_amoled_175.bin'
           }),
         /empty/i
       );

@@ -103,7 +103,7 @@ export class BackgroundKeepAliveService {
       navigator.mediaSession.metadata = new MediaMetadata({
         title: 'Kilas Arahin Navigation',
         artist: 'Kilas Connected & Streaming',
-        album: 'Kilas Arahin HUD'
+        album: 'Kilas Arahin'
       });
       return;
     }
