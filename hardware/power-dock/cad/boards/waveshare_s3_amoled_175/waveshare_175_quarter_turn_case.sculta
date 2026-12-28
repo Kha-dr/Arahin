@@ -25,13 +25,6 @@ n_ribs = 24           # tactile hand-grip flutes around bezel OD
 # Explode offset for preview/print separation (0.0 = screwed tight; 5.5 = exploded thread view)
 explode_z = 5.5
 
-# Page 2 PCB button slots (below thread zone at z = 5.4 so bezel never blocks them)
-btn_w = 6.0
-btn_h = 4.0
-pwr_angle_deg = 145.0   # Key2 (10 o'clock)
-boot_angle_deg = 215.0  # Key1 (8 o'clock); 9 o'clock / 180 deg USB-C is solid sealed
-z_slot = 5.4
-
 # Integrated Garmin quarter-turn male bayonet (mates with quarter_turn_gopro_dock)
 od_neck = 22.0
 h_proud = 3.0         # z = -3.0..0.0 behind rear face (seats flush in 3.3 mm dock)
@@ -51,15 +44,7 @@ mag_depth = 1.6
 mag_x = 0.0
 mag_y = 6.9
 
-def _side_slot(w, h, r_mid, z_c, angle_deg) = (
-    rect2d(w, h, r=0.8, segs=6)
-    | extrude2d(-6.0, 6.0)
-    | rot(90, 0, 90)
-    | move(r_mid, 0, z_c)
-    | rot(0, 0, angle_deg)
-)
-
-# 1. Rear body: waterproof cup + Page 2 button slots + external male thread + Garmin bayonet
+# 1. Rear body: sealed 360° waterproof cup + external male thread + Garmin bayonet
 _lower_cup = (
     cyl(od_shell * 0.5, h_cup_lower, segs=96, z0=0)
     | bevel("bottom_rim", 0.5, segs=1)
@@ -70,8 +55,6 @@ _male_thread = (
     | move(0, 0, h_cup_lower)
     | cut(cyl(id_cavity * 0.5, th_pitch * th_turns + 1.0, segs=96, z0=h_cup_lower - 0.5))
 )
-_pwr_cut = _side_slot(btn_w, btn_h, od_shell * 0.5, z_slot, pwr_angle_deg)
-_boot_cut = _side_slot(btn_w, btn_h, od_shell * 0.5, z_slot, boot_angle_deg)
 
 _neck = cyl(od_neck * 0.5, h_proud + 0.5, segs=64, z0=-h_proud)
 _wings = (
@@ -94,8 +77,6 @@ _mag_recess = cyl(
 rear_body = (
     _lower_cup
     | add(_male_thread)
-    | cut(_pwr_cut)
-    | cut(_boot_cut)
     | add(_neck)
     | add(_wings)
     | cut(_pogo_recess)
