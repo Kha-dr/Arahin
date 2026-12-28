@@ -48,6 +48,7 @@ export interface TranslationDictionary {
       latestVersion: string;
       upToDate: string;
       updateAvailable: string;
+      checkUpdate: string;
       startUpdate: string;
       flashLocalBin: string;
       cancel: string;
@@ -58,6 +59,52 @@ export interface TranslationDictionary {
       done: string;
       unsupported: string;
     };
+  };
+  trip: {
+    navigationMapAria: string;
+    savedBtn: string;
+    savedRoutes: string;
+    noSavedRoutes: string;
+    deleteRoute: string;
+    swapEndpoints: string;
+    fitRoute: string;
+    fitShort: string;
+    recenter: string;
+    close: string;
+    modeMoto: string;
+    modeCar: string;
+    modeBike: string;
+    routeStopsCount: string;
+    myLocation: string;
+    stopN: string;
+    destination: string;
+    moveUp: string;
+    moveDown: string;
+    favoriteBtn: string;
+    favoriteRoute: string;
+    exportGpx: string;
+    start: string;
+    stop: string;
+    stopJourney: string;
+    rerouting: string;
+    toStart: string;
+    rejoinTrail: string;
+    offRoute: string;
+    kilasBleAria: string;
+    connecting: string;
+    showHudPreview: string;
+    collapseHudPreview: string;
+    modeDash: string;
+    modeRoute: string;
+    modeCompass: string;
+    startGps: string;
+    startGpsTracking: string;
+    gpsLocking: string;
+    gpsLabel: string;
+    simLabel: string;
+    hourUnit: string;
+    minUnit: string;
+    scrollToLab: string;
   };
   hud: {
     vectorPreview: string;
@@ -91,6 +138,22 @@ export interface TranslationDictionary {
     addViaStop: string;
     removeStop: string;
     stopLabel: string;
+    setAsStart: string;
+    customStart: string;
+    clearStart: string;
+    originLabel: string;
+    destinationLabel: string;
+    startingPoint: string;
+    endPoint: string;
+    offRoadWaypoint: string;
+    targetFallback: string;
+    tacticalTrailMap: string;
+    autoFollowing: string;
+    followVehicle: string;
+    fitFullRouteOrCenter: string;
+    zoomIn: string;
+    zoomOut: string;
+    gpsLoadingDesc: string;
   };
   telemetry: {
     heading: string;
@@ -185,6 +248,50 @@ export interface TranslationDictionary {
     compatUpdateNeeded: string;
     notConnected: string;
     done: string;
+    closeSettings: string;
+    sectionsAria: string;
+    tabHud: string;
+    tabDeviceOta: string;
+    tabMapsRoutes: string;
+    universalHud: string;
+    scaleIndicatorDetails: string;
+    boardSettings: string;
+    syncedFrom: string;
+    lockedToHardware: string;
+    protocolSummary: string;
+    sourceLocalShort: string;
+    googleApiKeyLabel: string;
+    googleApiKeyHelper: string;
+    showApiKey: string;
+    hideApiKey: string;
+    save: string;
+    clear: string;
+    saved: string;
+    cleared: string;
+    savedRoutesAndLogs: string;
+    savedTab: string;
+    rideLogsTab: string;
+    syncToHud: string;
+    syncHud: string;
+    rideLogsDesc: string;
+    syncFromHud: string;
+    syncing: string;
+    activeLiveTrail: string;
+    gpsCoordsCaptured: string;
+    noRideLogs: string;
+    pointsUnit: string;
+    viewLog: string;
+    exportLogGpx: string;
+    deleteLog: string;
+    working: string;
+    logSyncNeedBle: string;
+    logSyncQuerying: string;
+    logSyncNone: string;
+    logSyncFound: string;
+    logSyncDone: string;
+    logSyncFail: string;
+    logStart: string;
+    logEnd: string;
   };
   sim: {
     title: string;
@@ -252,6 +359,33 @@ export interface TranslationDictionary {
     step3: string;
     customBin: string;
     backToNav: string;
+    pageTitle: string;
+    webSerialReady: string;
+    webSerialUnsupported: string;
+    selectBoardDesc: string;
+    loadingCatalog: string;
+    catalogErrorTitle: string;
+    retry: string;
+    touchYes: string;
+    touchNo: string;
+    firmwareSource: string;
+    sourceLocal: string;
+    sourceGithub: string;
+    localPathLabel: string;
+    mergedOffset: string;
+    selectBoardPrompt: string;
+    repoLabel: string;
+    loading: string;
+    refresh: string;
+    assetMatched: string;
+    assetNotFound: string;
+    eraseFlashDesc: string;
+    serialConsoleTitle: string;
+    clearTerminal: string;
+    errSerialUnsupported: string;
+    errNoBoardSelected: string;
+    errAssetMissing: string;
+    errFlashInterrupted: string;
   };
   pwa: {
     bannerTitle: string;
@@ -299,6 +433,8 @@ export interface TranslationDictionary {
     opfsUnsupported: string;
     offlineVectorBadge: string;
     deletePack: string;
+    modeAutoDesc: string;
+    offlineMapsSection: string;
   };
 }
 
@@ -349,6 +485,7 @@ export const translations: Record<SupportedLocale, TranslationDictionary> = {
         latestVersion: 'Versi Terbaru',
         upToDate: 'Sudah Terbaru',
         updateAvailable: 'Pembaruan Tersedia',
+        checkUpdate: 'Cek Pembaruan',
         startUpdate: 'Perbarui Firmware',
         flashLocalBin: 'Local .bin',
         cancel: 'Batal',
@@ -359,6 +496,52 @@ export const translations: Record<SupportedLocale, TranslationDictionary> = {
         done: 'Pembaruan selesai!',
         unsupported: 'Tidak didukung pada firmware saat ini'
       }
+    },
+    trip: {
+      navigationMapAria: 'Peta navigasi',
+      savedBtn: 'Tersimpan',
+      savedRoutes: 'Rute Tersimpan',
+      noSavedRoutes: 'Belum ada rute tersimpan',
+      deleteRoute: 'Hapus rute',
+      swapEndpoints: 'Tukar Titik Awal & Tujuan',
+      fitRoute: 'Sesuaikan rute',
+      fitShort: 'Sesuaikan',
+      recenter: 'Pusatkan ke lokasi saya',
+      close: 'Tutup',
+      modeMoto: 'Motor',
+      modeCar: 'Mobil',
+      modeBike: 'Sepeda',
+      routeStopsCount: 'Rute ({count} titik)',
+      myLocation: 'Lokasi Saya',
+      stopN: 'Titik',
+      destination: 'Tujuan',
+      moveUp: 'Naikkan',
+      moveDown: 'Turunkan',
+      favoriteBtn: 'Favorit',
+      favoriteRoute: 'Simpan rute favorit',
+      exportGpx: 'Ekspor GPX',
+      start: 'Mulai',
+      stop: 'Berhenti',
+      stopJourney: 'Hentikan perjalanan',
+      rerouting: 'MENGHITUNG ULANG...',
+      toStart: 'KE TITIK AWAL',
+      rejoinTrail: 'KEMBALI KE JALUR',
+      offRoute: 'KELUAR RUTE',
+      kilasBleAria: 'Bluetooth Kilas Arahin',
+      connecting: 'Menyambungkan...',
+      showHudPreview: 'Tampilkan Pratinjau HUD',
+      collapseHudPreview: 'Ciutkan pratinjau HUD',
+      modeDash: 'Dasbor',
+      modeRoute: 'Rute',
+      modeCompass: 'Kompas',
+      startGps: 'Mulai GPS',
+      startGpsTracking: 'Mulai pelacakan GPS',
+      gpsLocking: 'Mengunci...',
+      gpsLabel: 'GPS',
+      simLabel: 'SIM',
+      hourUnit: 'j',
+      minUnit: 'mnt',
+      scrollToLab: 'Gulir ke Lab Uji'
     },
     hud: {
       vectorPreview: 'Pratinjau Vektor HUD',
@@ -391,7 +574,23 @@ export const translations: Record<SupportedLocale, TranslationDictionary> = {
       addNextStop: '+ Lanjutkan ke Sini',
       addViaStop: '+ Sisipkan Singgah',
       removeStop: 'Hapus Titik',
-      stopLabel: 'Singgah'
+      stopLabel: 'Singgah',
+      setAsStart: 'Jadikan Titik Awal',
+      customStart: 'Titik Awal Kustom',
+      clearStart: 'Hapus Titik Awal',
+      originLabel: 'Asal',
+      destinationLabel: 'Tujuan',
+      startingPoint: 'Titik Awal',
+      endPoint: 'Titik Akhir',
+      offRoadWaypoint: 'Titik Off-Road',
+      targetFallback: 'Target',
+      tacticalTrailMap: 'Peta Jalur Taktis & Kompas',
+      autoFollowing: 'Mengikuti kendaraan otomatis',
+      followVehicle: 'Ikuti kendaraan',
+      fitFullRouteOrCenter: 'Sesuaikan Rute Penuh / Pusatkan Lokasi',
+      zoomIn: 'Perbesar',
+      zoomOut: 'Perkecil',
+      gpsLoadingDesc: 'Peta ikhtisar langsung akan dimuat otomatis setelah lokasi GPS perangkat ditemukan.'
     },
     telemetry: {
       heading: 'ARAH',
@@ -485,7 +684,51 @@ export const translations: Record<SupportedLocale, TranslationDictionary> = {
       compatFully: 'Kompatibel Penuh',
       compatUpdateNeeded: 'Pembaruan Disarankan',
       notConnected: 'Belum Tersambung',
-      done: 'Selesai'
+      done: 'Selesai',
+      closeSettings: 'Tutup pengaturan',
+      sectionsAria: 'Bagian pengaturan',
+      tabHud: 'HUD',
+      tabDeviceOta: 'Perangkat & OTA',
+      tabMapsRoutes: 'Peta & Rute',
+      universalHud: 'HUD Universal',
+      scaleIndicatorDetails: 'Detail Skala & Indikator',
+      boardSettings: 'Pengaturan Board',
+      syncedFrom: 'Tersinkron dari',
+      lockedToHardware: 'Terkunci ke Hardware',
+      protocolSummary: 'Terpadu · Delta 4-bit',
+      sourceLocalShort: 'Lokal',
+      googleApiKeyLabel: 'Kunci API Google Routes',
+      googleApiKeyHelper: 'Opsional — kosongkan untuk memakai OSRM/BRouter gratis',
+      showApiKey: 'Tampilkan kunci API',
+      hideApiKey: 'Sembunyikan kunci API',
+      save: 'Simpan',
+      clear: 'Hapus',
+      saved: 'Tersimpan',
+      cleared: 'Dihapus',
+      savedRoutesAndLogs: 'Rute Tersimpan & Log Perjalanan',
+      savedTab: 'Tersimpan',
+      rideLogsTab: 'Log Perjalanan',
+      syncToHud: 'Sinkron ke HUD',
+      syncHud: 'Sinkron HUD',
+      rideLogsDesc: 'Log perjalanan flash ESP32 & jejak GPS aktif',
+      syncFromHud: 'Sinkron dari HUD',
+      syncing: 'Menyinkronkan...',
+      activeLiveTrail: 'Jejak Sesi GPS Aktif',
+      gpsCoordsCaptured: 'koordinat GPS terekam',
+      noRideLogs: 'Belum ada log perjalanan terekam.',
+      pointsUnit: 'ttk',
+      viewLog: 'Lihat',
+      exportLogGpx: 'Ekspor Log GPX',
+      deleteLog: 'Hapus Log',
+      working: 'Memproses...',
+      logSyncNeedBle: 'Sambungkan Kilas Arahin via Bluetooth terlebih dahulu.',
+      logSyncQuerying: 'Memeriksa log perjalanan di ESP32...',
+      logSyncNone: 'Tidak ada log perjalanan baru di flash ESP32.',
+      logSyncFound: 'Ditemukan {count} log perjalanan. Menyinkronkan...',
+      logSyncDone: 'Berhasil menyinkronkan {count} log perjalanan!',
+      logSyncFail: 'Gagal menyinkronkan log dari ESP32.',
+      logStart: 'Awal Log',
+      logEnd: 'Akhir Log'
     },
     sim: {
       title: 'Lab Uji: Preset & Simulasi',
@@ -552,7 +795,34 @@ export const translations: Record<SupportedLocale, TranslationDictionary> = {
       step2: '2. Klik tombol "Sambungkan & Flash Board" dan pilih port COM board Anda.',
       step3: '3. Tunggu proses transfer firmware selesai (~15 detik) hingga layar Kilas menyala.',
       customBin: 'Unggah File .bin Kustom',
-      backToNav: 'Kembali ke Navigasi'
+      backToNav: 'Kembali ke Navigasi',
+      pageTitle: 'Flasher Firmware Kilas Arahin (Web Serial)',
+      webSerialReady: 'Web Serial Siap',
+      webSerialUnsupported: 'Web Serial Tidak Didukung',
+      selectBoardDesc: 'Pilih board hardware Anda dari katalog untuk mem-flash biner gabungan pabrik pada offset 0x0.',
+      loadingCatalog: 'Memuat katalog board dari /firmware/boards.json...',
+      catalogErrorTitle: 'Gagal memuat katalog board',
+      retry: 'Coba Lagi',
+      touchYes: 'Layar Sentuh',
+      touchNo: 'Tanpa Sentuh',
+      firmwareSource: 'Sumber Firmware',
+      sourceLocal: 'Lokal Dev',
+      sourceGithub: 'GitHub Releases',
+      localPathLabel: 'Jalur',
+      mergedOffset: 'gabungan 0x0',
+      selectBoardPrompt: 'Pilih board di atas untuk melihat jalur biner lokalnya.',
+      repoLabel: 'Repo',
+      loading: 'Memuat...',
+      refresh: 'Segarkan',
+      assetMatched: 'Aset cocok',
+      assetNotFound: 'Aset {bin} tidak ditemukan pada rilis {tag}.',
+      eraseFlashDesc: 'Instalasi bersih — menghapus NVS & data flash sebelumnya sebelum menulis',
+      serialConsoleTitle: 'Log Konsol Serial',
+      clearTerminal: 'Bersihkan Terminal',
+      errSerialUnsupported: 'Web Serial API tidak didukung pada browser ini. Gunakan Google Chrome atau Microsoft Edge di PC/Mac.',
+      errNoBoardSelected: 'Belum ada board yang dipilih dari katalog.',
+      errAssetMissing: 'Aset rilis "{bin}" tidak ditemukan di rilis GitHub {tag}.',
+      errFlashInterrupted: 'Proses flash terhenti atau port terputus.'
     },
     pwa: {
       bannerTitle: 'Pasang Aplikasi Kilas Arahin',
@@ -599,7 +869,9 @@ export const translations: Record<SupportedLocale, TranslationDictionary> = {
       opfsStandard: 'OPFS Aktif',
       opfsUnsupported: 'OPFS Tidak Didukung',
       offlineVectorBadge: 'VEKTOR OFFLINE',
-      deletePack: 'Hapus paket'
+      deletePack: 'Hapus paket',
+      modeAutoDesc: 'Otomatis (online + cadangan offline)',
+      offlineMapsSection: 'Peta Offline'
     }
   },
   en: {
@@ -648,6 +920,7 @@ export const translations: Record<SupportedLocale, TranslationDictionary> = {
         latestVersion: 'Latest Version',
         upToDate: 'Up to date',
         updateAvailable: 'Update Available',
+        checkUpdate: 'Check Update',
         startUpdate: 'Update Firmware',
         flashLocalBin: 'Local .bin',
         cancel: 'Cancel',
@@ -658,6 +931,52 @@ export const translations: Record<SupportedLocale, TranslationDictionary> = {
         done: 'Update complete!',
         unsupported: 'Not supported on current firmware'
       }
+    },
+    trip: {
+      navigationMapAria: 'Navigation map',
+      savedBtn: 'Saved',
+      savedRoutes: 'Saved Routes',
+      noSavedRoutes: 'No saved routes yet',
+      deleteRoute: 'Delete route',
+      swapEndpoints: 'Swap Start & Destination',
+      fitRoute: 'Fit route',
+      fitShort: 'Fit',
+      recenter: 'Recenter',
+      close: 'Close',
+      modeMoto: 'Moto',
+      modeCar: 'Car',
+      modeBike: 'Bike',
+      routeStopsCount: 'Route ({count} stops)',
+      myLocation: 'My Location',
+      stopN: 'Stop',
+      destination: 'Destination',
+      moveUp: 'Move up',
+      moveDown: 'Move down',
+      favoriteBtn: 'Favorite',
+      favoriteRoute: 'Save favorite route',
+      exportGpx: 'Export GPX',
+      start: 'Start',
+      stop: 'Stop',
+      stopJourney: 'Stop journey',
+      rerouting: 'REROUTING...',
+      toStart: 'TO START',
+      rejoinTrail: 'REJOIN TRAIL',
+      offRoute: 'OFF ROUTE',
+      kilasBleAria: 'Kilas Arahin Bluetooth',
+      connecting: 'Connecting...',
+      showHudPreview: 'Show HUD Preview',
+      collapseHudPreview: 'Collapse HUD preview',
+      modeDash: 'Dash',
+      modeRoute: 'Route',
+      modeCompass: 'Compass',
+      startGps: 'Start GPS',
+      startGpsTracking: 'Start GPS tracking',
+      gpsLocking: 'Locking...',
+      gpsLabel: 'GPS',
+      simLabel: 'SIM',
+      hourUnit: 'h',
+      minUnit: 'min',
+      scrollToLab: 'Scroll to Lab Uji'
     },
     hud: {
       vectorPreview: 'HUD Vector Preview',
@@ -690,7 +1009,23 @@ export const translations: Record<SupportedLocale, TranslationDictionary> = {
       addNextStop: '+ Extend Destination',
       addViaStop: '+ Add Stop (Via)',
       removeStop: 'Remove Stop',
-      stopLabel: 'Stop'
+      stopLabel: 'Stop',
+      setAsStart: 'Set as Start',
+      customStart: 'Custom Start',
+      clearStart: 'Clear Start',
+      originLabel: 'Origin',
+      destinationLabel: 'Destination',
+      startingPoint: 'Starting Point',
+      endPoint: 'End Point',
+      offRoadWaypoint: 'Off-Road Waypoint',
+      targetFallback: 'Target',
+      tacticalTrailMap: 'Tactical Trail & Compass Map',
+      autoFollowing: 'Auto-following vehicle',
+      followVehicle: 'Follow vehicle',
+      fitFullRouteOrCenter: 'Fit Full Route / Center Location',
+      zoomIn: 'Zoom In',
+      zoomOut: 'Zoom Out',
+      gpsLoadingDesc: 'Live overview map will load automatically as soon as your device GPS location is acquired.'
     },
     telemetry: {
       heading: 'HEADING',
@@ -784,7 +1119,51 @@ export const translations: Record<SupportedLocale, TranslationDictionary> = {
       compatFully: 'Fully Compatible',
       compatUpdateNeeded: 'Update Recommended',
       notConnected: 'Not Connected',
-      done: 'Done'
+      done: 'Done',
+      closeSettings: 'Close settings',
+      sectionsAria: 'Settings sections',
+      tabHud: 'HUD',
+      tabDeviceOta: 'Device & OTA',
+      tabMapsRoutes: 'Maps & Routes',
+      universalHud: 'Universal HUD',
+      scaleIndicatorDetails: 'Scale & Indicator Details',
+      boardSettings: 'Board Settings',
+      syncedFrom: 'Synced from',
+      lockedToHardware: 'Locked to Hardware',
+      protocolSummary: 'Unified · 4-bit Delta',
+      sourceLocalShort: 'Local',
+      googleApiKeyLabel: 'Google Routes API Key',
+      googleApiKeyHelper: 'Optional — leave blank to use free OSRM/BRouter',
+      showApiKey: 'Show API key',
+      hideApiKey: 'Hide API key',
+      save: 'Save',
+      clear: 'Clear',
+      saved: 'Saved',
+      cleared: 'Cleared',
+      savedRoutesAndLogs: 'Saved Routes & Ride Logs',
+      savedTab: 'Saved',
+      rideLogsTab: 'Ride Logs',
+      syncToHud: 'Sync to HUD',
+      syncHud: 'Sync HUD',
+      rideLogsDesc: 'ESP32 flash ride logs & active live GPS trail',
+      syncFromHud: 'Sync from HUD',
+      syncing: 'Syncing...',
+      activeLiveTrail: 'Active Live Session Trail',
+      gpsCoordsCaptured: 'GPS coordinates captured',
+      noRideLogs: 'No recorded ride logs yet.',
+      pointsUnit: 'pts',
+      viewLog: 'View',
+      exportLogGpx: 'Export Log GPX',
+      deleteLog: 'Delete Log',
+      working: 'Working...',
+      logSyncNeedBle: 'Connect Kilas Arahin via Bluetooth first.',
+      logSyncQuerying: 'Querying ESP32 ride logs...',
+      logSyncNone: 'No new ride logs found on ESP32 flash.',
+      logSyncFound: 'Found {count} ride log(s). Syncing...',
+      logSyncDone: 'Synced {count} ride log(s) successfully!',
+      logSyncFail: 'Failed to sync logs from ESP32.',
+      logStart: 'Log Start',
+      logEnd: 'Log End'
     },
     sim: {
       title: 'Test Lab: Presets & Simulation',
@@ -851,7 +1230,34 @@ export const translations: Record<SupportedLocale, TranslationDictionary> = {
       step2: '2. Click "Connect & Flash Board" and select your board\'s COM port.',
       step3: '3. Wait for the flashing progress to finish (~15 seconds) until Kilas display turns on.',
       customBin: 'Upload Custom .bin File',
-      backToNav: 'Back to Navigation'
+      backToNav: 'Back to Navigation',
+      pageTitle: 'Kilas Arahin Firmware Flasher (Web Serial)',
+      webSerialReady: 'Web Serial Ready',
+      webSerialUnsupported: 'Web Serial Unsupported',
+      selectBoardDesc: 'Select your hardware board from the catalog to flash the merged factory binary at offset 0x0.',
+      loadingCatalog: 'Loading board catalog from /firmware/boards.json...',
+      catalogErrorTitle: 'Board catalog failed to load',
+      retry: 'Retry',
+      touchYes: 'Touch',
+      touchNo: 'No Touch',
+      firmwareSource: 'Firmware Source',
+      sourceLocal: 'Local Dev',
+      sourceGithub: 'GitHub Releases',
+      localPathLabel: 'Path',
+      mergedOffset: 'merged 0x0',
+      selectBoardPrompt: 'Select a board above to resolve its local binary path.',
+      repoLabel: 'Repo',
+      loading: 'Loading...',
+      refresh: 'Refresh',
+      assetMatched: 'Asset matched',
+      assetNotFound: 'Asset {bin} not found in release {tag}.',
+      eraseFlashDesc: 'Clean install — wipes NVS & previous flash data before writing',
+      serialConsoleTitle: 'Serial Console Log',
+      clearTerminal: 'Clear Terminal',
+      errSerialUnsupported: 'Web Serial API is not supported in this browser. Please use Google Chrome or Microsoft Edge on PC/Mac.',
+      errNoBoardSelected: 'No board selected from catalog.',
+      errAssetMissing: 'Release asset "{bin}" not found in GitHub release {tag}.',
+      errFlashInterrupted: 'Flashing interrupted or port closed.'
     },
     pwa: {
       bannerTitle: 'Install Kilas Arahin App',
@@ -898,7 +1304,9 @@ export const translations: Record<SupportedLocale, TranslationDictionary> = {
       opfsStandard: 'OPFS Ready',
       opfsUnsupported: 'OPFS Unsupported',
       offlineVectorBadge: 'OFFLINE VECTOR',
-      deletePack: 'Delete pack'
+      deletePack: 'Delete pack',
+      modeAutoDesc: 'Auto (online + offline fallback)',
+      offlineMapsSection: 'Offline Maps'
     }
   }
 };

@@ -96,7 +96,7 @@
     const closeBtn = document.createElement('button');
     closeBtn.type = 'button';
     closeBtn.className = 'm3-popup-close-btn';
-    closeBtn.setAttribute('aria-label', 'Close');
+    closeBtn.setAttribute('aria-label', $t.trip.close);
     closeBtn.appendChild(createMaterialIcon('close', 'm3-popup-close-icon'));
     closeBtn.addEventListener('click', (ev) => {
       ev.stopPropagation();
@@ -170,8 +170,8 @@
       await loadRoute(
         origin,
         { lat, lng },
-        $customOrigin?.name || 'My Location',
-        `Destination (${lat.toFixed(4)}, ${lng.toFixed(4)})`,
+        $customOrigin?.name || $t.trip.myLocation,
+        `${$t.map.destinationLabel} (${lat.toFixed(4)}, ${lng.toFixed(4)})`,
         $telemetry.heading
       );
       onClose();
@@ -220,7 +220,7 @@
       actions.appendChild(
         createPopupActionButton(
           'trip_origin',
-          'Set as Start',
+          $t.map.setAsStart,
           'm3-popup-btn-outlined-blue',
           () => {
             setCustomOrigin({ lat, lng });
@@ -328,13 +328,13 @@
   }
 
   function buildCustomOriginPopupContent(name: string, onClose: () => void): HTMLDivElement {
-    const root = buildEndpointPopupContent('A', '#10b981', 'Custom Start', name, onClose);
+    const root = buildEndpointPopupContent('A', '#10b981', $t.map.customStart, name, onClose);
     const actions = document.createElement('div');
     actions.className = 'm3-popup-actions';
     actions.appendChild(
       createPopupActionButton(
         'close',
-        'Clear Start',
+        $t.map.clearStart,
         'm3-popup-btn-tonal-red',
         () => {
           clearCustomOrigin();
@@ -533,8 +533,8 @@
             buildEndpointPopupContent(
               '⚑',
               '#00e676',
-              'Off-Road Waypoint',
-              $currentRoute.destinationName || 'Target',
+              $t.map.offRoadWaypoint,
+              $currentRoute.destinationName || $t.map.targetFallback,
               () => map?.closePopup()
             ),
             { closeButton: false }
@@ -589,8 +589,8 @@
           buildEndpointPopupContent(
             'A',
             '#10b981',
-            'Origin',
-            $currentRoute.originName || 'Starting Point',
+            $t.map.originLabel,
+            $currentRoute.originName || $t.map.startingPoint,
             () => map?.closePopup()
           ),
           { closeButton: false }
@@ -621,8 +621,8 @@
           buildEndpointPopupContent(
             'B',
             '#ea4335',
-            'Destination',
-            $currentRoute.destinationName || 'End Point',
+            $t.map.destinationLabel,
+            $currentRoute.destinationName || $t.map.endPoint,
             () => map?.closePopup()
           ),
           { closeButton: false }
@@ -1100,8 +1100,8 @@
           buildEndpointPopupContent(
             '⚑',
             '#00e676',
-            'Off-Road Waypoint',
-            $currentRoute?.destinationName || 'Target',
+            $t.map.offRoadWaypoint,
+            $currentRoute?.destinationName || $t.map.targetFallback,
             onClose
           )
         );
@@ -1122,8 +1122,8 @@
         buildEndpointPopupContent(
           'A',
           '#10b981',
-          'Origin',
-          $currentRoute?.originName || 'Starting Point',
+          $t.map.originLabel,
+          $currentRoute?.originName || $t.map.startingPoint,
           onClose
         )
       );
@@ -1139,8 +1139,8 @@
         buildEndpointPopupContent(
           'B',
           '#ea4335',
-          'Destination',
-          $currentRoute?.destinationName || 'End Point',
+          $t.map.destinationLabel,
+          $currentRoute?.destinationName || $t.map.endPoint,
           onClose
         )
       );
@@ -1520,7 +1520,7 @@
     updateMapTheme();
   }
 
-  $: if (map && ($currentRoute !== undefined || navMode !== undefined || $customOrigin !== undefined)) {
+  $: if (map && ($currentRoute !== undefined || navMode !== undefined || $customOrigin !== undefined || $t !== undefined)) {
     updateMapLayers();
     updateApproachLayer();
   }
@@ -1541,7 +1541,7 @@
     updateApproachLayer();
   }
 
-  $: if (mlMap && mlLoaded && ($currentRoute !== undefined || navMode !== undefined || $customOrigin !== undefined)) {
+  $: if (mlMap && mlLoaded && ($currentRoute !== undefined || navMode !== undefined || $customOrigin !== undefined || $t !== undefined)) {
     updateMapLibreRoute();
   }
 
@@ -1585,7 +1585,7 @@
           {$hudConfig.navigationMode === 'compass' ? 'explore' : 'map'}
         </span>
         <span class="m3-card-title">
-          {$hudConfig.navigationMode === 'compass' ? 'Tactical Trail & Compass Map' : $t.map.titleOverview}
+          {$hudConfig.navigationMode === 'compass' ? $t.map.tacticalTrailMap : $t.map.titleOverview}
         </span>
         {#if $currentRoute?.waypoints?.length}
           <span class="stops-count-badge">+{$currentRoute.waypoints.length} {$t.map.stopLabel}</span>
@@ -1605,7 +1605,7 @@
           <button
             class="m3-mini-icon-btn {isFollowVehicle ? 'active-follow' : ''}"
             on:click={toggleFollow}
-            title={isFollowVehicle ? 'Auto-following vehicle' : 'Follow vehicle'}
+            title={isFollowVehicle ? $t.map.autoFollowing : $t.map.followVehicle}
           >
             <span class="material-symbols-outlined">
               {isFollowVehicle ? 'navigation' : 'near_me'}
@@ -1615,7 +1615,7 @@
           <button
             class="m3-mini-icon-btn"
             on:click={fitRoute}
-            title="Fit Full Route / Center Location"
+            title={$t.map.fitFullRouteOrCenter}
           >
             <span class="material-symbols-outlined">fit_screen</span>
           </button>
@@ -1654,8 +1654,8 @@
               <button
                 class="m3-mini-icon-btn floating-ctrl-btn {isFollowVehicle ? 'active-follow' : ''}"
                 on:click={toggleFollow}
-                title={isFollowVehicle ? 'Auto-following vehicle' : 'Follow vehicle'}
-                aria-label={isFollowVehicle ? 'Auto-following vehicle' : 'Follow vehicle'}
+                title={isFollowVehicle ? $t.map.autoFollowing : $t.map.followVehicle}
+                aria-label={isFollowVehicle ? $t.map.autoFollowing : $t.map.followVehicle}
               >
                 <span class="material-symbols-outlined">
                   {isFollowVehicle ? 'navigation' : 'near_me'}
@@ -1665,24 +1665,24 @@
             <button
               class="m3-mini-icon-btn floating-ctrl-btn"
               on:click={fitRoute}
-              title="Fit Full Route / Center Location"
-              aria-label="Fit Full Route / Center Location"
+              title={$t.map.fitFullRouteOrCenter}
+              aria-label={$t.map.fitFullRouteOrCenter}
             >
               <span class="material-symbols-outlined">fit_screen</span>
             </button>
             <button
               class="m3-mini-icon-btn floating-ctrl-btn"
               on:click={() => zoomMap(1)}
-              title="Zoom In"
-              aria-label="Zoom In"
+              title={$t.map.zoomIn}
+              aria-label={$t.map.zoomIn}
             >
               <span class="material-symbols-outlined">add</span>
             </button>
             <button
               class="m3-mini-icon-btn floating-ctrl-btn"
               on:click={() => zoomMap(-1)}
-              title="Zoom Out"
-              aria-label="Zoom Out"
+              title={$t.map.zoomOut}
+              aria-label={$t.map.zoomOut}
             >
               <span class="material-symbols-outlined">remove</span>
             </button>
@@ -1696,7 +1696,7 @@
         </div>
         <div class="gps-loading-title">{$t.map.acquiringGps}</div>
         <div class="gps-loading-desc">
-          Live overview map will load automatically as soon as your device GPS location is acquired.
+          {$t.map.gpsLoadingDesc}
         </div>
         <button class="m3-gps-btn" on:click={handleRequestGps} disabled={isQueryingGps}>
           <span class="material-symbols-outlined btn-icon">

@@ -132,7 +132,7 @@
 
   async function handleStartFlash() {
     if (!isSerialSupported) {
-      flashError = 'Web Serial API is not supported in this browser. Please use Google Chrome or Microsoft Edge on PC.';
+      flashError = $t.flasher.errSerialUnsupported;
       flashStatus = 'error';
       return;
     }
@@ -140,14 +140,16 @@
     flashError = null;
 
     if (!selectedBoard) {
-      flashError = catalogError || 'No board selected from catalog.';
+      flashError = catalogError || $t.flasher.errNoBoardSelected;
       flashStatus = 'error';
       addLog(`❌ ERROR: ${flashError}`);
       return;
     }
 
     if (firmwareSource === 'github' && !matchingGithubAsset) {
-      flashError = `Release asset "${selectedBoard.output_bin}" not found in GitHub release ${selectedReleaseTag || '(none)'}.`;
+      flashError = $t.flasher.errAssetMissing
+        .replace('{bin}', selectedBoard.output_bin)
+        .replace('{tag}', selectedReleaseTag || '(none)');
       flashStatus = 'error';
       addLog(`❌ ERROR: ${flashError}`);
       return;
@@ -193,7 +195,7 @@
       flashStatus = 'success';
     } catch (err: any) {
       console.warn('[Flasher] Error:', err);
-      flashError = err?.message || 'Flashing interrupted or port closed.';
+      flashError = err?.message || $t.flasher.errFlashInterrupted;
       addLog(`❌ ERROR: ${flashError}`);
       flashStatus = 'error';
     } finally {
@@ -211,7 +213,7 @@
 </script>
 
 <svelte:head>
-  <title>Kilas Arahin Firmware Flasher (Web Serial)</title>
+  <title>{$t.flasher.pageTitle}</title>
 </svelte:head>
 
 <main class="flasher-page">
@@ -227,13 +229,13 @@
           <span class="material-symbols-outlined" style="font-size: 14px;">
             {isSerialSupported ? 'check_circle' : 'warning'}
           </span>
-          {isSerialSupported ? 'Web Serial Ready' : 'Web Serial Unsupported'}
+          {isSerialSupported ? $t.flasher.webSerialReady : $t.flasher.webSerialUnsupported}
         </span>
       </div>
     </div>
 
     <div class="header-right">
-      <button class="m3-icon-button" on:click={toggleTheme} title="Toggle Theme" aria-label="Toggle Theme">
+      <button class="m3-icon-button" on:click={toggleTheme} title={$t.nav.theme} aria-label={$t.nav.theme}>
         <span class="material-symbols-outlined">
           {$appTheme === 'dark' ? 'light_mode' : 'dark_mode'}
         </span>
@@ -251,22 +253,22 @@
           {$t.flasher.selectDisplay}
         </h2>
         <p class="section-desc">
-          Select your hardware board from the catalog to flash the merged factory binary at offset 0x0.
+          {$t.flasher.selectBoardDesc}
         </p>
 
         {#if catalogLoading}
           <div class="status-banner info-banner">
             <span class="material-symbols-outlined">hourglass_top</span>
-            <span>Loading board catalog from /firmware/boards.json...</span>
+            <span>{$t.flasher.loadingCatalog}</span>
           </div>
         {:else if catalogError}
           <div class="status-banner error-banner" role="alert">
             <span class="material-symbols-outlined">error</span>
             <div class="banner-body">
-              <strong>Board catalog failed to load</strong>
+              <strong>{$t.flasher.catalogErrorTitle}</strong>
               <span>{catalogError}</span>
             </div>
-            <button type="button" class="retry-btn" on:click={refreshCatalog}>Retry</button>
+            <button type="button" class="retry-btn" on:click={refreshCatalog}>{$t.flasher.retry}</button>
           </div>
         {:else}
           <div class="presets-list">
@@ -300,7 +302,7 @@
                   <div class="board-specs-row">
                     <span class="spec-badge controller-badge">{board.controller}</span>
                     <span class="spec-badge {board.touch ? 'touch-yes' : 'touch-no'}">
-                      {board.touch ? 'Touch' : 'No Touch'}
+                      {board.touch ? $t.flasher.touchYes : $t.flasher.touchNo}
                     </span>
                     <span class="spec-badge bin-badge">{board.output_bin}</span>
                   </div>
@@ -315,9 +317,9 @@
 
       <!-- Firmware Source Selector -->
       <div class="card-section">
-        <span class="param-label">Firmware Source{dev ? '' : ' — GitHub Releases'}</span>
+        <span class="param-label">{$t.flasher.firmwareSource}{dev ? '' : ` — ${$t.flasher.sourceGithub}`}</span>
         {#if dev}
-          <div class="source-tabs" role="tablist" aria-label="Firmware Source">
+          <div class="source-tabs" role="tablist" aria-label={$t.flasher.firmwareSource}>
             <button
               type="button"
               role="tab"
@@ -327,7 +329,7 @@
               on:click={() => selectSource('local')}
             >
               <span class="material-symbols-outlined">folder</span>
-              <span>Local (/firmware)</span>
+              <span>{$t.flasher.sourceLocal}</span>
             </button>
             <button
               type="button"
@@ -338,7 +340,7 @@
               on:click={() => selectSource('github')}
             >
               <span class="material-symbols-outlined">cloud_download</span>
-              <span>GitHub Releases</span>
+              <span>{$t.flasher.sourceGithub}</span>
             </button>
           </div>
         {/if}
@@ -346,22 +348,22 @@
         {#if dev && firmwareSource === 'local'}
           <div class="source-detail-box">
             {#if selectedBoard}
-              <span>Path: <code>/firmware/{selectedBoard.output_bin}</code> (merged 0x0)</span>
+              <span>{$t.flasher.localPathLabel}: <code>/firmware/{selectedBoard.output_bin}</code> ({$t.flasher.mergedOffset})</span>
             {:else}
-              <span>Select a board above to resolve its local binary path.</span>
+              <span>{$t.flasher.selectBoardPrompt}</span>
             {/if}
           </div>
         {:else}
           <div class="source-detail-box github-box">
             <div class="github-row">
-              <span class="github-repo">Repo: <code>{DEFAULT_GITHUB_REPO}</code></span>
+              <span class="github-repo">{$t.flasher.repoLabel}: <code>{DEFAULT_GITHUB_REPO}</code></span>
               <button
                 type="button"
                 class="retry-btn"
                 disabled={releasesLoading}
                 on:click={loadReleases}
               >
-                {releasesLoading ? 'Loading...' : 'Refresh'}
+                {releasesLoading ? $t.flasher.loading : $t.flasher.refresh}
               </button>
             </div>
 
@@ -381,12 +383,14 @@
               {#if selectedBoard}
                 {#if matchingGithubAsset}
                   <div class="asset-match ok">
-                    Asset matched: <code>{matchingGithubAsset.name}</code>
+                    {$t.flasher.assetMatched}: <code>{matchingGithubAsset.name}</code>
                     ({(matchingGithubAsset.size / 1024).toFixed(1)} KB)
                   </div>
                 {:else}
                   <div class="asset-match missing">
-                    Asset <code>{selectedBoard.output_bin}</code> not found in release {selectedReleaseTag}.
+                    {$t.flasher.assetNotFound
+                      .replace('{bin}', selectedBoard.output_bin)
+                      .replace('{tag}', selectedReleaseTag)}
                   </div>
                 {/if}
               {/if}
@@ -412,7 +416,7 @@
           </div>
           <div class="erase-copy">
             <span class="erase-title">{$t.flasher.eraseFlash}</span>
-            <span class="erase-desc">Clean install — wipes NVS &amp; previous flash data before writing</span>
+            <span class="erase-desc">{$t.flasher.eraseFlashDesc}</span>
           </div>
           <span class="m3-switch-track" aria-hidden="true">
             <span class="m3-switch-thumb"></span>
@@ -463,9 +467,9 @@
         <div class="terminal-header">
           <div class="term-title-group">
             <span class="material-symbols-outlined term-icon">terminal</span>
-            <span class="term-title">Serial Console Log</span>
+            <span class="term-title">{$t.flasher.serialConsoleTitle}</span>
           </div>
-          <button class="m3-icon-button mini" on:click={handleClearLogs} title="Clear Terminal">
+          <button class="m3-icon-button mini" on:click={handleClearLogs} title={$t.flasher.clearTerminal} aria-label={$t.flasher.clearTerminal}>
             <span class="material-symbols-outlined" style="font-size: 16px;">delete_sweep</span>
           </button>
         </div>

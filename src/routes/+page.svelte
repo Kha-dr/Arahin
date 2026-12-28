@@ -34,10 +34,14 @@
 
   type TravelMode = 'TWO_WHEELER' | 'DRIVE' | 'BICYCLE';
 
-  const TRAVEL_MODES: Array<{ mode: TravelMode; icon: string; label: string }> = [
-    { mode: 'TWO_WHEELER', icon: 'two_wheeler', label: 'Motor' },
-    { mode: 'DRIVE', icon: 'directions_car', label: 'Mobil' },
-    { mode: 'BICYCLE', icon: 'pedal_bike', label: 'Sepeda' }
+  const TRAVEL_MODES: Array<{
+    mode: TravelMode;
+    icon: string;
+    labelKey: 'modeMoto' | 'modeCar' | 'modeBike';
+  }> = [
+    { mode: 'TWO_WHEELER', icon: 'two_wheeler', labelKey: 'modeMoto' },
+    { mode: 'DRIVE', icon: 'directions_car', labelKey: 'modeCar' },
+    { mode: 'BICYCLE', icon: 'pedal_bike', labelKey: 'modeBike' }
   ];
 
   let mapEmbed: FullRouteMapEmbed | null = null;
@@ -79,15 +83,15 @@
 
   $: tripStops = ($currentRoute
     ? [
-        { kind: 'start', label: $currentRoute.originName || 'My Location' },
+        { kind: 'start', label: $currentRoute.originName || $t.trip.myLocation },
         ...($currentRoute.waypoints || []).map((w, i) => ({
           kind: 'stop' as const,
           waypointIndex: i,
-          label: `Stop ${i + 1} (${w.lat.toFixed(4)}, ${w.lng.toFixed(4)})`
+          label: `${$t.trip.stopN} ${i + 1} (${w.lat.toFixed(4)}, ${w.lng.toFixed(4)})`
         })),
         {
           kind: 'end',
-          label: $currentRoute.destinationName || $currentRoute.summary || 'Destination'
+          label: $currentRoute.destinationName || $currentRoute.summary || $t.trip.destination
         }
       ]
     : []) as TripStopItem[];
@@ -208,14 +212,27 @@
     return m >= 1000 ? `${(m / 1000).toFixed(1)} km` : `${m} m`;
   }
 
-  function formatDuration(seconds: number): string {
+  function formatDuration(seconds: number, hourUnit: string, minUnit: string): string {
     const mins = Math.max(1, Math.round((Number(seconds) || 0) / 60));
     if (mins >= 60) {
       const hrs = Math.floor(mins / 60);
       const rem = mins % 60;
-      return `${hrs}h ${rem}m`;
+      return `${hrs}${hourUnit} ${rem}m`;
     }
-    return `${mins} min`;
+    return `${mins} ${minUnit}`;
+  }
+
+  function getRecoveryBadgeLabel(mode: string, fallback: string): string {
+    if (mode === 'to_start_road' || mode === 'to_start_compass') {
+      return $t.trip.toStart;
+    }
+    if (mode === 'gpx_rejoin_road' || mode === 'gpx_rejoin_compass') {
+      return $t.trip.rejoinTrail;
+    }
+    if (mode === 'off_route_compass') {
+      return $t.trip.offRoute;
+    }
+    return fallback;
   }
 </script>
 
@@ -223,7 +240,7 @@
 
 <main class="map-first-page">
   <!-- Full-Bleed Map Hero Viewport -->
-  <section class="map-hero-viewport" aria-label="Navigation map">
+  <section class="map-hero-viewport" aria-label={$t.trip.navigationMapAria}>
     <div class="map-hero-layer">
       <FullRouteMapEmbed bind:this={mapEmbed} fullBleed={true} />
     </div>
@@ -251,26 +268,26 @@
             on:click={toggleSavedPopover}
             aria-expanded={isSavedPopoverOpen}
             aria-haspopup="true"
-            title="Saved routes"
+            title={$t.trip.savedRoutes}
           >
             <span class="material-symbols-outlined" style="font-size: 18px;">bookmarks</span>
-            <span class="saved-btn-label">Saved</span>
+            <span class="saved-btn-label">{$t.trip.savedBtn}</span>
             {#if savedRoutes.length > 0}
               <span class="saved-count-badge">{savedRoutes.length}</span>
             {/if}
           </button>
 
           {#if isSavedPopoverOpen}
-            <div class="saved-popover" role="dialog" aria-label="Saved routes">
+            <div class="saved-popover" role="dialog" aria-label={$t.trip.savedRoutes}>
               <div class="saved-popover-header">
-                <span class="saved-popover-title">Rute Tersimpan</span>
+                <span class="saved-popover-title">{$t.trip.savedRoutes}</span>
                 {#if savedRoutes.length > 0}
                   <span class="saved-count-badge">{savedRoutes.length}</span>
                 {/if}
               </div>
 
               {#if savedRoutes.length === 0}
-                <p class="saved-popover-empty">Belum ada rute tersimpan</p>
+                <p class="saved-popover-empty">{$t.trip.noSavedRoutes}</p>
               {:else}
                 <div class="saved-popover-list">
                   {#each savedRoutes as r (r.id)}
@@ -288,7 +305,7 @@
                             {r.destinationName || r.summary || r.name || $t.app.route}
                           </span>
                           <span class="saved-route-meta">
-                            {formatDistance(r.distanceMeters)} · {formatDuration(r.durationSeconds)}
+                            {formatDistance(r.distanceMeters)} · {formatDuration(r.durationSeconds, $t.trip.hourUnit, $t.trip.minUnit)}
                           </span>
                         </span>
                       </button>
@@ -296,8 +313,8 @@
                         type="button"
                         class="saved-route-del"
                         on:click={(e) => handleDeleteSavedRoute(r.id, e)}
-                        title="Hapus rute"
-                        aria-label="Hapus rute"
+                        title={$t.trip.deleteRoute}
+                        aria-label={$t.trip.deleteRoute}
                       >
                         <span class="material-symbols-outlined" style="font-size: 16px;">delete</span>
                       </button>
@@ -325,8 +342,8 @@
                 class="trip-card-close"
                 disabled={$isLoadingRoute}
                 on:click={() => swapRouteOriginDestination(tripTravelMode)}
-                title="Swap Start & Destination"
-                aria-label="Swap Start & Destination"
+                title={$t.trip.swapEndpoints}
+                aria-label={$t.trip.swapEndpoints}
               >
                 <span class="material-symbols-outlined" style="font-size: 16px;">swap_vert</span>
               </button>
@@ -334,8 +351,8 @@
                 type="button"
                 class="trip-card-close"
                 on:click={() => mapEmbed?.fitRoute()}
-                title="Fit full route"
-                aria-label="Fit full route"
+                title={$t.trip.fitRoute}
+                aria-label={$t.trip.fitRoute}
               >
                 <span class="material-symbols-outlined" style="font-size: 16px;">fit_screen</span>
               </button>
@@ -343,8 +360,8 @@
                 type="button"
                 class="trip-card-close"
                 on:click={() => mapEmbed?.recenterOnVehicle()}
-                title="Recenter on my location"
-                aria-label="Recenter on my location"
+                title={$t.trip.recenter}
+                aria-label={$t.trip.recenter}
               >
                 <span class="material-symbols-outlined" style="font-size: 16px;">my_location</span>
               </button>
@@ -352,8 +369,8 @@
                 type="button"
                 class="trip-card-close"
                 on:click={clearRoute}
-                title={$t.map.clearRoute}
-                aria-label={$t.map.clearRoute}
+                title={$t.trip.close}
+                aria-label={$t.trip.close}
               >
                 <span class="material-symbols-outlined" style="font-size: 16px;">close</span>
               </button>
@@ -362,14 +379,14 @@
 
           <div class="trip-card-meta">
             <span>
-              {formatDistance($currentRoute.distanceMeters)} · {formatDuration($currentRoute.durationSeconds)}
+              {formatDistance($currentRoute.distanceMeters)} · {formatDuration($currentRoute.durationSeconds, $t.trip.hourUnit, $t.trip.minUnit)}
             </span>
             {#if $currentRoute.source === 'offline'}
-              <span class="trip-source-badge">OFFLINE</span>
+              <span class="trip-source-badge">{$t.offline.offlineBadge}</span>
             {/if}
           </div>
 
-          <div class="trip-mode-row" role="group" aria-label="Mode transportasi">
+          <div class="trip-mode-row" role="group" aria-label={$t.settings.travelMode}>
             {#each TRAVEL_MODES as opt (opt.mode)}
               <button
                 type="button"
@@ -379,7 +396,7 @@
                 on:click={() => handleTripModeChange(opt.mode)}
               >
                 <span class="material-symbols-outlined" style="font-size: 15px;">{opt.icon}</span>
-                <span>{opt.label}</span>
+                <span>{$t.trip[opt.labelKey]}</span>
               </button>
             {/each}
           </div>
@@ -393,7 +410,7 @@
           >
             <span class="trip-stops-toggle-left">
               <span class="material-symbols-outlined" style="font-size: 15px;">route</span>
-              <span>Rute ({tripStops.length} titik)</span>
+              <span>{$t.trip.routeStopsCount.replace('{count}', String(tripStops.length))}</span>
             </span>
             <span class="material-symbols-outlined trip-stops-chevron" style="font-size: 17px;">
               expand_more
@@ -418,8 +435,8 @@
                       class="trip-stops-btn"
                       disabled={idx === 0 || $isLoadingRoute}
                       on:click={() => reorderRoutePoints(idx, idx - 1, tripTravelMode)}
-                      title="Move up"
-                      aria-label="Move up"
+                      title={$t.trip.moveUp}
+                      aria-label={$t.trip.moveUp}
                     >
                       <span class="material-symbols-outlined" style="font-size: 14px;">arrow_upward</span>
                     </button>
@@ -428,8 +445,8 @@
                       class="trip-stops-btn"
                       disabled={idx === tripStops.length - 1 || $isLoadingRoute}
                       on:click={() => reorderRoutePoints(idx, idx + 1, tripTravelMode)}
-                      title="Move down"
-                      aria-label="Move down"
+                      title={$t.trip.moveDown}
+                      aria-label={$t.trip.moveDown}
                     >
                       <span class="material-symbols-outlined" style="font-size: 14px;">arrow_downward</span>
                     </button>
@@ -439,8 +456,8 @@
                         class="trip-stops-btn remove"
                         disabled={$isLoadingRoute}
                         on:click={() => removeRouteStop(stop.waypointIndex, tripTravelMode)}
-                        title="Remove stop"
-                        aria-label="Remove stop"
+                        title={$t.map.removeStop}
+                        aria-label={$t.map.removeStop}
                       >
                         <span class="material-symbols-outlined" style="font-size: 14px;">close</span>
                       </button>
@@ -457,19 +474,19 @@
               class="trip-action-btn fav-btn"
               class:favorited={isCurrentRouteFavorited}
               on:click={handleSaveRoute}
-              title="Simpan rute favorit"
+              title={$t.trip.favoriteRoute}
             >
               <span class="material-symbols-outlined" style="font-size: 16px;">
                 {isCurrentRouteFavorited ? 'star' : 'star_border'}
               </span>
-              <span>{savedFeedback ? 'Saved' : 'Save'}</span>
+              <span>{savedFeedback ? $t.trip.savedBtn : $t.trip.favoriteBtn}</span>
             </button>
 
             <button
               type="button"
               class="trip-action-btn"
               on:click={() => exportActiveRouteGpx()}
-              title="Export GPX"
+              title={$t.trip.exportGpx}
             >
               <span class="material-symbols-outlined" style="font-size: 16px;">download</span>
               <span>GPX</span>
@@ -481,7 +498,7 @@
               on:click={() => startJourney(tripTravelMode)}
             >
               <span class="material-symbols-outlined" style="font-size: 16px;">navigation</span>
-              <span>Start</span>
+              <span>{$t.trip.start}</span>
             </button>
           </div>
         </div>
@@ -492,19 +509,19 @@
               {$currentRoute.destinationName || $currentRoute.summary || $t.app.route}
             </span>
             <span class="route-meta">
-              {formatDistance($currentRoute.distanceMeters)} · {formatDuration($currentRoute.durationSeconds)}
+              {formatDistance($currentRoute.distanceMeters)} · {formatDuration($currentRoute.durationSeconds, $t.trip.hourUnit, $t.trip.minUnit)}
             </span>
           </div>
 
           {#if $isRerouting}
             <span class="journey-status-badge is-rerouting" role="status" aria-live="polite">
               <span class="material-symbols-outlined journey-status-icon" aria-hidden="true">sync</span>
-              <span>REROUTING...</span>
+              <span>{$t.trip.rerouting}</span>
             </span>
           {:else if $recoveryState.mode !== 'none'}
             <span class="journey-status-badge" role="status" aria-live="polite">
               <span class="material-symbols-outlined journey-status-icon" aria-hidden="true">near_me</span>
-              <span>{$recoveryState.targetLabel} · {formatDistance($recoveryState.distanceMeters)}</span>
+              <span>{getRecoveryBadgeLabel($recoveryState.mode, $recoveryState.targetLabel)} · {formatDistance($recoveryState.distanceMeters)}</span>
             </span>
           {/if}
 
@@ -512,8 +529,8 @@
             type="button"
             class="strip-btn clear-btn"
             on:click={() => mapEmbed?.fitRoute()}
-            title="Fit full route"
-            aria-label="Fit full route"
+            title={$t.trip.fitShort}
+            aria-label={$t.trip.fitShort}
           >
             <span class="material-symbols-outlined" style="font-size: 16px;">fit_screen</span>
           </button>
@@ -522,18 +539,18 @@
             type="button"
             class="strip-btn stop-btn"
             on:click={() => stopJourney(true)}
-            title="Stop journey"
+            title={$t.trip.stopJourney}
           >
             <span class="material-symbols-outlined" style="font-size: 15px;">stop_circle</span>
-            <span>Stop</span>
+            <span>{$t.trip.stop}</span>
           </button>
 
           <button
             type="button"
             class="strip-btn clear-btn"
             on:click={clearRoute}
-            title={$t.map.clearRoute}
-            aria-label={$t.map.clearRoute}
+            title={$t.trip.close}
+            aria-label={$t.trip.close}
           >
             <span class="material-symbols-outlined" style="font-size: 16px;">close</span>
           </button>
@@ -552,14 +569,14 @@
           title={$bleMetrics.status === 'connected'
             ? `${$t.ble.connected}: ${$bleMetrics.device?.name || $t.ble.kilas}`
             : $t.ble.scanConnect}
-          aria-label="Kilas Arahin Bluetooth"
+          aria-label={$t.trip.kilasBleAria}
         >
           {#if $bleMetrics.status === 'connected'}
             <span class="ble-green-dot"></span>
             <span class="ble-pill-label">{$bleMetrics.device?.name || $t.ble.connected}</span>
           {:else if $bleMetrics.status === 'connecting' || $bleMetrics.status === 'reconnecting'}
             <span class="material-symbols-outlined ble-spin">progress_activity</span>
-            <span class="ble-pill-label">Connecting...</span>
+            <span class="ble-pill-label">{$t.trip.connecting}</span>
           {:else}
             <span class="material-symbols-outlined ble-icon">bluetooth</span>
             <span class="ble-pill-label">{$t.ble.connect}</span>
@@ -582,10 +599,10 @@
           type="button"
           class="hud-restore-pill"
           on:click={() => (isHudCollapsed = false)}
-          title="Show HUD Preview"
+          title={$t.trip.showHudPreview}
         >
           <span class="material-symbols-outlined" style="font-size: 16px;">navigation</span>
-          <span>HUD</span>
+          <span>{$t.nav.hudFocus}</span>
           <span class="material-symbols-outlined" style="font-size: 16px;">keyboard_arrow_down</span>
         </button>
       {:else}
@@ -599,7 +616,7 @@
                   class:active={$hudConfig.dashboardMode !== 'bike_computer'}
                   on:click={() => hudConfig.update((c) => ({ ...c, dashboardMode: 'hud' }))}
                 >
-                  HUD
+                  {$t.nav.hudFocus}
                 </button>
                 <button
                   type="button"
@@ -607,7 +624,7 @@
                   class:active={$hudConfig.dashboardMode === 'bike_computer'}
                   on:click={() => hudConfig.update((c) => ({ ...c, dashboardMode: 'bike_computer' }))}
                 >
-                  Dash
+                  {$t.trip.modeDash}
                 </button>
               </div>
 
@@ -618,7 +635,7 @@
                   class:active={$hudConfig.navigationMode !== 'compass'}
                   on:click={() => hudConfig.update((c) => ({ ...c, navigationMode: 'route', dashboardMode: 'hud' }))}
                 >
-                  Route
+                  {$t.trip.modeRoute}
                 </button>
                 <button
                   type="button"
@@ -626,7 +643,7 @@
                   class:active={$hudConfig.navigationMode === 'compass'}
                   on:click={() => hudConfig.update((c) => ({ ...c, navigationMode: 'compass', dashboardMode: 'hud' }))}
                 >
-                  Compass
+                  {$t.trip.modeCompass}
                 </button>
               </div>
             </div>
@@ -636,8 +653,8 @@
                 type="button"
                 class="mini-icon-btn"
                 on:click={() => (isHudCollapsed = true)}
-                title="Collapse HUD preview"
-                aria-label="Collapse HUD preview"
+                title={$t.trip.collapseHudPreview}
+                aria-label={$t.trip.collapseHudPreview}
               >
                 <span class="material-symbols-outlined" style="font-size: 16px;">keyboard_arrow_up</span>
               </button>
@@ -664,18 +681,18 @@
           class:tracking={$telemetry.isTracking}
           class:locked={Boolean($telemetry.currentLocation)}
           on:click={toggleGpsTracking}
-          title={$telemetry.isTracking ? $t.telemetry.gpsActive : 'Start GPS tracking'}
+          title={$telemetry.isTracking ? $t.telemetry.gpsActive : $t.trip.startGpsTracking}
         >
           <span class="material-symbols-outlined" style="font-size: 16px;">
             {$telemetry.currentLocation ? 'my_location' : 'location_searching'}
           </span>
           <span>
             {#if $telemetry.isSimulating}
-              SIM
+              {$t.trip.simLabel}
             {:else if $telemetry.isTracking}
-              {$telemetry.currentLocation ? 'GPS' : 'Locking...'}
+              {$telemetry.currentLocation ? $t.trip.gpsLabel : $t.trip.gpsLocking}
             {:else}
-              Start GPS
+              {$t.trip.startGps}
             {/if}
           </span>
         </button>
@@ -687,7 +704,7 @@
         type="button"
         class="dev-lab-pill"
         on:click={() => document.getElementById('dev-lab')?.scrollIntoView({ behavior: 'smooth' })}
-        title="Scroll to Lab Uji"
+        title={$t.trip.scrollToLab}
       >
         <span class="material-symbols-outlined" style="font-size: 16px;">science</span>
         <span>Lab Uji</span>

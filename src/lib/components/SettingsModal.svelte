@@ -257,7 +257,7 @@
 
   async function handleFetchLogsFromEsp32() {
     if ($bleMetrics.status !== 'connected') {
-      logSyncMessage = 'Connect Kilas HUD via Bluetooth first.';
+      logSyncMessage = $t.settings.logSyncNeedBle;
       setTimeout(() => {
         logSyncMessage = null;
       }, 2400);
@@ -265,12 +265,12 @@
     }
 
     isFetchingLogs = true;
-    logSyncMessage = 'Querying ESP32 ride logs...';
+    logSyncMessage = $t.settings.logSyncQuerying;
 
     try {
       const logs = await bleService.fetchAvailableLogs();
       if (logs.length === 0) {
-        logSyncMessage = 'No new ride logs found on ESP32 flash.';
+        logSyncMessage = $t.settings.logSyncNone;
         setTimeout(() => {
           logSyncMessage = null;
           isFetchingLogs = false;
@@ -278,7 +278,7 @@
         return;
       }
 
-      logSyncMessage = `Found ${logs.length} ride log(s). Syncing...`;
+      logSyncMessage = $t.settings.logSyncFound.replace('{count}', String(logs.length));
       for (const l of logs) {
         await offlineStorageService.saveRideLog({
           id: `esp32_${l.filename}`,
@@ -295,14 +295,14 @@
       }
 
       await offlineStorageService.refreshCachedRideLogs();
-      logSyncMessage = `Synced ${logs.length} ride log(s) successfully!`;
+      logSyncMessage = $t.settings.logSyncDone.replace('{count}', String(logs.length));
       setTimeout(() => {
         logSyncMessage = null;
         isFetchingLogs = false;
       }, 2000);
     } catch (err) {
       console.warn('Log sync error:', err);
-      logSyncMessage = 'Failed to sync logs from ESP32.';
+      logSyncMessage = $t.settings.logSyncFail;
       setTimeout(() => {
         logSyncMessage = null;
         isFetchingLogs = false;
@@ -316,8 +316,8 @@
       currentRoute.set({
         origin: latLngPoints[0],
         destination: latLngPoints[latLngPoints.length - 1],
-        originName: 'Log Start',
-        destinationName: 'Log End',
+        originName: $t.settings.logStart,
+        destinationName: $t.settings.logEnd,
         summary: log.filename,
         source: 'custom',
         points: latLngPoints,
@@ -547,13 +547,13 @@
           <span class="material-symbols-outlined header-icon">tune</span>
           <h2 id="settings-modal-title">{$t.settings.title}</h2>
         </div>
-        <button type="button" class="m3-close-btn" on:click={onClose} aria-label="Close settings">
+        <button type="button" class="m3-close-btn" on:click={onClose} aria-label={$t.settings.closeSettings}>
           <span class="material-symbols-outlined">close</span>
         </button>
       </header>
 
       <!-- 3 Top Tabs -->
-      <nav class="m3-tabs-bar" aria-label="Settings sections">
+      <nav class="m3-tabs-bar" aria-label={$t.settings.sectionsAria}>
         <button
           type="button"
           class="m3-tab-btn"
@@ -561,7 +561,7 @@
           on:click={() => (activeTab = 'hud')}
         >
           <span class="material-symbols-outlined tab-icon">display_settings</span>
-          <span>HUD</span>
+          <span>{$t.settings.tabHud}</span>
         </button>
         <button
           type="button"
@@ -570,7 +570,7 @@
           on:click={() => (activeTab = 'device')}
         >
           <span class="material-symbols-outlined tab-icon">bluetooth</span>
-          <span>Device &amp; OTA</span>
+          <span>{$t.settings.tabDeviceOta}</span>
         </button>
         <button
           type="button"
@@ -579,7 +579,7 @@
           on:click={() => (activeTab = 'maps')}
         >
           <span class="material-symbols-outlined tab-icon">map</span>
-          <span>Maps &amp; Routes</span>
+          <span>{$t.settings.tabMapsRoutes}</span>
         </button>
       </nav>
 
@@ -592,14 +592,14 @@
               <!-- Section A: Universal HUD -->
               <section class="settings-section">
                 <div class="section-heading">
-                  <span class="section-kicker">Universal HUD</span>
+                  <span class="section-kicker">{$t.settings.universalHud}</span>
                 </div>
 
                 <!-- Scale Factor + Collapsible Fine-Tune Dropdown -->
                 <div class="control-block">
                   <div class="control-header">
                     <span class="control-label">{$t.settings.scaleFactor}</span>
-                    <span class="value-badge">{$hudConfig.scaleFactor.toFixed(1)} px/m</span>
+                    <span class="value-badge">{$hudConfig.scaleFactor.toFixed(1)} {$t.hud.pxMeter}</span>
                   </div>
                   <div class="slider-row">
                     <span class="slider-bound">0.5</span>
@@ -611,7 +611,7 @@
                     <summary class="fine-tune-summary">
                       <span class="fine-tune-title">
                         <span class="material-symbols-outlined" style="font-size: 16px;">tune</span>
-                        <span>Detail Skala &amp; Indikator</span>
+                        <span>{$t.settings.scaleIndicatorDetails}</span>
                       </span>
                       <span class="fine-tune-meta">
                         {($hudConfig.roadWidthMeters || 5.0).toFixed(1)}m · {$hudConfig.arrowSize || 14}px
@@ -755,11 +755,11 @@
               <!-- Section B: Board Settings (capability-gated) -->
               <section class="settings-section">
                 <div class="section-heading">
-                  <span class="section-kicker">Board Settings</span>
+                  <span class="section-kicker">{$t.settings.boardSettings}</span>
                   {#if isBleConnected}
                     <span class="board-sync-badge">
                       <span class="material-symbols-outlined" style="font-size: 13px;">bluetooth_connected</span>
-                      Synced from {$bleMetrics.device?.name || boardHardware?.displayName || 'Kilas HUD'}
+                      {$t.settings.syncedFrom} {$bleMetrics.device?.name || boardHardware?.displayName || 'Kilas Arahin'}
                     </span>
                   {/if}
                 </div>
@@ -822,7 +822,7 @@
                     {#if isBleConnected}
                       <span class="lock-badge">
                         <span class="material-symbols-outlined" style="font-size: 13px;">lock</span>
-                        Locked to Hardware
+                        {$t.settings.lockedToHardware}
                       </span>
                     {/if}
                   </div>
@@ -843,6 +843,7 @@
                         </span>
                       </div>
                     </div>
+                    <p class="control-hint">{$t.settings.hardwareLockedDesc}</p>
                   {:else}
                     <div class="segmented-row">
                       <button
@@ -983,7 +984,7 @@
               <section class="settings-section">
                 <div class="section-heading">
                   <span class="section-kicker">{$t.ble.liveMetrics}</span>
-                  <span class="protocol-pill">Unified · 4-bit Delta</span>
+                  <span class="protocol-pill">{$t.settings.protocolSummary}</span>
                 </div>
 
                 <div class="stats-grid-2">
@@ -1044,7 +1045,7 @@
 
                 {#if dev}
                   <div class="ota-source-row">
-                    <span class="control-sub-label">Firmware Source</span>
+                    <span class="control-sub-label">{$t.flasher.firmwareSource}</span>
                     <div class="segmented-row compact-seg">
                       <button
                         type="button"
@@ -1053,7 +1054,7 @@
                         on:click={() => (otaSource = 'local')}
                         disabled={isOtaTransferring}
                       >
-                        Local
+                        {$t.settings.sourceLocalShort}
                       </button>
                       <button
                         type="button"
@@ -1124,7 +1125,7 @@
                         disabled={$otaState.phase === 'checking'}
                       >
                         <span class="material-symbols-outlined">refresh</span>
-                        <span>Check Update</span>
+                        <span>{$t.ble.ota.checkUpdate}</span>
                       </button>
                       <button
                         type="button"
@@ -1174,7 +1175,7 @@
                   on:click={() => handleSelectMode('auto')}
                 >
                   <span class="material-symbols-outlined seg-icon">cloud_done</span>
-                  <span>Auto (online + offline fallback)</span>
+                  <span>{$t.offlineMaps.modeAutoDesc}</span>
                 </button>
                 <button
                   type="button"
@@ -1183,7 +1184,7 @@
                   on:click={() => handleSelectMode('offline')}
                 >
                   <span class="material-symbols-outlined seg-icon">offline_pin</span>
-                  <span>Offline Only</span>
+                  <span>{$t.offlineMaps.modeOffline}</span>
                 </button>
               </div>
 
@@ -1224,11 +1225,11 @@
               <!-- Google Routes API Key (BYOK) -->
               <div class="control-block">
                 <div class="control-header">
-                  <label for="google-routes-api-key" class="control-label">Google Routes API Key</label>
+                  <label for="google-routes-api-key" class="control-label">{$t.settings.googleApiKeyLabel}</label>
                   {#if apiKeyFeedback === 'saved'}
-                    <span class="feedback-pill ok">Saved</span>
+                    <span class="feedback-pill ok">{$t.settings.saved}</span>
                   {:else if apiKeyFeedback === 'cleared'}
-                    <span class="feedback-pill muted">Cleared</span>
+                    <span class="feedback-pill muted">{$t.settings.cleared}</span>
                   {/if}
                 </div>
                 <div class="api-key-row">
@@ -1256,7 +1257,7 @@
                       type="button"
                       class="reveal-btn"
                       on:click={() => (showApiKey = !showApiKey)}
-                      aria-label={showApiKey ? 'Hide API key' : 'Show API key'}
+                      aria-label={showApiKey ? $t.settings.hideApiKey : $t.settings.showApiKey}
                     >
                       <span class="material-symbols-outlined" style="font-size: 18px;">
                         {showApiKey ? 'visibility_off' : 'visibility'}
@@ -1264,13 +1265,13 @@
                     </button>
                   </div>
                   <button type="button" class="m3-btn m3-btn-filled" on:click={handleSaveApiKey}>
-                    Save
+                    {$t.settings.save}
                   </button>
                   <button type="button" class="m3-btn m3-btn-outlined" on:click={handleClearApiKey}>
-                    Clear
+                    {$t.settings.clear}
                   </button>
                 </div>
-                <p class="control-hint">Optional — leave blank to use free OSRM/BRouter</p>
+                <p class="control-hint">{$t.settings.googleApiKeyHelper}</p>
               </div>
 
               <!-- App Preferences: Language & Theme -->
@@ -1326,7 +1327,7 @@
             <!-- Saved Routes & Ride Logs -->
             <section class="settings-section">
               <div class="section-heading">
-                <span class="section-kicker">Saved Routes &amp; Ride Logs</span>
+                <span class="section-kicker">{$t.settings.savedRoutesAndLogs}</span>
                 <div class="segmented-row compact-seg">
                   <button
                     type="button"
@@ -1334,7 +1335,7 @@
                     class:selected={routesSubTab === 'saved'}
                     on:click={() => (routesSubTab = 'saved')}
                   >
-                    Saved ({$cachedRoutes.length})
+                    {$t.settings.savedTab} ({$cachedRoutes.length})
                   </button>
                   <button
                     type="button"
@@ -1342,7 +1343,7 @@
                     class:selected={routesSubTab === 'logs'}
                     on:click={() => (routesSubTab = 'logs')}
                   >
-                    Ride Logs ({$cachedRideLogs.length + ($breadcrumbs.length >= 2 ? 1 : 0)})
+                    {$t.settings.rideLogsTab} ({$cachedRideLogs.length + ($breadcrumbs.length >= 2 ? 1 : 0)})
                   </button>
                 </div>
               </div>
@@ -1370,7 +1371,7 @@
                         <div class="list-row-info">
                           <span class="list-row-title">{route.name}</span>
                           <span class="list-row-meta">
-                            {formatDistance(route.distanceMeters)} · {Math.round(route.durationSeconds / 60)} min · {formatDate(route.savedAt)}
+                            {formatDistance(route.distanceMeters)} · {Math.round(route.durationSeconds / 60)} {$t.trip.minUnit} · {formatDate(route.savedAt)}
                           </span>
                         </div>
 
@@ -1386,16 +1387,16 @@
                             type="button"
                             class="m3-btn m3-btn-outlined btn-xs"
                             on:click={(e) => handleSyncRouteToHud(route, e)}
-                            title="Sync to HUD"
+                            title={$t.settings.syncToHud}
                           >
-                            {uploadingRouteId === route.id ? `${uploadProgress}%` : 'Sync HUD'}
+                            {uploadingRouteId === route.id ? `${uploadProgress}%` : $t.settings.syncHud}
                           </button>
                           <button
                             type="button"
                             class="icon-action-btn"
                             on:click={(e) => handleExportRouteGpx(route, e)}
-                            title="Export GPX"
-                            aria-label="Export GPX"
+                            title={$t.trip.exportGpx}
+                            aria-label={$t.trip.exportGpx}
                           >
                             <span class="material-symbols-outlined">file_download</span>
                           </button>
@@ -1415,7 +1416,7 @@
                 {/if}
               {:else}
                 <div class="action-row" style="justify-content: space-between; align-items: center;">
-                  <span class="control-hint">ESP32 flash ride logs &amp; active live GPS trail</span>
+                  <span class="control-hint">{$t.settings.rideLogsDesc}</span>
                   <button
                     type="button"
                     class="m3-btn m3-btn-tonal btn-xs"
@@ -1425,7 +1426,7 @@
                     <span class="material-symbols-outlined" style="font-size: 16px;">
                       {isFetchingLogs ? 'sync' : 'download_for_offline'}
                     </span>
-                    <span>{isFetchingLogs ? 'Syncing...' : 'Sync from HUD'}</span>
+                    <span>{isFetchingLogs ? $t.settings.syncing : $t.settings.syncFromHud}</span>
                   </button>
                 </div>
 
@@ -1436,18 +1437,18 @@
                 {#if $breadcrumbs.length >= 2}
                   <div class="list-row active-trail-row">
                     <div class="list-row-info">
-                      <span class="list-row-title">Active Live Session Trail</span>
-                      <span class="list-row-meta">{$breadcrumbs.length} GPS coordinates captured</span>
+                      <span class="list-row-title">{$t.settings.activeLiveTrail}</span>
+                      <span class="list-row-meta">{$breadcrumbs.length} {$t.settings.gpsCoordsCaptured}</span>
                     </div>
                     <button type="button" class="m3-btn m3-btn-filled btn-xs" on:click={handleExportRecordedTrail}>
                       <span class="material-symbols-outlined" style="font-size: 15px;">file_download</span>
-                      <span>Export GPX</span>
+                      <span>{$t.trip.exportGpx}</span>
                     </button>
                   </div>
                 {/if}
 
                 {#if $cachedRideLogs.length === 0 && $breadcrumbs.length < 2}
-                  <p class="empty-hint">No recorded ride logs yet.</p>
+                  <p class="empty-hint">{$t.settings.noRideLogs}</p>
                 {:else if $cachedRideLogs.length > 0}
                   <div class="item-list">
                     {#each $cachedRideLogs as log (log.id)}
@@ -1455,7 +1456,7 @@
                         <div class="list-row-info">
                           <span class="list-row-title">{log.filename}</span>
                           <span class="list-row-meta">
-                            {formatDistance(log.totalDistanceMeters)} · {log.pointCount} pts · {formatDate(log.startTimestamp * 1000)}
+                            {formatDistance(log.totalDistanceMeters)} · {log.pointCount} {$t.settings.pointsUnit} · {formatDate(log.startTimestamp * 1000)}
                           </span>
                         </div>
                         <div class="list-row-actions">
@@ -1465,14 +1466,14 @@
                               class="m3-btn m3-btn-tonal btn-xs"
                               on:click={() => handleLoadRideLog(log)}
                             >
-                              View
+                              {$t.settings.viewLog}
                             </button>
                             <button
                               type="button"
                               class="icon-action-btn"
                               on:click={(e) => handleExportLogGpx(log, e)}
-                              title="Export Log GPX"
-                              aria-label="Export Log GPX"
+                              title={$t.settings.exportLogGpx}
+                              aria-label={$t.settings.exportLogGpx}
                             >
                               <span class="material-symbols-outlined">file_download</span>
                             </button>
@@ -1481,8 +1482,8 @@
                             type="button"
                             class="icon-action-btn delete-icon-btn"
                             on:click={(e) => handleDeleteRideLog(log.id, e)}
-                            title="Delete Log"
-                            aria-label="Delete Log"
+                            title={$t.settings.deleteLog}
+                            aria-label={$t.settings.deleteLog}
                           >
                             <span class="material-symbols-outlined">delete</span>
                           </button>
@@ -1497,7 +1498,7 @@
             <!-- Offline Maps -->
             <section class="settings-section">
               <div class="section-heading">
-                <span class="section-kicker">Offline Maps</span>
+                <span class="section-kicker">{$t.offlineMaps.offlineMapsSection}</span>
                 <span class="opfs-status-pill" class:persisted={$packState.storagePersisted}>
                   {$packState.storagePersisted
                     ? $t.offlineMaps.opfsPersisted
@@ -1517,7 +1518,7 @@
               {#if $packState.isDownloading}
                 <div class="ota-progress-box">
                   <div class="progress-meta">
-                    <span>{$packState.downloadLabel || 'Working...'}</span>
+                    <span>{$packState.downloadLabel || $t.settings.working}</span>
                     <span>{$packState.downloadProgress}%</span>
                   </div>
                   <div class="progress-track">
