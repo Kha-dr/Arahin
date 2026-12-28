@@ -15,21 +15,30 @@
     resetTripStats,
     deviceBattery,
     activeAccuVoltage,
-    breadcrumbs
+    breadcrumbs,
+    recoveryState,
+    isCompassRecoveryActive
   } from '../stores/spatialStore';
   import { NAVIGATION_CONFIG } from '../config/navigationConfig';
   import { HUD_COLOR_PALETTES, type HudColorTheme, type ManeuverType, type RouteStep } from '../engine/types';
   import { GeoMath } from '../engine/GeoMath';
   import { t } from '../stores/localeStore';
   import { recordCanvasDraw } from '../services/LabMetricsStore';
+  import { bleService } from '../services/BleService';
 
   export let isDummyPreview: boolean = false;
+  export let compact: boolean = false;
+  export let maxSize: number = 280;
+
+  const bleMetrics = bleService.metrics;
+  $: isBoardConnected = $bleMetrics.status === 'connected';
 
   let touchStartY = 0;
   let touchStartX = 0;
   let lastTapTime = 0;
 
   function handleTouchStart(e: TouchEvent) {
+    if (isBoardConnected) return;
     if (e.touches.length === 1) {
       touchStartX = e.touches[0].clientX;
       touchStartY = e.touches[0].clientY;
@@ -37,6 +46,7 @@
   }
 
   function handleTouchEnd(e: TouchEvent) {
+    if (isBoardConnected) return;
     if (e.changedTouches.length === 1) {
       const deltaX = e.changedTouches[0].clientX - touchStartX;
       const deltaY = e.changedTouches[0].clientY - touchStartY;
@@ -315,7 +325,7 @@
     const configH = Math.max(32, Number(isCube ? config.height : config.diameter) || 240);
 
     // Calculate responsive preview display box respecting real aspect ratio
-    const maxBoxSize = 280;
+    const maxBoxSize = Math.max(120, Number(maxSize) || 280);
     let displayW = maxBoxSize;
     let displayH = maxBoxSize;
 
@@ -731,6 +741,10 @@
 
     const routePoints = buildRoutePoints();
     const hasRoute = routePoints.length >= 2;
+    const rec = $recoveryState;
+    const isCompassRecovery = !isDummyPreview && isCompassRecoveryActive(rec) && Boolean(rec.targetPoint);
+    const isCompassView = config.navigationMode === 'compass' || isCompassRecovery;
+    const compassTarget = isCompassRecovery ? rec.targetPoint : $currentRoute?.destination;
     const horizonFadeBand = Math.max(1, (displayH - horizonY) * 0.16);
     const tailStart = riderY + displayH * 0.12;
     const tailEnd = Math.min(displayH, riderY + displayH * 0.30);
@@ -743,7 +757,7 @@
     };
 
     // 3. Ghost Road Branches: Crossroads (Solid, Outline, or Dashes)
-    if (config.navigationMode !== 'compass' && config.showGhostRoads !== false) {
+    if (!isCompassView && config.showGhostRoads !== false) {
       const ghostStyle = config.ghostRoadStyle || 'solid';
 
       if (isDummyPreview) {
@@ -1061,9 +1075,9 @@
       ctx.restore();
     }
 
-    // 3.8. Off-Road Direct Waypoint Line of Sight Vector (Compass Mode)
-    if (config.navigationMode === 'compass' && $currentRoute && $currentRoute.destination && $telemetry.currentLocation) {
-      const dest = $currentRoute.destination;
+    // 3.8. Off-Road Direct Waypoint Line of Sight Vector (Compass Mode & Compass Recovery)
+    if (isCompassView && compassTarget && $telemetry.currentLocation) {
+      const dest = compassTarget;
       if (dest.lat !== 0) {
         const targetBearing = GeoMath.calculateBearing($telemetry.currentLocation, dest);
         const targetDistM = GeoMath.calculateDistance($telemetry.currentLocation, dest);
@@ -1192,7 +1206,7 @@
     }
 
     // 4. Main Route Vector: Perspective Tapered Segments in 3D or Single-Pass Path in 2D
-    if (config.navigationMode !== 'compass' && hasRoute && Number.isFinite(radius) && radius > 0) {
+    if (!isCompassView && hasRoute && Number.isFinite(radius) && radius > 0) {
       const palette = activeThemePalette;
 
       const gradCenterY = isPerspective3D ? riderY : centerY;
@@ -1389,8 +1403,8 @@
         ctx.textBaseline = 'middle';
 
         const compassTargetBearing =
-          config.navigationMode === 'compass' && $currentRoute?.destination && $currentRoute.destination.lat !== 0 && $telemetry.currentLocation
-            ? GeoMath.calculateBearing($telemetry.currentLocation, $currentRoute.destination)
+          isCompassView && compassTarget && compassTarget.lat !== 0 && $telemetry.currentLocation
+            ? GeoMath.calculateBearing($telemetry.currentLocation, compassTarget)
             : null;
 
         for (const { deg, label } of cardinals) {
@@ -1417,8 +1431,8 @@
         }
       } else {
         const compassTargetBearing =
-          config.navigationMode === 'compass' && $currentRoute?.destination && $currentRoute.destination.lat !== 0 && $telemetry.currentLocation
-            ? GeoMath.calculateBearing($telemetry.currentLocation, $currentRoute.destination)
+          isCompassView && compassTarget && compassTarget.lat !== 0 && $telemetry.currentLocation
+            ? GeoMath.calculateBearing($telemetry.currentLocation, compassTarget)
             : null;
         const cardinalLabels: Record<number, string> = { 0: 'N', 90: 'E', 180: 'S', 270: 'W' };
         ctx.textAlign = 'center';
@@ -1457,9 +1471,9 @@
       ctx.restore();
     }
 
-    // 5.5. Outer Perimeter Compass Waypoint Pointer (ONLY in Compass / Off-Road Mode)
-    if (config.navigationMode === 'compass' && $currentRoute && $currentRoute.destination && $telemetry.currentLocation) {
-      const dest = $currentRoute.destination;
+    // 5.5. Outer Perimeter Compass Waypoint Pointer (Compass Mode & Compass Recovery)
+    if (isCompassView && compassTarget && $telemetry.currentLocation) {
+      const dest = compassTarget;
       if (dest && dest.lat !== 0) {
         const targetBearing = GeoMath.calculateBearing($telemetry.currentLocation, dest);
         const relDeg = (targetBearing - ($telemetry.heading || 0) + 360) % 360;
@@ -1487,7 +1501,7 @@
     const vehicleY = is3D ? riderY : centerY;
     if (isPerspective3D && !isLookAheadActive) {
       let targetBank = 0;
-      if (config.navigationMode !== 'compass' && routePoints.length >= 2) {
+      if (!isCompassView && routePoints.length >= 2) {
         const aheadThreshold = riderY - 8;
         for (let i = 1; i < routePoints.length; i++) {
           if (routePoints[i].y < aheadThreshold) {
@@ -1622,7 +1636,7 @@
     }
   });
 
-  $: if ($spatialResult || $hudConfig || $telemetry || $currentRoute || $breadcrumbs || isDummyPreview) {
+  $: if ($spatialResult || $hudConfig || $telemetry || $currentRoute || $breadcrumbs || $recoveryState || isDummyPreview || maxSize) {
     scheduleRender();
   }
 
@@ -1648,83 +1662,69 @@
   $: activePalette = HUD_COLOR_PALETTES[$hudConfig.colorTheme || 'white'] || HUD_COLOR_PALETTES.white;
 </script>
 
-<div class="m3-hud-card" style="--hud-accent: {activePalette.accent};">
-  <div class="m3-card-header">
-    <div class="header-top-row">
-      <div class="header-left">
-        <span class="m3-card-title">
-          {$hudConfig.dashboardMode === 'options'
-            ? 'ESP32 Options Screen'
-            : ($hudConfig.dashboardMode === 'bike_computer'
-              ? 'Standby Bike Computer'
-              : ($hudConfig.navigationMode === 'compass' ? 'Off-Road Compass' : (isDummyPreview ? $t.hud.opticsPreview : $t.hud.vectorPreview)))}
-        </span>
-        {#if $hudConfig.dashboardMode === 'options'}
-          <span class="ghost-badge options-mode-badge">OPTIONS</span>
-        {:else if $hudConfig.dashboardMode === 'bike_computer'}
-          <span class="ghost-badge dashboard-badge">DASHBOARD</span>
-        {:else if $hudConfig.navigationMode === 'compass'}
-          <span class="ghost-badge compass-mode-badge">OFF-ROAD</span>
-        {:else if $hudConfig.showGhostRoads}
-          <span class="ghost-badge">
-            {#if isDummyPreview}
-              {$t.hud.demoCrossroads}
-            {:else if $spatialResult.ghostBranches && $spatialResult.ghostBranches.length > 0}
-              {$spatialResult.ghostBranches.length} {$t.hud.crossroads}
-            {:else}
-              {$t.hud.intersectionsOn}
-            {/if}
+<div class="m3-hud-card" class:compact style="--hud-accent: {activePalette.accent};">
+  {#if !compact}
+    <div class="m3-card-header">
+      <div class="header-top-row">
+        <div class="header-left">
+          <span class="m3-card-title">
+            {$hudConfig.dashboardMode === 'options'
+              ? 'ESP32 Options Screen'
+              : ($hudConfig.dashboardMode === 'bike_computer'
+                ? 'Standby Bike Computer'
+                : ($hudConfig.navigationMode === 'compass' ? 'Off-Road Compass' : (isDummyPreview ? $t.hud.opticsPreview : $t.hud.vectorPreview)))}
           </span>
-        {/if}
+        </div>
+
+        <!-- Quick Dashboard / Carousel Toggle Button aligned with HUD Title -->
+        <button
+          class="m3-icon-button bike-comp-btn {$hudConfig.dashboardMode === 'bike_computer' || $hudConfig.dashboardMode === 'options' ? 'active-dash-btn' : ''}"
+          on:click={() => hudConfig.update((c) => {
+            let next = 'hud';
+            if (c.dashboardMode === 'hud' || !c.dashboardMode) next = 'bike_computer';
+            else if (c.dashboardMode === 'bike_computer') next = 'options';
+            else if (c.dashboardMode === 'options') next = 'hud';
+            return { ...c, dashboardMode: next as any };
+          })}
+          title={$hudConfig.dashboardMode === 'options' ? 'Switch to Navigation HUD' : ($hudConfig.dashboardMode === 'bike_computer' ? 'Switch to Options Screen' : 'Switch to Bike Computer')}
+        >
+          <span class="material-symbols-outlined live-icon">
+            {$hudConfig.dashboardMode === 'options' ? 'tune' : ($hudConfig.dashboardMode === 'bike_computer' ? 'speed' : 'navigation')}
+          </span>
+        </button>
       </div>
 
-      <!-- Quick Dashboard / Carousel Toggle Button aligned with HUD Title -->
-      <button
-        class="m3-icon-button bike-comp-btn {$hudConfig.dashboardMode === 'bike_computer' || $hudConfig.dashboardMode === 'options' ? 'active-dash-btn' : ''}"
-        on:click={() => hudConfig.update((c) => {
-          let next = 'hud';
-          if (c.dashboardMode === 'hud' || !c.dashboardMode) next = 'bike_computer';
-          else if (c.dashboardMode === 'bike_computer') next = 'options';
-          else if (c.dashboardMode === 'options') next = 'hud';
-          return { ...c, dashboardMode: next as any };
-        })}
-        title={$hudConfig.dashboardMode === 'options' ? 'Switch to Navigation HUD' : ($hudConfig.dashboardMode === 'bike_computer' ? 'Switch to Options Screen' : 'Switch to Bike Computer')}
-      >
-        <span class="material-symbols-outlined live-icon">
-          {$hudConfig.dashboardMode === 'options' ? 'tune' : ($hudConfig.dashboardMode === 'bike_computer' ? 'speed' : 'navigation')}
-        </span>
-      </button>
+      <!-- Route Mode vs Off-Road Compass Mode Toggle Pill -->
+      <div class="mode-toggle-group">
+        <button
+          type="button"
+          class="mode-btn {$hudConfig.navigationMode !== 'compass' ? 'active' : ''}"
+          on:click={() => hudConfig.update((c) => ({ ...c, navigationMode: 'route', dashboardMode: 'hud' }))}
+          title="Turn-by-Turn Route Navigation"
+        >
+          <span class="material-symbols-outlined mode-icon">alt_route</span>
+          <span>Route</span>
+        </button>
+        <button
+          type="button"
+          class="mode-btn {$hudConfig.navigationMode === 'compass' ? 'active' : ''}"
+          on:click={() => hudConfig.update((c) => ({ ...c, navigationMode: 'compass', dashboardMode: 'hud' }))}
+          title="Off-Road Waypoint Compass"
+        >
+          <span class="material-symbols-outlined mode-icon">explore</span>
+          <span>Compass</span>
+        </button>
+      </div>
     </div>
-    
-    <!-- Route Mode vs Off-Road Compass Mode Toggle Pill (A bit larger & full row) -->
-    <div class="mode-toggle-group">
-      <button
-        type="button"
-        class="mode-btn {$hudConfig.navigationMode !== 'compass' ? 'active' : ''}"
-        on:click={() => hudConfig.update((c) => ({ ...c, navigationMode: 'route', dashboardMode: 'hud' }))}
-        title="Turn-by-Turn Route Navigation"
-      >
-        <span class="material-symbols-outlined mode-icon">alt_route</span>
-        <span>Route</span>
-      </button>
-      <button
-        type="button"
-        class="mode-btn {$hudConfig.navigationMode === 'compass' ? 'active' : ''}"
-        on:click={() => hudConfig.update((c) => ({ ...c, navigationMode: 'compass', dashboardMode: 'hud' }))}
-        title="Off-Road Waypoint Compass"
-      >
-        <span class="material-symbols-outlined mode-icon">explore</span>
-        <span>Compass</span>
-      </button>
-    </div>
-  </div>
+  {/if}
 
   <!-- svelte-ignore a11y-no-static-element-interactions -->
   <div
     class="canvas-frame {$hudConfig.shape === 'circle' ? 'circle-frame' : 'cube-frame'}"
     class:look-ahead-glow={$isLookAheadMode || $lookAheadOffset > 0}
-    on:dblclick={toggleLookAheadMode}
-    on:wheel={(e) => { e.preventDefault(); stepLookAhead(e.deltaY < 0); }}
+    class:input-disabled={isBoardConnected}
+    on:dblclick={() => { if (!isBoardConnected) toggleLookAheadMode(); }}
+    on:wheel={(e) => { if (isBoardConnected) return; e.preventDefault(); stepLookAhead(e.deltaY < 0); }}
     on:touchstart={handleTouchStart}
     on:touchend={handleTouchEnd}
   >
@@ -1735,8 +1735,9 @@
       <button
         class="look-ahead-badge"
         style="--la-color: {activePalette.lookAheadColor};"
-        on:click={resetLookAhead}
-        title="Double-Tap to Exit Look-Ahead"
+        disabled={isBoardConnected}
+        on:click={() => { if (!isBoardConnected) resetLookAhead(); }}
+        title={isBoardConnected ? 'Controlled by Kilas Arahin board' : 'Double-Tap to Exit Look-Ahead'}
       >
         <span class="look-ahead-dot"></span>
         <span>LOOK AHEAD{$lookAheadOffset > 0 ? ` +${$lookAheadOffset}m` : ''}</span>
@@ -1745,15 +1746,18 @@
 
     <!-- Unified Single Parent Container [roadname \n arrow] matching ESP32 bottom dock 1:1 -->
     {#if $hudConfig.dashboardMode !== 'bike_computer' && $hudConfig.dashboardMode !== 'options'}
-      {#if $hudConfig.navigationMode === 'compass'}
-        {@const hasTarget = Boolean($currentRoute && $currentRoute.destination && $currentRoute.destination.lat !== 0 && $telemetry.currentLocation)}
-        {@const targetDist = hasTarget ? GeoMath.calculateDistance($telemetry.currentLocation!, $currentRoute!.destination) : 0}
+      {@const isCompassRec = !isDummyPreview && isCompassRecoveryActive($recoveryState) && Boolean($recoveryState.targetPoint)}
+      {#if $hudConfig.navigationMode === 'compass' || isCompassRec}
+        {@const compassDockTarget = isCompassRec ? $recoveryState.targetPoint : $currentRoute?.destination}
+        {@const compassDockLabel = isCompassRec ? $recoveryState.targetLabel : (($currentRoute && $currentRoute.destinationName) || 'OFF-ROAD WAYPOINT')}
+        {@const hasTarget = Boolean(compassDockTarget && compassDockTarget.lat !== 0 && $telemetry.currentLocation)}
+        {@const targetDist = hasTarget ? GeoMath.calculateDistance($telemetry.currentLocation!, compassDockTarget!) : 0}
         <div
           class="hud-tbt-container"
           style="--tbt-min-height: {$hudConfig.tbtHeightPercent || 20}%; --tbt-font-size: {$hudConfig.tbtFontSize || 10}px; --tbt-opacity: {$hudConfig.tbtOpacity ?? 0.95}; --hud-accent: #00e676; --hud-route-color: #00e676;"
         >
-          <div class="hud-tbt-road" title={($currentRoute && $currentRoute.destinationName) || 'OFF-ROAD WAYPOINT'}>
-            {($currentRoute && $currentRoute.destinationName) || 'OFF-ROAD WAYPOINT'}
+          <div class="hud-tbt-road" title={compassDockLabel}>
+            {compassDockLabel}
           </div>
           <div class="hud-tbt-maneuver-row">
             <span class="hud-tbt-dist" style="color: #00e676;">
@@ -1808,63 +1812,65 @@
     {/if}
   </div>
 
-  <div class="m3-chip-row">
-    {#if $hudConfig.dashboardMode === 'options'}
-      <span class="m3-assist-chip">
-        <span class="material-symbols-outlined chip-icon">light_mode</span>
-        Brightness: {$hudConfig.brightness || 100}%
-      </span>
-      <span class="m3-assist-chip">
-        <span class="material-symbols-outlined chip-icon">info</span>
-        Firmware: v1.1.3
-      </span>
-      <button class="m3-assist-chip" on:click={() => hudConfig.update((c) => ({ ...c, dashboardMode: 'hud' }))}>
-        <span class="material-symbols-outlined chip-icon">arrow_back</span>
-        Return to HUD
-      </button>
-    {:else if $hudConfig.dashboardMode === 'bike_computer'}
-      <button class="m3-assist-chip reset-trip-chip" on:click={resetTripStats} title="Reset Trip Odometer">
-        <span class="material-symbols-outlined chip-icon">restart_alt</span>
-        Reset Trip
-      </button>
-      <span class="m3-assist-chip trip-chip">
-        <span class="material-symbols-outlined chip-icon">timer</span>
-        {formatElapsed($tripStats.elapsedTimeSeconds)}
-      </span>
-      <span class="m3-assist-chip maxspd-chip">
-        <span class="material-symbols-outlined chip-icon">speed</span>
-        Max: {$tripStats.maxSpeedKmh} km/h
-      </span>
-    {:else}
-      <span class="m3-assist-chip shape-chip">
-        <span class="material-symbols-outlined chip-icon">
-          {$hudConfig.shape === 'circle' ? 'radio_button_unchecked' : 'crop_square'}
+  {#if !compact || $hudConfig.dashboardMode === 'bike_computer' || $hudConfig.dashboardMode === 'options'}
+    <div class="m3-chip-row">
+      {#if $hudConfig.dashboardMode === 'options'}
+        <span class="m3-assist-chip">
+          <span class="material-symbols-outlined chip-icon">light_mode</span>
+          Brightness: {$hudConfig.brightness || 100}%
         </span>
-        {$hudConfig.shape === 'circle' ? $t.hud.shapeCircle : $t.hud.shapeCube}
-        {$hudConfig.shape === 'cube'
-          ? `${$hudConfig.width || 240}×${$hudConfig.height || 240}`
-          : `Ø${$hudConfig.diameter || 240}`}
-      </span>
-      <span class="m3-assist-chip scale-chip">
-        <span class="material-symbols-outlined chip-icon">zoom_in</span>
-        {($hudConfig.scaleFactor || 2.0).toFixed(1)} {$t.hud.pxMeter}
-      </span>
-      <span class="m3-assist-chip width-chip">
-        <span class="material-symbols-outlined chip-icon">straighten</span>
-        {($hudConfig.roadWidthMeters || 5.0).toFixed(1)}m ({Math.round(
-          ($hudConfig.roadWidthMeters || 5.0) * ($hudConfig.scaleFactor || 2.0)
-        )}px)
-      </span>
-      <span class="m3-assist-chip arrow-chip">
-        <span class="material-symbols-outlined chip-icon">navigation</span>
-        {$hudConfig.arrowSize || 14}px {$t.hud.arrow}
-      </span>
-      <span class="m3-assist-chip nodes-chip">
-        <span class="material-symbols-outlined chip-icon">alt_route</span>
-        {isDummyPreview ? $t.hud.demoCrossroads.toLowerCase() : `${($spatialResult.ghostBranches || []).length} ${$t.hud.crossStreets}`}
-      </span>
-    {/if}
-  </div>
+        <span class="m3-assist-chip">
+          <span class="material-symbols-outlined chip-icon">info</span>
+          Firmware: v1.1.3
+        </span>
+        <button class="m3-assist-chip" on:click={() => hudConfig.update((c) => ({ ...c, dashboardMode: 'hud' }))}>
+          <span class="material-symbols-outlined chip-icon">arrow_back</span>
+          Return to HUD
+        </button>
+      {:else if $hudConfig.dashboardMode === 'bike_computer'}
+        <button class="m3-assist-chip reset-trip-chip" on:click={resetTripStats} title="Reset Trip Odometer">
+          <span class="material-symbols-outlined chip-icon">restart_alt</span>
+          Reset Trip
+        </button>
+        <span class="m3-assist-chip trip-chip">
+          <span class="material-symbols-outlined chip-icon">timer</span>
+          {formatElapsed($tripStats.elapsedTimeSeconds)}
+        </span>
+        <span class="m3-assist-chip maxspd-chip">
+          <span class="material-symbols-outlined chip-icon">speed</span>
+          Max: {$tripStats.maxSpeedKmh} km/h
+        </span>
+      {:else}
+        <span class="m3-assist-chip shape-chip">
+          <span class="material-symbols-outlined chip-icon">
+            {$hudConfig.shape === 'circle' ? 'radio_button_unchecked' : 'crop_square'}
+          </span>
+          {$hudConfig.shape === 'circle' ? $t.hud.shapeCircle : $t.hud.shapeCube}
+          {$hudConfig.shape === 'cube'
+            ? `${$hudConfig.width || 240}×${$hudConfig.height || 240}`
+            : `Ø${$hudConfig.diameter || 240}`}
+        </span>
+        <span class="m3-assist-chip scale-chip">
+          <span class="material-symbols-outlined chip-icon">zoom_in</span>
+          {($hudConfig.scaleFactor || 2.0).toFixed(1)} {$t.hud.pxMeter}
+        </span>
+        <span class="m3-assist-chip width-chip">
+          <span class="material-symbols-outlined chip-icon">straighten</span>
+          {($hudConfig.roadWidthMeters || 5.0).toFixed(1)}m ({Math.round(
+            ($hudConfig.roadWidthMeters || 5.0) * ($hudConfig.scaleFactor || 2.0)
+          )}px)
+        </span>
+        <span class="m3-assist-chip arrow-chip">
+          <span class="material-symbols-outlined chip-icon">navigation</span>
+          {$hudConfig.arrowSize || 14}px {$t.hud.arrow}
+        </span>
+        <span class="m3-assist-chip nodes-chip">
+          <span class="material-symbols-outlined chip-icon">alt_route</span>
+          {isDummyPreview ? $t.hud.demoCrossroads.toLowerCase() : `${($spatialResult.ghostBranches || []).length} ${$t.hud.crossStreets}`}
+        </span>
+      {/if}
+    </div>
+  {/if}
 </div>
 
 <style>
@@ -1880,6 +1886,15 @@
     box-shadow: var(--md-elevation-1);
     position: relative;
     overflow: hidden;
+  }
+
+  .m3-hud-card.compact {
+    background: transparent;
+    border: none;
+    border-radius: 0;
+    padding: 0;
+    gap: 8px;
+    box-shadow: none;
   }
 
   .m3-card-header {
@@ -1967,29 +1982,6 @@
     overflow: hidden;
     text-overflow: ellipsis;
     line-height: 1.2;
-  }
-
-  .ghost-badge {
-    background: rgba(148, 163, 184, 0.2);
-    color: #94a3b8;
-    font-family: var(--md-sys-typescale-font-mono);
-    font-size: 9px;
-    font-weight: 700;
-    padding: 2px 6px;
-    border-radius: var(--md-shape-corner-extra-small);
-    line-height: 1.3;
-    display: inline-block;
-    white-space: nowrap;
-  }
-
-  .dashboard-badge {
-    background: rgba(56, 189, 248, 0.2);
-    color: #38bdf8;
-  }
-
-  .compass-mode-badge {
-    background: rgba(0, 230, 118, 0.2);
-    color: #00e676;
   }
 
   .reset-trip-chip {

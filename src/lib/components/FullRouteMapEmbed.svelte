@@ -19,8 +19,11 @@
   import 'maplibre-gl/dist/maplibre-gl.css';
   import { PMTiles } from 'pmtiles';
   import type { StyleSpecification, LayerSpecification } from 'maplibre-gl';
+  import type { RouteInfo, LatLng } from '../engine/types';
   import {
     currentRoute,
+    isJourneyActive,
+    recoveryState,
     telemetry,
     getDeviceGpsLocation,
     breadcrumbs,
@@ -28,14 +31,21 @@
     appendRouteStop,
     addViaRouteStop,
     removeRouteStop,
-    hudConfig
+    hudConfig,
+    customOrigin,
+    setCustomOrigin,
+    clearCustomOrigin
   } from '../stores/spatialStore';
   import { offlineMapPackService, OpfsPmtilesSource } from '../services/OfflineMapPackService';
   import { appTheme } from '../stores/themeStore';
   import { t } from '../stores/localeStore';
 
+  export let fullBleed: boolean = false;
+
   const packState = offlineMapPackService.state;
 
+  let mapViewportWrapper: HTMLDivElement;
+  let mapResizeObserver: ResizeObserver | null = null;
   let mapContainer: HTMLDivElement;
   let maplibreContainer: HTMLDivElement;
   let map: L.Map | null = null;
@@ -47,6 +57,7 @@
   let tileLayer: L.TileLayer | null = null;
   let routePolyline: L.Polyline | null = null;
   let casingPolyline: L.Polyline | null = null;
+  let approachPolyline: L.Polyline | null = null;
   let breadcrumbsPolyline: L.Polyline | null = null;
   let originMarker: L.Marker | null = null;
   let destMarker: L.Marker | null = null;
@@ -54,11 +65,21 @@
   let vehicleMarker: L.Marker | null = null;
   let mlMarkers: maplibregl.Marker[] = [];
   let mlPopup: maplibregl.Popup | null = null;
-  let isFollowVehicle = true;
+  let isFollowVehicle = false;
+  let hasUserMovedMap = false;
+  let prevJourneyActive = false;
+  let prevRoute: RouteInfo | null = null;
+  let shouldFitNewRoute = false;
   let isQueryingGps = false;
   let lastPanMs = 0;
   let lastVehicleUpdateMs = 0;
   const VEHICLE_THROTTLE_MS = 150;
+  let lastApproachRouteRef: RouteInfo | null = null;
+  let lastApproachMode: string = 'none';
+  let lastApproachUpdateMs = 0;
+  let mlLastApproachRouteRef: RouteInfo | null = null;
+  let mlLastApproachMode: string = 'none';
+  let mlLastApproachUpdateMs = 0;
 
   $: activePmtilesId = $packState.activePmtilesId;
   $: isOfflineVectorMode = !!activePmtilesId;
@@ -145,11 +166,11 @@
       !!($currentRoute && $currentRoute.points && $currentRoute.points.length > 0);
 
     const triggerNewRoute = async () => {
-      const origin = $telemetry.currentLocation || { lat: -6.175392, lng: 106.827153 };
+      const origin = $customOrigin?.location || $telemetry.currentLocation || { lat: -6.175392, lng: 106.827153 };
       await loadRoute(
         origin,
         { lat, lng },
-        'My Location',
+        $customOrigin?.name || 'My Location',
         `Destination (${lat.toFixed(4)}, ${lng.toFixed(4)})`,
         $telemetry.heading
       );
@@ -194,6 +215,17 @@
           $t.map.routeHere,
           'm3-popup-btn-primary-blue',
           triggerNewRoute
+        )
+      );
+      actions.appendChild(
+        createPopupActionButton(
+          'trip_origin',
+          'Set as Start',
+          'm3-popup-btn-outlined-blue',
+          () => {
+            setCustomOrigin({ lat, lng });
+            onClose();
+          }
         )
       );
     }
@@ -295,6 +327,25 @@
     return root;
   }
 
+  function buildCustomOriginPopupContent(name: string, onClose: () => void): HTMLDivElement {
+    const root = buildEndpointPopupContent('A', '#10b981', 'Custom Start', name, onClose);
+    const actions = document.createElement('div');
+    actions.className = 'm3-popup-actions';
+    actions.appendChild(
+      createPopupActionButton(
+        'close',
+        'Clear Start',
+        'm3-popup-btn-tonal-red',
+        () => {
+          clearCustomOrigin();
+          onClose();
+        }
+      )
+    );
+    root.appendChild(actions);
+    return root;
+  }
+
   function createMapLibrePinElement(color: string, label: string): HTMLDivElement {
     const wrapper = document.createElement('div');
     wrapper.className = 'm3-ml-pin-wrapper';
@@ -374,7 +425,19 @@
   function initMap() {
     if (!mapContainer || map) return;
 
+    const initialCenter: [number, number] = $telemetry.currentLocation
+      ? [$telemetry.currentLocation.lat, $telemetry.currentLocation.lng]
+      : $customOrigin?.location
+        ? [$customOrigin.location.lat, $customOrigin.location.lng]
+        : $currentRoute?.points?.length
+          ? [$currentRoute.points[0].lat, $currentRoute.points[0].lng]
+          : $currentRoute?.destination && $currentRoute.destination.lat !== 0
+            ? [$currentRoute.destination.lat, $currentRoute.destination.lng]
+            : [-6.2088, 106.8456];
+
     map = L.map(mapContainer, {
+      center: initialCenter,
+      zoom: 16,
       zoomControl: false,
       attributionControl: false
     });
@@ -386,7 +449,22 @@
       className: isLight ? 'osm-light-tiles' : 'osm-dark-tiles'
     }).addTo(map);
 
-    L.control.zoom({ position: 'bottomright' }).addTo(map);
+    if (!fullBleed) {
+      L.control.zoom({ position: 'bottomright' }).addTo(map);
+    }
+
+    // Disengage auto-follow and respect user's manual pan/zoom immediately
+    map.on('dragstart', () => {
+      isFollowVehicle = false;
+      hasUserMovedMap = true;
+    });
+    mapContainer?.addEventListener(
+      'wheel',
+      () => {
+        hasUserMovedMap = true;
+      },
+      { passive: true }
+    );
 
     // Allow clicking / tapping anywhere on map to drop target pin
     map.on('click', (e: L.LeafletMouseEvent) => {
@@ -402,6 +480,7 @@
     });
 
     updateMapLayers();
+    updateApproachLayer();
   }
 
   function updateMapTheme() {
@@ -549,14 +628,18 @@
           { closeButton: false }
         );
 
-      // Fit bounds nicely with padding
-      if (!isFollowVehicle || !$telemetry.currentLocation) {
-        map.fitBounds(routePolyline.getBounds(), {
-          padding: [35, 35],
-          maxZoom: 16
-        });
-      }
-    } else if ($telemetry.currentLocation) {
+      // Camera auto-fit is handled once on initial route load via shouldFitNewRoute
+      // so interactive waypoint clicks and transport-mode tweaks never hijack the map view.
+    } else if (!$currentRoute && $customOrigin) {
+      originMarker = L.marker([$customOrigin.location.lat, $customOrigin.location.lng], {
+        icon: createCustomIcon('#10b981', 'A')
+      })
+        .addTo(map)
+        .bindPopup(
+          buildCustomOriginPopupContent($customOrigin.name, () => map?.closePopup()),
+          { closeButton: false }
+        );
+    } else if ($telemetry.currentLocation && !prevRoute && !hasUserMovedMap) {
       map.setView([$telemetry.currentLocation.lat, $telemetry.currentLocation.lng], 16);
     }
   }
@@ -582,7 +665,7 @@
       }
     }
 
-    if (isFollowVehicle && map) {
+    if (isFollowVehicle && ($isJourneyActive || $telemetry.isSimulating) && map) {
       const now = Date.now();
       if (now - lastPanMs >= VEHICLE_THROTTLE_MS) {
         lastPanMs = now;
@@ -597,6 +680,10 @@
         map.removeLayer(marker);
       }
       waypointMarkers = [];
+      if (approachPolyline) {
+        map.removeLayer(approachPolyline);
+        approachPolyline = null;
+      }
       map.remove();
       map = null;
       tileLayer = null;
@@ -608,6 +695,9 @@
       vehicleMarker = null;
     }
     lastPanMs = 0;
+    lastApproachRouteRef = null;
+    lastApproachMode = 'none';
+    lastApproachUpdateMs = 0;
   }
 
   function destroyMapLibreMap() {
@@ -627,6 +717,9 @@
     mlActivePackId = null;
     lastPanMs = 0;
     lastVehicleUpdateMs = 0;
+    mlLastApproachRouteRef = null;
+    mlLastApproachMode = 'none';
+    mlLastApproachUpdateMs = 0;
   }
 
   function buildOfflineStyle(
@@ -769,6 +862,18 @@
         }
       },
       {
+        id: 'arahin-approach-line',
+        type: 'line',
+        source: 'arahin-approach',
+        layout: { 'line-cap': 'round', 'line-join': 'round' },
+        paint: {
+          'line-color': '#f59e0b',
+          'line-width': 4,
+          'line-opacity': 0.92,
+          'line-dasharray': [2, 2]
+        }
+      },
+      {
         id: 'arahin-breadcrumbs-line',
         type: 'line',
         source: 'arahin-breadcrumbs',
@@ -810,6 +915,10 @@
           ? { type: 'raster', url: `pmtiles://${pmtilesKey}`, tileSize: 256 }
           : { type: 'vector', url: `pmtiles://${pmtilesKey}` },
         'arahin-route': {
+          type: 'geojson',
+          data: { type: 'FeatureCollection', features: [] }
+        },
+        'arahin-approach': {
           type: 'geojson',
           data: { type: 'FeatureCollection', features: [] }
         },
@@ -896,6 +1005,19 @@
 
     mlMap.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'bottom-right');
 
+    // Disengage auto-follow and respect user's manual pan/zoom immediately
+    mlMap.on('dragstart', () => {
+      isFollowVehicle = false;
+      hasUserMovedMap = true;
+    });
+    maplibreContainer?.addEventListener(
+      'wheel',
+      () => {
+        hasUserMovedMap = true;
+      },
+      { passive: true }
+    );
+
     mlMap.on('click', (e) => {
       if (seq !== mlInitSeq || !mlMap) return;
       if (mlPopup) {
@@ -915,6 +1037,7 @@
       if (seq !== mlInitSeq || !mlMap) return;
       mlLoaded = true;
       updateMapLibreRoute();
+      updateMapLibreApproach();
       updateMapLibreBreadcrumbs();
       updateMapLibreVehicle();
     });
@@ -1021,6 +1144,10 @@
           onClose
         )
       );
+    } else if (!$currentRoute && $customOrigin) {
+      addMapLibreMarker($customOrigin.location.lng, $customOrigin.location.lat, '#10b981', 'A', (onClose) =>
+        buildCustomOriginPopupContent($customOrigin.name, onClose)
+      );
     }
 
     src.setData({
@@ -1040,12 +1167,76 @@
     if (mlMap.getLayer('arahin-route-line')) {
       mlMap.setPaintProperty('arahin-route-line', 'line-color', isCompassMode ? '#00e676' : '#00e5ff');
     }
+  }
 
-    if (coords.length >= 2 && (!isFollowVehicle || !$telemetry.currentLocation)) {
-      const bounds = new maplibregl.LngLatBounds(coords[0], coords[0]);
-      for (const c of coords) bounds.extend(c);
-      mlMap.fitBounds(bounds, { padding: 35, maxZoom: 16 });
+  function getApproachCoords(): LatLng[] {
+    if (($recoveryState.approachRoute?.points?.length ?? 0) >= 2) {
+      return $recoveryState.approachRoute!.points;
     }
+    if ($recoveryState.targetPoint && $telemetry.currentLocation && $recoveryState.mode !== 'none') {
+      return [$telemetry.currentLocation, $recoveryState.targetPoint];
+    }
+    return [];
+  }
+
+  function updateMapLibreApproach() {
+    if (!mlMap || !mlLoaded) return;
+    const mode = $recoveryState.mode;
+    const approachRoute = $recoveryState.approachRoute;
+
+    if (mode === 'none') {
+      if (mlLastApproachMode === 'none') return;
+      const src = mlMap.getSource('arahin-approach') as maplibregl.GeoJSONSource | undefined;
+      if (src) {
+        src.setData({ type: 'FeatureCollection', features: [] });
+      }
+      mlLastApproachMode = 'none';
+      mlLastApproachRouteRef = null;
+      mlLastApproachUpdateMs = 0;
+      return;
+    }
+
+    const isRoadApproach =
+      (mode === 'to_start_road' || mode === 'gpx_rejoin_road') &&
+      (approachRoute?.points?.length ?? 0) >= 2;
+
+    if (isRoadApproach) {
+      if (mlLastApproachMode === mode && mlLastApproachRouteRef === approachRoute) {
+        return;
+      }
+    } else {
+      const now = Date.now();
+      if (mlLastApproachMode === mode && now - mlLastApproachUpdateMs < VEHICLE_THROTTLE_MS) {
+        return;
+      }
+      mlLastApproachUpdateMs = now;
+    }
+
+    const src = mlMap.getSource('arahin-approach') as maplibregl.GeoJSONSource | undefined;
+    if (!src) return;
+
+    const coords: [number, number][] = getApproachCoords().map((p) => [p.lng, p.lat]);
+    if (coords.length < 2) {
+      if (mlLastApproachMode !== 'none') {
+        src.setData({ type: 'FeatureCollection', features: [] });
+      }
+      mlLastApproachMode = 'none';
+      mlLastApproachRouteRef = null;
+      return;
+    }
+
+    src.setData({
+      type: 'FeatureCollection',
+      features: [
+        {
+          type: 'Feature',
+          properties: {},
+          geometry: { type: 'LineString', coordinates: coords }
+        }
+      ]
+    });
+    mlLastApproachMode = mode;
+    mlLastApproachRouteRef = isRoadApproach ? approachRoute : null;
   }
 
   function updateMapLibreBreadcrumbs() {
@@ -1095,13 +1286,14 @@
       }
     }
 
-    if (isFollowVehicle && now - lastPanMs >= VEHICLE_THROTTLE_MS) {
+    if (isFollowVehicle && ($isJourneyActive || $telemetry.isSimulating) && now - lastPanMs >= VEHICLE_THROTTLE_MS) {
       lastPanMs = now;
       mlMap.easeTo({ center: [lng, lat], duration: 250 });
     }
   }
 
-  function fitRoute() {
+  export function fitRoute() {
+    hasUserMovedMap = false;
     if (isOfflineVectorMode && mlMap) {
       if ($currentRoute?.points?.length) {
         const pts = $currentRoute.points;
@@ -1124,17 +1316,26 @@
     }
   }
 
+  export function recenterOnVehicle() {
+    centerOnVehicle();
+  }
+
+  function centerOnVehicle() {
+    if (!$telemetry.currentLocation) return;
+    if (isOfflineVectorMode && mlMap) {
+      mlMap.easeTo({
+        center: [$telemetry.currentLocation.lng, $telemetry.currentLocation.lat],
+        duration: 250
+      });
+    } else if (map) {
+      map.panTo([$telemetry.currentLocation.lat, $telemetry.currentLocation.lng], { animate: true });
+    }
+  }
+
   function toggleFollow() {
     isFollowVehicle = !isFollowVehicle;
-    if (isFollowVehicle && $telemetry.currentLocation) {
-      if (isOfflineVectorMode && mlMap) {
-        mlMap.easeTo({
-          center: [$telemetry.currentLocation.lng, $telemetry.currentLocation.lat],
-          duration: 250
-        });
-      } else if (map) {
-        map.panTo([$telemetry.currentLocation.lat, $telemetry.currentLocation.lng], { animate: true });
-      }
+    if (isFollowVehicle) {
+      centerOnVehicle();
     }
   }
 
@@ -1149,7 +1350,22 @@
     }
   }
 
+  function zoomMap(delta: number) {
+    if (map) {
+      map.setZoom(map.getZoom() + delta);
+    } else if (mlMap) {
+      mlMap.zoomTo(mlMap.getZoom() + delta);
+    }
+  }
+
   onMount(() => {
+    if (typeof ResizeObserver !== 'undefined' && mapViewportWrapper) {
+      mapResizeObserver = new ResizeObserver(() => {
+        map?.invalidateSize({ animate: false });
+        mlMap?.resize();
+      });
+      mapResizeObserver.observe(mapViewportWrapper);
+    }
     if (hasGpsLoaded) {
       if (isOfflineVectorMode && activePmtilesId && maplibreContainer) {
         initMapLibre(activePmtilesId);
@@ -1180,6 +1396,77 @@
     }
   }
 
+  function updateApproachLayer() {
+    if (!map) return;
+    const mode = $recoveryState.mode;
+    const approachRoute = $recoveryState.approachRoute;
+
+    if (mode === 'none') {
+      if (!approachPolyline) {
+        lastApproachMode = 'none';
+        lastApproachRouteRef = null;
+        return;
+      }
+      map.removeLayer(approachPolyline);
+      approachPolyline = null;
+      lastApproachMode = 'none';
+      lastApproachRouteRef = null;
+      lastApproachUpdateMs = 0;
+      return;
+    }
+
+    const isRoadApproach =
+      (mode === 'to_start_road' || mode === 'gpx_rejoin_road') &&
+      (approachRoute?.points?.length ?? 0) >= 2;
+
+    if (isRoadApproach) {
+      if (
+        lastApproachMode === mode &&
+        lastApproachRouteRef === approachRoute &&
+        approachPolyline
+      ) {
+        return;
+      }
+    } else {
+      const now = Date.now();
+      if (
+        lastApproachMode === mode &&
+        approachPolyline &&
+        now - lastApproachUpdateMs < VEHICLE_THROTTLE_MS
+      ) {
+        return;
+      }
+      lastApproachUpdateMs = now;
+    }
+
+    const coords = getApproachCoords();
+    if (coords.length < 2) {
+      if (approachPolyline) {
+        map.removeLayer(approachPolyline);
+        approachPolyline = null;
+      }
+      lastApproachMode = 'none';
+      lastApproachRouteRef = null;
+      return;
+    }
+
+    const latLngs = coords.map((p) => [p.lat, p.lng] as [number, number]);
+    if (!approachPolyline) {
+      approachPolyline = L.polyline(latLngs, {
+        color: '#f59e0b',
+        weight: 4,
+        opacity: 0.92,
+        dashArray: '8, 8',
+        lineCap: 'round',
+        lineJoin: 'round'
+      }).addTo(map);
+    } else {
+      approachPolyline.setLatLngs(latLngs);
+    }
+    lastApproachMode = mode;
+    lastApproachRouteRef = isRoadApproach ? approachRoute : null;
+  }
+
   function updateBreadcrumbsLayer() {
     if (!map) return;
     if ($hudConfig.navigationMode !== 'compass' || !$breadcrumbs || $breadcrumbs.length < 2) {
@@ -1207,12 +1494,35 @@
 
   $: navMode = $hudConfig.navigationMode;
 
+  $: {
+    if ($isJourneyActive && !prevJourneyActive) {
+      isFollowVehicle = true;
+      centerOnVehicle();
+    } else if (!$isJourneyActive && prevJourneyActive) {
+      isFollowVehicle = false;
+    }
+    prevJourneyActive = $isJourneyActive;
+  }
+
+  $: if ($currentRoute !== prevRoute) {
+    const hadRoute = prevRoute !== null;
+    prevRoute = $currentRoute;
+    if ($currentRoute && !$isJourneyActive) {
+      isFollowVehicle = false;
+      // Only auto-fit when loading a first route AND the user hasn't manually panned/zoomed.
+      if (!hadRoute && !hasUserMovedMap) {
+        shouldFitNewRoute = true;
+      }
+    }
+  }
+
   $: if (map && $appTheme) {
     updateMapTheme();
   }
 
-  $: if (map && ($currentRoute !== undefined || navMode !== undefined)) {
+  $: if (map && ($currentRoute !== undefined || navMode !== undefined || $customOrigin !== undefined)) {
     updateMapLayers();
+    updateApproachLayer();
   }
 
   $: if (map && $telemetry.currentLocation) {
@@ -1223,7 +1533,15 @@
     updateBreadcrumbsLayer();
   }
 
-  $: if (mlMap && mlLoaded && ($currentRoute !== undefined || navMode !== undefined)) {
+  $: if (map && $recoveryState !== undefined) {
+    updateApproachLayer();
+  }
+
+  $: if (map && $recoveryState.mode !== 'none' && $telemetry.currentLocation !== undefined) {
+    updateApproachLayer();
+  }
+
+  $: if (mlMap && mlLoaded && ($currentRoute !== undefined || navMode !== undefined || $customOrigin !== undefined)) {
     updateMapLibreRoute();
   }
 
@@ -1235,69 +1553,140 @@
     updateMapLibreBreadcrumbs();
   }
 
+  $: if (mlMap && mlLoaded && $recoveryState !== undefined) {
+    updateMapLibreApproach();
+  }
+
+  $: if (mlMap && mlLoaded && $recoveryState.mode !== 'none' && $telemetry.currentLocation !== undefined) {
+    updateMapLibreApproach();
+  }
+
+  $: if (shouldFitNewRoute && (map || (mlMap && mlLoaded))) {
+    shouldFitNewRoute = false;
+    fitRoute();
+  }
+
   onDestroy(() => {
     mlInitSeq++;
+    if (mapResizeObserver) {
+      mapResizeObserver.disconnect();
+      mapResizeObserver = null;
+    }
     destroyLeafletMap();
     destroyMapLibreMap();
   });
 </script>
 
-<div class="m3-embed-map-card">
-  <div class="embed-map-header">
-    <div class="header-left">
-      <span class="material-symbols-outlined map-icon">
-        {$hudConfig.navigationMode === 'compass' ? 'explore' : 'map'}
-      </span>
-      <span class="m3-card-title">
-        {$hudConfig.navigationMode === 'compass' ? 'Tactical Trail & Compass Map' : $t.map.titleOverview}
-      </span>
-      {#if $currentRoute?.waypoints?.length}
-        <span class="stops-count-badge">+{$currentRoute.waypoints.length} {$t.map.stopLabel}</span>
-      {/if}
-      {#if isOfflineVectorMode}
-        <span class="offline-vector-badge">{$t.offlineMaps.offlineVectorBadge}</span>
-      {/if}
-      {#if $telemetry.isSimulating}
-        <span class="sim-pulse-badge">{$t.map.simLive}</span>
-      {:else if !hasGpsLoaded}
-        <span class="gps-waiting-badge">{$t.map.waitingGps}</span>
-      {/if}
+<div class="m3-embed-map-card" class:full-bleed={fullBleed}>
+  {#if !fullBleed}
+    <div class="embed-map-header">
+      <div class="header-left">
+        <span class="material-symbols-outlined map-icon">
+          {$hudConfig.navigationMode === 'compass' ? 'explore' : 'map'}
+        </span>
+        <span class="m3-card-title">
+          {$hudConfig.navigationMode === 'compass' ? 'Tactical Trail & Compass Map' : $t.map.titleOverview}
+        </span>
+        {#if $currentRoute?.waypoints?.length}
+          <span class="stops-count-badge">+{$currentRoute.waypoints.length} {$t.map.stopLabel}</span>
+        {/if}
+        {#if isOfflineVectorMode}
+          <span class="offline-vector-badge">{$t.offlineMaps.offlineVectorBadge}</span>
+        {/if}
+        {#if $telemetry.isSimulating}
+          <span class="sim-pulse-badge">{$t.map.simLive}</span>
+        {:else if !hasGpsLoaded}
+          <span class="gps-waiting-badge">{$t.map.waitingGps}</span>
+        {/if}
+      </div>
+
+      <div class="header-actions">
+        {#if hasGpsLoaded}
+          <button
+            class="m3-mini-icon-btn {isFollowVehicle ? 'active-follow' : ''}"
+            on:click={toggleFollow}
+            title={isFollowVehicle ? 'Auto-following vehicle' : 'Follow vehicle'}
+          >
+            <span class="material-symbols-outlined">
+              {isFollowVehicle ? 'navigation' : 'near_me'}
+            </span>
+          </button>
+
+          <button
+            class="m3-mini-icon-btn"
+            on:click={fitRoute}
+            title="Fit Full Route / Center Location"
+          >
+            <span class="material-symbols-outlined">fit_screen</span>
+          </button>
+        {/if}
+      </div>
     </div>
+  {/if}
 
-    <div class="header-actions">
-      {#if hasGpsLoaded}
-        <button
-          class="m3-mini-icon-btn {isFollowVehicle ? 'active-follow' : ''}"
-          on:click={toggleFollow}
-          title={isFollowVehicle ? 'Auto-following vehicle' : 'Follow vehicle'}
-        >
-          <span class="material-symbols-outlined">
-            {isFollowVehicle ? 'navigation' : 'near_me'}
-          </span>
-        </button>
-
-        <button
-          class="m3-mini-icon-btn"
-          on:click={fitRoute}
-          title="Fit Full Route / Center Location"
-        >
-          <span class="material-symbols-outlined">fit_screen</span>
-        </button>
-      {/if}
-    </div>
-  </div>
-
-  <div class="map-viewport-wrapper">
+  <div class="map-viewport-wrapper" bind:this={mapViewportWrapper}>
     {#if hasGpsLoaded}
       {#if isOfflineVectorMode}
         <div class="maplibre-embed-container" bind:this={maplibreContainer}></div>
       {:else}
         <div class="leaflet-embed-container" bind:this={mapContainer}></div>
       {/if}
-      {#if !$currentRoute}
+      {#if !$currentRoute && !fullBleed}
         <div class="map-overlay-placeholder">
           <span class="material-symbols-outlined placeholder-icon">near_me</span>
           <span>{$t.app.searchPlaceholder}</span>
+        </div>
+      {/if}
+
+      {#if fullBleed}
+        <div class="floating-map-controls">
+          {#if isOfflineVectorMode}
+            <span class="offline-vector-badge">{$t.offlineMaps.offlineVectorBadge}</span>
+          {/if}
+          {#if $currentRoute?.waypoints?.length}
+            <span class="stops-count-badge">+{$currentRoute.waypoints.length} {$t.map.stopLabel}</span>
+          {/if}
+          {#if $telemetry.isSimulating}
+            <span class="sim-pulse-badge">{$t.map.simLive}</span>
+          {/if}
+          <div class="floating-map-btn-stack">
+            {#if $isJourneyActive || $telemetry.isSimulating}
+              <button
+                class="m3-mini-icon-btn floating-ctrl-btn {isFollowVehicle ? 'active-follow' : ''}"
+                on:click={toggleFollow}
+                title={isFollowVehicle ? 'Auto-following vehicle' : 'Follow vehicle'}
+                aria-label={isFollowVehicle ? 'Auto-following vehicle' : 'Follow vehicle'}
+              >
+                <span class="material-symbols-outlined">
+                  {isFollowVehicle ? 'navigation' : 'near_me'}
+                </span>
+              </button>
+            {/if}
+            <button
+              class="m3-mini-icon-btn floating-ctrl-btn"
+              on:click={fitRoute}
+              title="Fit Full Route / Center Location"
+              aria-label="Fit Full Route / Center Location"
+            >
+              <span class="material-symbols-outlined">fit_screen</span>
+            </button>
+            <button
+              class="m3-mini-icon-btn floating-ctrl-btn"
+              on:click={() => zoomMap(1)}
+              title="Zoom In"
+              aria-label="Zoom In"
+            >
+              <span class="material-symbols-outlined">add</span>
+            </button>
+            <button
+              class="m3-mini-icon-btn floating-ctrl-btn"
+              on:click={() => zoomMap(-1)}
+              title="Zoom Out"
+              aria-label="Zoom Out"
+            >
+              <span class="material-symbols-outlined">remove</span>
+            </button>
+          </div>
         </div>
       {/if}
     {:else}
@@ -1332,6 +1721,65 @@
     box-shadow: var(--md-elevation-1);
     height: 100%;
     min-height: 340px;
+  }
+
+  .m3-embed-map-card.full-bleed {
+    padding: 0;
+    border: none;
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+    gap: 0;
+    min-height: 0;
+    width: 100%;
+    height: 100%;
+  }
+
+  .m3-embed-map-card.full-bleed .map-viewport-wrapper {
+    border: none;
+    border-radius: 0;
+    min-height: 0;
+    height: 100%;
+  }
+
+  .m3-embed-map-card.full-bleed .leaflet-embed-container,
+  .m3-embed-map-card.full-bleed .maplibre-embed-container,
+  .m3-embed-map-card.full-bleed .gps-loading-screen {
+    min-height: 0;
+    height: 100%;
+  }
+
+  .floating-map-controls {
+    position: absolute;
+    bottom: 16px;
+    left: 14px;
+    z-index: 450;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 6px;
+    pointer-events: none;
+  }
+
+  .floating-map-btn-stack {
+    display: flex;
+    flex-direction: row;
+    gap: 6px;
+    pointer-events: auto;
+  }
+
+  .floating-ctrl-btn {
+    width: 36px;
+    height: 36px;
+    background: rgba(19, 19, 20, 0.82);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    box-shadow: var(--md-elevation-2);
+    cursor: pointer;
+  }
+
+  :global(:root[data-theme="light"]) .floating-ctrl-btn {
+    background: rgba(255, 255, 255, 0.88);
   }
 
   .embed-map-header {

@@ -62,18 +62,7 @@
   }
 
   async function copyBinary() {
-    const frame = $hudConfig.bleMode === 'combined'
-      ? $bleCombinedFrame
-      : (() => {
-          const vectorBytes = $bleVectorPacket;
-          const interBytes = $bleIntersectionPacket;
-          const tbtBytes = lastNonEmptyTbtPacket;
-          const combined = new Uint8Array(vectorBytes.length + interBytes.length + tbtBytes.length);
-          combined.set(vectorBytes, 0);
-          combined.set(interBytes, vectorBytes.length);
-          combined.set(tbtBytes, vectorBytes.length + interBytes.length);
-          return combined;
-        })();
+    const frame = $bleCombinedFrame;
 
     const text = viewMode === 'hex' ? toHexString(frame) : toDecString(frame);
     try {
@@ -85,9 +74,7 @@
     }
   }
 
-  $: totalBytes = $hudConfig.bleMode === 'combined'
-    ? $bleCombinedFrame.length
-    : ($bleVectorPacket.length + $bleIntersectionPacket.length + $bleTbtPacket.length);
+  $: totalBytes = $bleCombinedFrame.length;
 
   const OPCODE_NAMES: Record<number, string> = {
     0x01: 'STRAIGHT',
@@ -116,47 +103,33 @@
     parsedValue: string;
   }
 
-  // 1. Live Vector Rows
+  // 1. Live Vector Rows (locked 4-bit relative delta compression)
   $: liveVectorRows = ((): LiveByteRow[] => {
     const bytes = $bleVectorPacket;
     if (!bytes || bytes.length === 0) return [];
     const rows: LiveByteRow[] = [];
 
-    if ($hudConfig.bleCompression) {
-      if (bytes.length >= 2) {
-        rows.push({
-          offset: '[0, 1]',
-          field: 'Anchor Origin (X0, Y0)',
-          rawHex: `0x${bytes[0].toString(16).padStart(2, '0').toUpperCase()} 0x${bytes[1].toString(16).padStart(2, '0').toUpperCase()}`,
-          parsedValue: `(${bytes[0]}, ${bytes[1]}) Screen Anchor`
-        });
+    if (bytes.length >= 2) {
+      rows.push({
+        offset: '[0, 1]',
+        field: 'Anchor Origin (X0, Y0)',
+        rawHex: `0x${bytes[0].toString(16).padStart(2, '0').toUpperCase()} 0x${bytes[1].toString(16).padStart(2, '0').toUpperCase()}`,
+        parsedValue: `(${bytes[0]}, ${bytes[1]}) Screen Anchor`
+      });
 
-        let curX = bytes[0];
-        let curY = bytes[1];
-        for (let i = 2; i < bytes.length; i++) {
-          const byteVal = bytes[i];
-          const dx = ((byteVal >> 4) & 0x0F) - 8;
-          const dy = (byteVal & 0x0F) - 8;
-          curX = Math.min(255, Math.max(0, curX + dx));
-          curY = Math.min(255, Math.max(0, curY + dy));
-          rows.push({
-            offset: `[${i}]`,
-            field: `Δ Node ${i - 1}`,
-            rawHex: `0x${byteVal.toString(16).padStart(2, '0').toUpperCase()}`,
-            parsedValue: `Δ(${dx >= 0 ? '+' : ''}${dx}, ${dy >= 0 ? '+' : ''}${dy}) ➔ (${curX}, ${curY})`
-          });
-        }
-      }
-    } else {
-      const count = Math.floor(bytes.length / 2);
-      for (let i = 0; i < count; i++) {
-        const x = bytes[i * 2];
-        const y = bytes[i * 2 + 1];
+      let curX = bytes[0];
+      let curY = bytes[1];
+      for (let i = 2; i < bytes.length; i++) {
+        const byteVal = bytes[i];
+        const dx = ((byteVal >> 4) & 0x0F) - 8;
+        const dy = (byteVal & 0x0F) - 8;
+        curX = Math.min(255, Math.max(0, curX + dx));
+        curY = Math.min(255, Math.max(0, curY + dy));
         rows.push({
-          offset: `[${i * 2}, ${i * 2 + 1}]`,
-          field: `Waypoint Node ${i}`,
-          rawHex: `0x${x.toString(16).padStart(2, '0').toUpperCase()} 0x${y.toString(16).padStart(2, '0').toUpperCase()}`,
-          parsedValue: `Screen Coordinate (${x}, ${y})`
+          offset: `[${i}]`,
+          field: `Δ Node ${i - 1}`,
+          rawHex: `0x${byteVal.toString(16).padStart(2, '0').toUpperCase()}`,
+          parsedValue: `Δ(${dx >= 0 ? '+' : ''}${dx}, ${dy >= 0 ? '+' : ''}${dy}) ➔ (${curX}, ${curY})`
         });
       }
     }
@@ -357,42 +330,11 @@
       <span class="material-symbols-outlined inspector-icon">bluetooth</span>
       <span class="m3-card-title">HUD BLE Binary Stream Inspector</span>
       <span class="byte-badge">{totalBytes} B</span>
-      <span class="mode-pill">{$hudConfig.bleMode === 'combined' ? '1x Unified Frame' : '3x GATT Chars'}</span>
-      {#if $hudConfig.bleCompression}
-        <span class="ultra-pill">⚡ DELTA & SIMPLIFIED PATH</span>
-      {/if}
+      <span class="mode-pill">1x Unified Frame</span>
+      <span class="ultra-pill">⚡ DELTA & SIMPLIFIED PATH</span>
     </div>
 
     <div class="header-actions">
-      <!-- BLE Mode Quick Switch -->
-      <div class="m3-toggle-group">
-        <button
-          class={$hudConfig.bleMode !== 'combined' ? 'active' : ''}
-          on:click={() => hudConfig.update(c => ({ ...c, bleMode: 'separate' }))}
-          title="3 Separate GATT Characteristics (≤20B each)"
-        >
-          3x GATT
-        </button>
-        <button
-          class={$hudConfig.bleMode === 'combined' ? 'active' : ''}
-          on:click={() => hudConfig.update(c => ({ ...c, bleMode: 'combined' }))}
-          title="1 Unified Combined Frame [LenA, LenB, LenC, Payload...]"
-        >
-          1x FRAME
-        </button>
-      </div>
-
-      <!-- Delta & Simplified Path Toggle Chip -->
-      <button
-        class="m3-tonal-chip"
-        class:active-chip={$hudConfig.bleCompression}
-        on:click={() => hudConfig.update(c => ({ ...c, bleCompression: !c.bleCompression }))}
-        title="Toggle Pre-calculated Delta Updates, Turn Icons, Distance Integers & Simplified Vertices"
-      >
-        <span class="material-symbols-outlined chip-icon">compress</span>
-        <span>{$hudConfig.bleCompression ? 'DELTA ON' : 'DELTA'}</span>
-      </button>
-
       <!-- Hex / Dec Toggle -->
       <div class="m3-toggle-group">
         <button
@@ -444,11 +386,7 @@
             <span class="section-label">1. ACTIVE ROAD VECTOR (`bleVectorPacket`)</span>
           </div>
           <span class="section-badge">
-            {#if $hudConfig.bleCompression}
-              {$bleVectorPacket.length} Bytes (50% Nibble Compressed)
-            {:else}
-              {$bleVectorPacket.length} Bytes ({$bleVectorPacket.length / 2} pts)
-            {/if}
+            {$bleVectorPacket.length} Bytes (50% Nibble Compressed)
           </span>
         </div>
         {#if $bleVectorPacket.length === 0}
@@ -461,12 +399,10 @@
               <code>{toDecString($bleVectorPacket)}</code>
             {/if}
           </div>
-          {#if $hudConfig.bleCompression}
-            <div class="tbt-meta">
-              <span>Format: <code>[X0, Y0 (2B), (ΔX1:ΔY1 (1B)), (ΔX2:ΔY2 (1B))...]</code></span>
-              <span class="efficiency-badge">⚡ 50% vector bytes saved</span>
-            </div>
-          {/if}
+          <div class="tbt-meta">
+            <span>Format: <code>[X0, Y0 (2B), (ΔX1:ΔY1 (1B)), (ΔX2:ΔY2 (1B))...]</code></span>
+            <span class="efficiency-badge">⚡ 50% vector bytes saved</span>
+          </div>
         {/if}
       </div>
 
@@ -551,29 +487,27 @@
         {/if}
       </div>
 
-      <!-- 4. If Unified Mode: Show Combined Frame -->
-      {#if $hudConfig.bleMode === 'combined'}
-        <div class="stream-section combined-section">
-          <div class="section-title-row">
-            <div class="sec-left">
-              <span class="material-symbols-outlined sec-icon combined-icon">hub</span>
-              <span class="section-label">4. UNIFIED COMPOSITE FRAME (`bleCombinedFrame`)</span>
-            </div>
-            <span class="section-badge combined-badge">{$bleCombinedFrame.length} Bytes (Single Packet)</span>
+      <!-- 4. Unified Combined Frame -->
+      <div class="stream-section combined-section">
+        <div class="section-title-row">
+          <div class="sec-left">
+            <span class="material-symbols-outlined sec-icon combined-icon">hub</span>
+            <span class="section-label">4. UNIFIED COMPOSITE FRAME (`bleCombinedFrame`)</span>
           </div>
-          <div class="code-surface combined-surface">
-            {#if viewMode === 'hex'}
-              <code>{toHexString($bleCombinedFrame)}</code>
-            {:else}
-              <code>{Array.from($bleCombinedFrame).join(', ')}</code>
-            {/if}
-          </div>
-          <div class="tbt-meta">
-            <span>Header: <code>LenA={$bleCombinedFrame[0]}B, LenB={$bleCombinedFrame[1]}B, LenC={$bleCombinedFrame[2]}B</code></span>
-            <span>Payload: <code>{$bleCombinedFrame.length - 3}B</code></span>
-          </div>
+          <span class="section-badge combined-badge">{$bleCombinedFrame.length} Bytes (Single Packet)</span>
         </div>
-      {/if}
+        <div class="code-surface combined-surface">
+          {#if viewMode === 'hex'}
+            <code>{toHexString($bleCombinedFrame)}</code>
+          {:else}
+            <code>{Array.from($bleCombinedFrame).join(', ')}</code>
+          {/if}
+        </div>
+        <div class="tbt-meta">
+          <span>Header: <code>LenA={$bleCombinedFrame[0]}B, LenB={$bleCombinedFrame[1]}B, LenC={$bleCombinedFrame[2]}B</code></span>
+          <span>Payload: <code>{$bleCombinedFrame.length - 3}B</code></span>
+        </div>
+      </div>
 
       <!-- 5. Payload Structure & Byte Layout Specification -->
       {#if showSchema}
@@ -588,7 +522,7 @@
             <div class="diagram-bar">
               <div class="diagram-chunk chunk-vector" style="flex: 2;">
                 <span class="chunk-title">SECTION A: MAIN ROAD</span>
-                <span class="chunk-bytes">{$hudConfig.bleCompression ? '[X0, Y0, ΔX1:ΔY1 ...]' : '[X1, Y1, X2, Y2 ...]'}</span>
+                <span class="chunk-bytes">[X0, Y0, ΔX1:ΔY1 ...]</span>
               </div>
               <div class="diagram-chunk chunk-inter" style="flex: 2;">
                 <span class="chunk-title">SECTION B: INTERSECTIONS</span>
@@ -695,39 +629,37 @@
           </div>
 
           <!-- Section D: Unified Frame Header Table -->
-          {#if $hudConfig.bleMode === 'combined'}
-            <div class="table-group">
-              <div class="group-caption">Section D: Unified Frame Layout (`bleCombinedFrame` — {$bleCombinedFrame.length} Bytes)</div>
-              <table class="layout-table">
-                <thead>
+          <div class="table-group">
+            <div class="group-caption">Section D: Unified Frame Layout (`bleCombinedFrame` — {$bleCombinedFrame.length} Bytes)</div>
+            <table class="layout-table">
+              <thead>
+                <tr>
+                  <th style="width: 15%;">Offset</th>
+                  <th style="width: 28%;">Header Field</th>
+                  <th style="width: 22%;">Length / Hex</th>
+                  <th style="width: 35%;">Envelope Allocation</th>
+                </tr>
+              </thead>
+              <tbody>
+                {#each liveUnifiedRows as row}
                   <tr>
-                    <th style="width: 15%;">Offset</th>
-                    <th style="width: 28%;">Header Field</th>
-                    <th style="width: 22%;">Length / Hex</th>
-                    <th style="width: 35%;">Envelope Allocation</th>
+                    <td><code>{row.offset}</code></td>
+                    <td><b>{row.field}</b></td>
+                    <td><code>{row.rawHex}</code></td>
+                    <td>{row.parsedValue}</td>
                   </tr>
-                </thead>
-                <tbody>
-                  {#each liveUnifiedRows as row}
-                    <tr>
-                      <td><code>{row.offset}</code></td>
-                      <td><b>{row.field}</b></td>
-                      <td><code>{row.rawHex}</code></td>
-                      <td>{row.parsedValue}</td>
-                    </tr>
-                  {/each}
-                </tbody>
-              </table>
-            </div>
-          {/if}
+                {/each}
+              </tbody>
+            </table>
+          </div>
         </div>
       {/if}
 
       <div class="legend-row">
-        <span>Vector: <code>{$hudConfig.bleCompression ? '[X0, Y0, ΔX:ΔY (1B/pt)]' : '[X1, Y1, ...]'}</code></span>
+        <span>Vector: <code>[X0, Y0, ΔX:ΔY (1B/pt)]</code></span>
         <span>Intersections: <code>[X_st, Y_st, X_en, Y_en]</code></span>
-        <span>TBT Delta: <code>{$hudConfig.bleCompression ? '[FLAGS, DIST] (2B)' : '[FLAGS, D_HI, D_LO] (3B)'}</code></span>
-        <span>Mode: <code>{$hudConfig.bleMode === 'combined' ? '1x Unified Frame' : '3x GATT Chars'}</code></span>
+        <span>TBT Delta: <code>[FLAGS, DIST] (2B)</code></span>
+        <span>Mode: <code>1x Unified Frame</code></span>
       </div>
     </div>
   {/if}
@@ -852,12 +784,6 @@
   .m3-tonal-chip:hover {
     background: var(--md-sys-color-secondary-container);
     color: var(--md-sys-color-on-secondary-container);
-  }
-
-  .m3-tonal-chip.active-chip {
-    background: rgba(0, 230, 118, 0.2);
-    color: #00e676;
-    border-color: #00e676;
   }
 
   .m3-tonal-chip.active-schema {
