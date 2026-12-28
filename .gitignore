@@ -15,7 +15,6 @@ Thumbs.db
 .env
 .env.*
 .db/*
-!.env.example
 !.env.test
 
 # Vite
@@ -26,3 +25,7 @@ vite.config.ts.timestamp-*
 .tscircuit/
 .tscircuit-build-history/
 hardware/power-dock/pcb/dist/
+
+# Local dev-only ESP32 firmware binaries (prod uses GitHub Releases; boards.json stays tracked)
+static/firmware/*.bin
+static/firmware/ota_manifest.json

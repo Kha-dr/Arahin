@@ -7,8 +7,7 @@
   "scripts": {
     "dev": "vite dev",
     "build": "vite build",
-    "sync:env": "node scripts/sync-env.js",
-    "build:firmware": "node scripts/sync-env.js && node scripts/build-firmware.js",
+    "build:firmware": "node scripts/build-firmware.js",
     "version:bump": "node scripts/bump-version.js",
     "version:minor": "node scripts/bump-version.js minor",
     "version:major": "node scripts/bump-version.js major",
@@ -20,7 +19,7 @@
     "test": "node --import tsx --test tests/*.test.ts"
   },
   "devDependencies": {
-    "@sveltejs/adapter-auto": "^3.3.1",
+    "@sveltejs/adapter-static": "^3.0.11",
     "@sveltejs/kit": "^2.16.0",
     "@sveltejs/vite-plugin-svelte": "^5.0.3",
     "@types/leaflet": "^1.9.16",

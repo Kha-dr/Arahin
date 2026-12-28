@@ -2,7 +2,6 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { execSync } from 'child_process';
-import { syncEnvToHardware } from './sync-env.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -88,10 +87,7 @@ async function main() {
     console.log(`✅ [3/3] Updated hardware/esp32 Config.h -> v${semver.versionStr} (${semver.major}.${semver.minor}.${semver.patch})`);
   }
 
-  // 5. Sync environment variables (.env) to hardware configs
-  syncEnvToHardware();
-
-  // 7. Automatically re-compile / update firmware binaries
+  // 5. Automatically re-compile / update firmware binaries
   console.log('\n📦 Re-building firmware production binaries for static/firmware/...');
   try {
     execSync('node scripts/build-firmware.js', { stdio: 'inherit', cwd: ROOT_DIR });
