@@ -26,6 +26,15 @@ extern "C" {
 #define ARAHIN_HW_TYPE_GC9A01_TOUCH         0x03U
 #define ARAHIN_HW_TYPE_WAVESHARE_AMOLED_175 0x04U
 
+#define ARAHIN_HW_CAP_COLOR                 (1U << 0)
+#define ARAHIN_HW_CAP_BRIGHTNESS            (1U << 1)
+#define ARAHIN_HW_CAP_ROTATION              (1U << 2)
+#define ARAHIN_HW_CAP_ANIMATION             (1U << 3)
+#define ARAHIN_HW_CAP_TOUCH                 (1U << 4)
+#define ARAHIN_HW_CAP_SMOOTH_FADE           (1U << 5)
+
+#define ARAHIN_HW_DESC_LEN                  11U
+
 #if defined(ARAHIN_HOST_TEST)
 #ifndef BOARD_HARDWARE_TYPE_ID
 #define BOARD_HARDWARE_TYPE_ID ARAHIN_HW_TYPE_GC9A01_ROUND
@@ -55,7 +64,7 @@ extern "C" {
 #define ARAHIN_BLE_MAX_PACKET_LEN     512U
 
 #ifndef ARAHIN_BLE_DEVICE_NAME
-#define ARAHIN_BLE_DEVICE_NAME "Arahin-HUD"
+#define ARAHIN_BLE_DEVICE_NAME "Kilas Arahin"
 #endif
 
 /* -------------------------------------------------------------------------- */
@@ -305,11 +314,11 @@ bool arahin_proto_decode_combined(const uint8_t *data, size_t len, arahin_nav_st
 bool arahin_proto_decode_control(const uint8_t *data, size_t len, arahin_control_cmd_t *out_cmd);
 
 /**
- * @brief Encode 10-byte Hardware Descriptor [0xAA, Type, W_H, W_L, H_H, H_L, 0x01, Maj, Min, Pat].
+ * @brief Encode 11-byte Hardware Descriptor [0xAA, Type, W_H, W_L, H_H, H_L, 0x01, Maj, Min, Pat, CapFlags].
  */
 size_t arahin_proto_encode_hw_descriptor(uint8_t hw_type, uint16_t width, uint16_t height,
                                          uint8_t fw_maj, uint8_t fw_min, uint8_t fw_pat,
-                                         uint8_t out_buf[10]);
+                                         uint8_t cap_flags, uint8_t out_buf[11]);
 
 /**
  * @brief Encode 6-byte KilasSignal packet [0xBB, signal, p1_H, p1_L, p2_H, p2_L].

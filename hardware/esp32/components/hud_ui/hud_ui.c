@@ -26,22 +26,31 @@ static const char *TAG = "hud_ui";
 
 #define HUD_DEFAULT_ROAD_BASE_PX 10U
 #define HUD_MAX_LANE_ARROWS      8U
+#if BOARD_DISP_COLOR_MODE == BOARD_COLOR_MONO_1BIT
+#define HUD_THEME_COUNT          1U
+#else
 #define HUD_THEME_COUNT          5U
+#endif
 #define HUD_TURN_NOW_METERS      25U
 #define HUD_TOAST_DURATION_MS    1800U
 #define HUD_LOOKAHEAD_TIMEOUT_MS 8000U
 
 static const hud_theme_palette_t s_themes[HUD_THEME_COUNT] = {
-    /* 0x01 Classic White */
-    { "WHITE",   0xFFFFFFU, 0x38BDF8U, 0x64748BU, 0x38BDF8U, 0xFFB703U },
-    /* 0x02 Fighter-Jet Cyan */
+#if BOARD_DISP_COLOR_MODE == BOARD_COLOR_MONO_1BIT
+    /* 1-bit monochrome palette (white foreground on black background) */
+    { "MONO",    0xFFFFFFU, 0xFFFFFFU, 0xFFFFFFU, 0xFFFFFFU, 0xFFFFFFU },
+#else
+    /* 0x01 Default (subtle calm blue) */
+    { "DEFAULT", 0x7EB6FFU, 0x5B9BF0U, 0x475569U, 0xE2F1FFU, 0xFFB703U },
+    /* 0x02 Cyan */
     { "CYAN",    0x00F5FFU, 0x00F5FFU, 0x0E7490U, 0xFFB703U, 0xFF5E5BU },
-    /* 0x03 High-Vis Amber */
+    /* 0x03 Amber */
     { "AMBER",   0xFFB703U, 0xFFB703U, 0xB45309U, 0x00E5FFU, 0xFFFFFFU },
-    /* 0x04 Matrix Emerald */
+    /* 0x04 Emerald */
     { "EMERALD", 0x10B981U, 0x10B981U, 0x047857U, 0xFFB703U, 0x38BDF8U },
-    /* 0x05 OLED Monochrome */
+    /* 0x05 Mono */
     { "MONO",    0xE2E8F0U, 0x94A3B8U, 0x475569U, 0x38BDF8U, 0xFFB703U },
+#endif
 };
 
 /* -------------------------------------------------------------------------- */
@@ -55,7 +64,11 @@ static uint8_t s_road_width_base = HUD_DEFAULT_ROAD_BASE_PX;
 static uint8_t s_rider_y_240 = 154U;
 static uint8_t s_arrow_size_base = 14U;
 static bool s_show_ghost_roads = true;
+#if BOARD_DISP_COLOR_MODE == BOARD_COLOR_MONO_1BIT
+static uint8_t s_ghost_style = 2U; /* 0=solid, 1=outline, 2=dashed */
+#else
 static uint8_t s_ghost_style = 0U; /* 0=solid, 1=outline, 2=dashed */
+#endif
 static bool s_is_3d = true;
 static uint8_t s_tilt_deg = 45U;
 static float s_tilt_sin = 0.0f;
@@ -2041,12 +2054,93 @@ static void refresh_look_ahead_visuals_locked(void)
     refresh_tbt_visibility_locked();
 }
 
+#if BOARD_UI_ANIM_ENABLE
+static void hud_anim_set_opa_cb(void *var, int32_t v)
+{
+    lv_obj_set_style_opa((lv_obj_t *)var, (lv_opa_t)v, LV_PART_MAIN);
+}
+
+static void hud_anim_set_translate_y_cb(void *var, int32_t v)
+{
+    lv_obj_set_style_translate_y((lv_obj_t *)var, v, LV_PART_MAIN);
+}
+
+static void start_hud_enter_opa_anim(lv_obj_t *obj, uint32_t delay_ms, uint32_t duration_ms)
+{
+    if (obj == NULL) {
+        return;
+    }
+
+    lv_obj_set_style_opa(obj, 0, LV_PART_MAIN);
+    lv_anim_t a;
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, obj);
+    lv_anim_set_exec_cb(&a, hud_anim_set_opa_cb);
+    lv_anim_set_values(&a, 0, 255);
+    lv_anim_set_delay(&a, delay_ms);
+    lv_anim_set_duration(&a, duration_ms);
+    lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+    lv_anim_start(&a);
+}
+
+static void start_hud_enter_ty_anim(lv_obj_t *obj, int32_t start_y,
+                                    uint32_t delay_ms, uint32_t duration_ms)
+{
+    if (obj == NULL) {
+        return;
+    }
+
+    lv_obj_set_style_translate_y(obj, start_y, LV_PART_MAIN);
+    lv_anim_t a;
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, obj);
+    lv_anim_set_exec_cb(&a, hud_anim_set_translate_y_cb);
+    lv_anim_set_values(&a, start_y, 0);
+    lv_anim_set_delay(&a, delay_ms);
+    lv_anim_set_duration(&a, duration_ms);
+    lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+    lv_anim_start(&a);
+}
+#endif
+
+static void play_hud_enter_anim_locked(void)
+{
+#if BOARD_UI_ANIM_ENABLE
+    lv_obj_t *cardinals[4] = { s_lbl_n, s_lbl_e, s_lbl_s, s_lbl_w };
+
+    if (s_bezel_ring != NULL) {
+        lv_anim_delete(s_bezel_ring, NULL);
+        start_hud_enter_opa_anim(s_bezel_ring, 0U, 260U);
+    }
+
+    if (s_chevron_obj != NULL) {
+        lv_anim_delete(s_chevron_obj, NULL);
+        start_hud_enter_opa_anim(s_chevron_obj, 0U, 280U);
+        start_hud_enter_ty_anim(s_chevron_obj, 24, 0U, 280U);
+    }
+
+    for (size_t i = 0U; i < 4U; i++) {
+        if (cardinals[i] != NULL) {
+            lv_anim_delete(cardinals[i], NULL);
+            start_hud_enter_opa_anim(cardinals[i], 40U, 260U);
+        }
+    }
+
+    if (s_tbt_dock != NULL) {
+        lv_anim_delete(s_tbt_dock, NULL);
+        start_hud_enter_opa_anim(s_tbt_dock, 80U, 280U);
+        start_hud_enter_ty_anim(s_tbt_dock, 18, 80U, 280U);
+    }
+#endif
+}
+
 static void set_screen_locked(hud_screen_t screen)
 {
     if ((unsigned)screen > (unsigned)HUD_SCREEN_OTA) {
         return;
     }
 
+    hud_screen_t prev_screen = s_active_screen;
     s_active_screen = screen;
 
     if (s_screen_nav != NULL) {
@@ -2087,6 +2181,10 @@ static void set_screen_locked(hud_screen_t screen)
     }
 
     refresh_status_pill_locked();
+
+    if (prev_screen == HUD_SCREEN_STANDBY && screen == HUD_SCREEN_NAV) {
+        play_hud_enter_anim_locked();
+    }
 }
 
 static void set_standby_dock_locked(void)
@@ -3048,7 +3146,8 @@ void hud_ui_set_theme(uint8_t theme_id)
         return;
     }
 
-    s_theme_idx = (uint8_t)(theme_id - ARAHIN_THEME_WHITE);
+    uint8_t idx = (uint8_t)(theme_id - ARAHIN_THEME_WHITE);
+    s_theme_idx = (idx < HUD_THEME_COUNT) ? idx : 0U;
     apply_theme_locked();
 
     lvgl_port_unlock();
@@ -3448,6 +3547,21 @@ void hud_ui_set_dimmed(bool dimmed)
     hud_screen_standby_set_dimmed(dimmed);
     hud_screen_dash_set_dimmed(dimmed);
     hud_screen_options_set_dimmed(dimmed);
+
+    lvgl_port_unlock();
+}
+
+void hud_ui_play_wake_anim(void)
+{
+    if (!s_initialized || !lvgl_port_lock(0)) {
+        return;
+    }
+
+    if (s_active_screen == HUD_SCREEN_NAV) {
+        play_hud_enter_anim_locked();
+    } else if (s_active_screen == HUD_SCREEN_STANDBY) {
+        hud_screen_standby_play_boot_anim();
+    }
 
     lvgl_port_unlock();
 }

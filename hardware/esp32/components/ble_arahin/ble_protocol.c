@@ -454,7 +454,7 @@ bool arahin_proto_decode_control(const uint8_t *data, size_t len, arahin_control
 
 size_t arahin_proto_encode_hw_descriptor(uint8_t hw_type, uint16_t width, uint16_t height,
                                          uint8_t fw_maj, uint8_t fw_min, uint8_t fw_pat,
-                                         uint8_t out_buf[10])
+                                         uint8_t cap_flags, uint8_t out_buf[11])
 {
     if (out_buf == NULL) {
         return 0U;
@@ -470,7 +470,8 @@ size_t arahin_proto_encode_hw_descriptor(uint8_t hw_type, uint16_t width, uint16
     out_buf[7] = fw_maj;
     out_buf[8] = fw_min;
     out_buf[9] = fw_pat;
-    return 10U;
+    out_buf[10] = cap_flags;
+    return 11U;
 }
 
 size_t arahin_proto_encode_signal(uint8_t signal, uint16_t p1, uint16_t p2, uint8_t out_buf[6])

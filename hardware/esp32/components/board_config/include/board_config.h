@@ -16,9 +16,17 @@
 #include "esp_err.h"
 #endif
 
+#if __has_include("esp_lcd_types.h")
+#include "esp_lcd_types.h"
+#endif
+
 // Display shapes
 #define BOARD_SHAPE_CIRCLE          0
 #define BOARD_SHAPE_RECT            1
+
+// Display color modes
+#define BOARD_COLOR_RGB565          16
+#define BOARD_COLOR_MONO_1BIT       1
 
 // Display bus types
 #define BOARD_BUS_QSPI              1
@@ -27,11 +35,12 @@
 
 // Display controllers
 #define BOARD_DISP_CTRL_CO5300      1
-#define BOARD_DISP_CTRL_GC9A01      2
 
 // Display brightness control modes
+#define BOARD_BRIGHTNESS_NONE       0
 #define BOARD_BRIGHTNESS_PANEL_DCS  1
 #define BOARD_BRIGHTNESS_PWM        2
+#define BOARD_BRIGHTNESS_CONTRAST   3
 
 // Touch controllers
 #define BOARD_TOUCH_CTRL_NONE       0
@@ -60,6 +69,14 @@ uint32_t board_power_get_battery_mv(void) __attribute__((weak));
 void board_power_pre_sleep(void) __attribute__((weak));
 void board_power_post_wake(void) __attribute__((weak));
 void board_light_sleep_pins_init(void);
+
+// Board display hook functions (implemented in boards/<board_id>/board_display.c)
+#if __has_include("esp_lcd_types.h")
+esp_err_t board_display_create_panel(esp_lcd_panel_io_handle_t *out_io,
+                                     esp_lcd_panel_handle_t *out_panel);
+esp_err_t board_display_set_brightness(esp_lcd_panel_io_handle_t io, uint8_t pct);
+#endif
+void board_display_round_area(int32_t *x1, int32_t *y1, int32_t *x2, int32_t *y2) __attribute__((weak));
 
 // ============================================================================
 // Category A: Mandatory Board Definitions (compile-time #error if missing)
@@ -293,7 +310,9 @@ void board_light_sleep_pins_init(void);
 #ifndef BOARD_DISP_BL_ACTIVE_LVL
 #error "Missing mandatory board definition: BOARD_DISP_BL_ACTIVE_LVL required for BOARD_BRIGHTNESS_PWM"
 #endif
-#elif BOARD_DISPLAY_BRIGHTNESS_MODE == BOARD_BRIGHTNESS_PANEL_DCS
+#elif (BOARD_DISPLAY_BRIGHTNESS_MODE == BOARD_BRIGHTNESS_PANEL_DCS) || \
+      (BOARD_DISPLAY_BRIGHTNESS_MODE == BOARD_BRIGHTNESS_NONE) || \
+      (BOARD_DISPLAY_BRIGHTNESS_MODE == BOARD_BRIGHTNESS_CONTRAST)
 #ifndef BOARD_DISP_BL_PIN
 #define BOARD_DISP_BL_PIN -1
 #endif
@@ -301,7 +320,39 @@ void board_light_sleep_pins_init(void);
 #define BOARD_DISP_BL_ACTIVE_LVL 0
 #endif
 #else
-#error "Unsupported BOARD_DISPLAY_BRIGHTNESS_MODE: must be BOARD_BRIGHTNESS_PANEL_DCS or BOARD_BRIGHTNESS_PWM"
+#error "Unsupported BOARD_DISPLAY_BRIGHTNESS_MODE: must be BOARD_BRIGHTNESS_NONE, BOARD_BRIGHTNESS_PANEL_DCS, BOARD_BRIGHTNESS_PWM, or BOARD_BRIGHTNESS_CONTRAST"
+#endif
+
+// ============================================================================
+// Category C: Display & UI Capability Defaults
+// ============================================================================
+
+#ifndef BOARD_DISP_COLOR_MODE
+#define BOARD_DISP_COLOR_MODE           BOARD_COLOR_RGB565
+#endif
+
+#ifndef BOARD_DISP_BRIGHTNESS_STEPS
+#if BOARD_DISPLAY_BRIGHTNESS_MODE == BOARD_BRIGHTNESS_NONE
+#define BOARD_DISP_BRIGHTNESS_STEPS     0
+#else
+#define BOARD_DISP_BRIGHTNESS_STEPS     256
+#endif
+#endif
+
+#ifndef BOARD_DISP_CAN_ROTATE
+#define BOARD_DISP_CAN_ROTATE           1
+#endif
+
+#ifndef BOARD_UI_ANIM_ENABLE
+#if BOARD_DISPLAY_BUS == BOARD_BUS_I2C
+#define BOARD_UI_ANIM_ENABLE            0
+#else
+#define BOARD_UI_ANIM_ENABLE            1
+#endif
+#endif
+
+#ifndef BOARD_BRIGHTNESS_PRESETS
+#define BOARD_BRIGHTNESS_PRESETS        {25, 50, 75, 100}
 #endif
 
 // Display Performance Tuning Defaults

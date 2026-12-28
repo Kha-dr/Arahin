@@ -23,8 +23,8 @@ static const char *TAG = "arahin_main";
 #define INPUT_EVENT_QUEUE_DEPTH  16U
 #define TELEMETRY_INTERVAL_MS    30000U
 #define LOOP_POLL_MS             200U
-#define IDLE_DIM_DISCONN_MS      30000U   /* 30s disconnected -> progressive dim 15% */
-#define IDLE_SLEEP_DISCONN_MS    60000U   /* 60s disconnected -> display off (BLE alive) */
+#define IDLE_DIM_DISCONN_MS      15000U   /* 15s disconnected -> progressive dim 15% */
+#define IDLE_SLEEP_DISCONN_MS    30000U   /* 30s disconnected -> display off (BLE alive) */
 #define IDLE_DIM_CONN_MS         120000U  /* 2m parked/idle while connected -> dim 15% */
 #define IDLE_SLEEP_CONN_MS       300000U  /* 5m parked/idle while connected -> display off (BLE alive) */
 #define IDLE_DIM_BRIGHTNESS_PCT  15U
@@ -55,6 +55,7 @@ static char s_toast_buf[32];
 static TickType_t s_last_activity_tick = 0;
 static bool s_is_dimmed = false;
 static bool s_display_sleeping = false;
+static bool s_ble_session_ready = false;
 
 static void note_activity(void)
 {
@@ -64,14 +65,16 @@ static void note_activity(void)
         s_is_dimmed = false;
         hud_ui_set_dimmed(false);
         input_hal_set_instant_tap(false);
-        display_hal_set_sleep(false);
-        display_hal_set_brightness(s_brightness_pct);
-        s_app_state = ble_arahin_is_connected() ? APP_STATE_NAV_ACTIVE : APP_STATE_STANDBY;
+        hud_ui_play_wake_anim();
+        display_hal_wake(s_brightness_pct);
+        s_app_state = (ble_arahin_is_connected() && s_ble_session_ready)
+            ? APP_STATE_NAV_ACTIVE
+            : APP_STATE_STANDBY;
         ESP_LOGI(TAG, "Display woke on activity (state=%d)", (int)s_app_state);
     } else if (s_is_dimmed) {
         s_is_dimmed = false;
         hud_ui_set_dimmed(false);
-        display_hal_set_brightness(s_brightness_pct);
+        display_hal_wake(s_brightness_pct);
     }
 }
 
@@ -87,7 +90,7 @@ static void enter_display_sleep(const char *reason)
     hud_ui_set_dimmed(false);
     /* Instant single-tap wake while screen is off; keep USB-JTAG, I2C touch & BLE alive */
     input_hal_set_instant_tap(true);
-    display_hal_set_sleep(true);
+    display_hal_sleep();
 }
 
 static void sync_input_mode_for_screen(void)
@@ -98,7 +101,7 @@ static void sync_input_mode_for_screen(void)
 
 static uint8_t next_brightness_step(uint8_t curr)
 {
-    static const uint8_t steps[] = {25U, 50U, 75U, 100U};
+    static const uint8_t steps[] = BOARD_BRIGHTNESS_PRESETS;
     for (size_t i = 0U; i < (sizeof(steps) / sizeof(steps[0])); i++) {
         if (steps[i] > curr) {
             return steps[i];
@@ -204,19 +207,43 @@ static void execute_option_action(hud_option_action_t act)
     }
 }
 
+static void activate_ble_session_if_needed(void)
+{
+    if (!s_ble_session_ready && ble_arahin_is_connected()) {
+        s_ble_session_ready = true;
+        s_app_state = APP_STATE_NAV_ACTIVE;
+        note_activity();
+        hud_ui_set_ble_connected(true);
+        ESP_LOGI(TAG, "State -> NAV_ACTIVE (PWA session ready)");
+    }
+}
+
+static void process_pending_nav_update(void)
+{
+    if (ota_mgr_is_active()) {
+        return;
+    }
+    activate_ble_session_if_needed();
+    if (!s_display_sleeping) {
+        note_activity();
+        ble_arahin_get_latest_nav(&s_latest_nav);
+        hud_ui_update_nav(&s_latest_nav);
+    }
+}
+
 static void handle_ble_event(const arahin_ble_event_t *evt)
 {
     switch (evt->type) {
     case ARAHIN_BLE_EVT_CONNECTED:
-        s_app_state = APP_STATE_NAV_ACTIVE;
+        s_ble_session_ready = false;
         note_activity();
-        hud_ui_set_ble_connected(true);
         send_telemetry_if_connected();
-        ESP_LOGI(TAG, "State -> NAV_ACTIVE (BLE connected)");
+        ESP_LOGI(TAG, "BLE link established (waiting for PWA sync)");
         break;
 
     case ARAHIN_BLE_EVT_DISCONNECTED:
         ota_mgr_on_ble_disconnected();
+        s_ble_session_ready = false;
         s_app_state = APP_STATE_STANDBY;
         hud_ui_set_ble_connected(false);
         ESP_LOGI(TAG, "State -> STANDBY (BLE disconnected)");
@@ -226,6 +253,7 @@ static void handle_ble_event(const arahin_ble_event_t *evt)
         if (ota_mgr_is_active()) {
             break;
         }
+        activate_ble_session_if_needed();
         ble_arahin_get_latest_nav(&s_latest_nav);
         hud_ui_update_nav(&s_latest_nav);
         break;
@@ -234,6 +262,7 @@ static void handle_ble_event(const arahin_ble_event_t *evt)
         if (ota_mgr_is_active()) {
             break;
         }
+        activate_ble_session_if_needed();
         switch (evt->control.opcode) {
         case ARAHIN_CTRL_OP_BRIGHTNESS:
             s_brightness_pct = (evt->control.brightness_pct > 100U)
@@ -482,7 +511,9 @@ static void handle_input_event(const arahin_input_event_t *evt)
 
     case INPUT_EVT_WAKE_REQ:
         note_activity();
-        s_app_state = ble_arahin_is_connected() ? APP_STATE_NAV_ACTIVE : APP_STATE_STANDBY;
+        s_app_state = (ble_arahin_is_connected() && s_ble_session_ready)
+            ? APP_STATE_NAV_ACTIVE
+            : APP_STATE_STANDBY;
         break;
 
     default:
@@ -589,11 +620,7 @@ void app_main(void)
                             has_nav_update = true;
                         } else {
                             if (has_nav_update) {
-                                if (!s_display_sleeping && !ota_mgr_is_active()) {
-                                    note_activity();
-                                    ble_arahin_get_latest_nav(&s_latest_nav);
-                                    hud_ui_update_nav(&s_latest_nav);
-                                }
+                                process_pending_nav_update();
                                 has_nav_update = false;
                             }
                             handle_ble_event(&s_ble_evt);
@@ -603,11 +630,7 @@ void app_main(void)
             } while ((active = xQueueSelectFromSet(qset, 0)) != NULL);
 
             if (has_nav_update) {
-                if (!s_display_sleeping && !ota_mgr_is_active()) {
-                    note_activity();
-                    ble_arahin_get_latest_nav(&s_latest_nav);
-                    hud_ui_update_nav(&s_latest_nav);
-                }
+                process_pending_nav_update();
             }
         }
 
@@ -631,12 +654,12 @@ void app_main(void)
             }
         } else {
             if (!s_display_sleeping && idle_ms >= IDLE_SLEEP_DISCONN_MS) {
-                enter_display_sleep("standby idle 60s");
+                enter_display_sleep("standby idle 30s");
             } else if (!s_is_dimmed && !s_display_sleeping && idle_ms >= IDLE_DIM_DISCONN_MS) {
                 s_is_dimmed = true;
                 display_hal_set_brightness(IDLE_DIM_BRIGHTNESS_PCT);
                 hud_ui_set_dimmed(true);
-                ESP_LOGI(TAG, "Standby idle 30s -> dimmed to %u%%", (unsigned)IDLE_DIM_BRIGHTNESS_PCT);
+                ESP_LOGI(TAG, "Standby idle 15s -> dimmed to %u%%", (unsigned)IDLE_DIM_BRIGHTNESS_PCT);
             }
         }
 

@@ -10,8 +10,6 @@ idf_component_register(
     PRIV_REQUIRES
         driver
         esp_lcd
-        esp_lcd_gc9a01
-        esp_lcd_sh8601
         esp_timer
         freertos
         log

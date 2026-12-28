@@ -37,6 +37,16 @@ esp_err_t display_hal_step_brightness(void);
 esp_err_t display_hal_set_sleep(bool sleep);
 
 /**
+ * @brief Wake display from sleep (ramping brightness when supported) or apply target brightness.
+ */
+esp_err_t display_hal_wake(uint8_t target_pct);
+
+/**
+ * @brief Put display into sleep mode.
+ */
+esp_err_t display_hal_sleep(void);
+
+/**
  * @brief Set display rotation index (0=0 deg, 1=90 deg, 2=180 deg, 3=270 deg).
  */
 esp_err_t display_hal_set_rotation(uint8_t rot_idx); /* 0=0, 1=90, 2=180, 3=270 */

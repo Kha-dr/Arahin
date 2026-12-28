@@ -1,6 +1,6 @@
 CONFIG_IDF_TARGET="esp32s3"
 
-# Flash settings (16MB default for waveshare_s3_amoled_175; 8MB boards like gc9a01_round
+# Flash settings (16MB default for waveshare_s3_amoled_175; other flash sizes
 # are sized in boards.json via package_firmware.py --flash_size and partition adjustment)
 CONFIG_ESPTOOLPY_FLASHMODE_QIO=y
 CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y

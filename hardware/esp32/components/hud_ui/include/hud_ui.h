@@ -166,6 +166,11 @@ void hud_ui_update_ota_progress(uint8_t percent, uint32_t received_kb,
  */
 void hud_ui_set_dimmed(bool dimmed);
 
+/**
+ * @brief Play smooth wake entrance animation for the active HUD or Standby screen.
+ */
+void hud_ui_play_wake_anim(void);
+
 #ifdef CONFIG_ARAHIN_DEV_METRICS
 /**
  * @brief Return and reset accumulated BLE frame count, LVGL draw callback count, and avg draw callback us.

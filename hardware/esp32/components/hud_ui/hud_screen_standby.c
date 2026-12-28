@@ -3,7 +3,7 @@
 #include <string.h>
 
 #ifndef ARAHIN_PAIRING_URL
-#define ARAHIN_PAIRING_URL "https://arahin.pages.dev"
+#define ARAHIN_PAIRING_URL "https://arahin.khadr.dev"
 #endif
 
 /* -------------------------------------------------------------------------- */
@@ -198,7 +198,7 @@ lv_obj_t *hud_screen_standby_create(lv_obj_t *parent, const hud_theme_palette_t 
     lv_obj_set_style_text_font(fallback_lbl, HUD_FONT_ROAD, LV_PART_MAIN);
     lv_obj_set_style_text_color(fallback_lbl, lv_color_hex(0x0A0E14U), LV_PART_MAIN);
     lv_obj_set_style_text_align(fallback_lbl, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
-    lv_label_set_text_static(fallback_lbl, "arahin.pages.dev");
+    lv_label_set_text_static(fallback_lbl, "arahin.khadr.dev");
     lv_obj_center(fallback_lbl);
 #endif
 

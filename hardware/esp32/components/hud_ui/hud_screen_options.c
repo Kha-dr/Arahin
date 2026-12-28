@@ -2,7 +2,6 @@
 
 #include <stdio.h>
 
-#define OPT_ROW_COUNT        5
 #define OPT_DEFAULT_ACCENT   0x38BDF8U
 #define OPT_BORDER_UNSEL     0x334155U
 #define OPT_TAP_FORGIVENESS_V  8
@@ -10,25 +9,44 @@
 
 typedef enum {
     OPT_ROW_TBT = 0,
+#if BOARD_DISP_BRIGHTNESS_STEPS > 0
     OPT_ROW_BRIGHTNESS,
+#endif
+#if BOARD_DISP_COLOR_MODE != BOARD_COLOR_MONO_1BIT
     OPT_ROW_THEME,
+#endif
+#if BOARD_DISP_CAN_ROTATE
     OPT_ROW_ROTATION,
+#endif
     OPT_ROW_BLE,
+    OPT_ROW_COUNT,
 } opt_row_idx_t;
 
 static const char *const s_row_titles[OPT_ROW_COUNT] = {
     "TBT DOCK",
+#if BOARD_DISP_BRIGHTNESS_STEPS > 0
     "BRIGHTNESS",
+#endif
+#if BOARD_DISP_COLOR_MODE != BOARD_COLOR_MONO_1BIT
     "THEME",
+#endif
+#if BOARD_DISP_CAN_ROTATE
     "ROTATION",
+#endif
     "BLUETOOTH",
 };
 
 static const hud_option_action_t s_row_actions[OPT_ROW_COUNT] = {
     HUD_OPT_TOGGLE_TBT,
+#if BOARD_DISP_BRIGHTNESS_STEPS > 0
     HUD_OPT_STEP_BRIGHTNESS,
+#endif
+#if BOARD_DISP_COLOR_MODE != BOARD_COLOR_MONO_1BIT
     HUD_OPT_CYCLE_THEME,
+#endif
+#if BOARD_DISP_CAN_ROTATE
     HUD_OPT_STEP_ROTATION,
+#endif
     HUD_OPT_DISCONNECT_BLE,
 };
 
@@ -45,9 +63,15 @@ static lv_obj_t *s_ver_label = NULL;
 /* Zero-heap static string buffers for row values */
 static char s_val_bufs[OPT_ROW_COUNT][16] = {
     "ON",
+#if BOARD_DISP_BRIGHTNESS_STEPS > 0
     "50%",
-    "WHITE",
+#endif
+#if BOARD_DISP_COLOR_MODE != BOARD_COLOR_MONO_1BIT
+    "DEFAULT",
+#endif
+#if BOARD_DISP_CAN_ROTATE
     "0\xC2\xB0",
+#endif
     "IDLE",
 };
 static char s_ver_buf[16];
@@ -58,9 +82,15 @@ static bool s_ble_connected = false;
 static bool s_is_dimmed = false;
 
 static bool s_cached_tbt = true;
+#if BOARD_DISP_BRIGHTNESS_STEPS > 0
 static uint8_t s_cached_brightness = 50U;
-static char s_cached_theme[16] = "WHITE";
+#endif
+#if BOARD_DISP_COLOR_MODE != BOARD_COLOR_MONO_1BIT
+static char s_cached_theme[16] = "DEFAULT";
+#endif
+#if BOARD_DISP_CAN_ROTATE
 static uint8_t s_cached_rot = 0U;
+#endif
 static bool s_cached_ble = false;
 static bool s_values_dirty = false;
 
@@ -191,15 +221,23 @@ lv_obj_t *hud_screen_options_create(lv_obj_t *parent, const hud_theme_palette_t 
 
 static void apply_options_values(void)
 {
+#if BOARD_DISP_CAN_ROTATE
     static const uint16_t k_rot_deg[4] = { 0U, 90U, 180U, 270U };
     uint16_t deg = k_rot_deg[s_cached_rot & 0x03U];
+#endif
 
     s_ble_connected = s_cached_ble;
 
     snprintf(s_val_bufs[OPT_ROW_TBT], sizeof(s_val_bufs[OPT_ROW_TBT]), "%s", s_cached_tbt ? "ON" : "OFF");
+#if BOARD_DISP_BRIGHTNESS_STEPS > 0
     snprintf(s_val_bufs[OPT_ROW_BRIGHTNESS], sizeof(s_val_bufs[OPT_ROW_BRIGHTNESS]), "%u%%", (unsigned)s_cached_brightness);
+#endif
+#if BOARD_DISP_COLOR_MODE != BOARD_COLOR_MONO_1BIT
     snprintf(s_val_bufs[OPT_ROW_THEME], sizeof(s_val_bufs[OPT_ROW_THEME]), "%s", s_cached_theme);
+#endif
+#if BOARD_DISP_CAN_ROTATE
     snprintf(s_val_bufs[OPT_ROW_ROTATION], sizeof(s_val_bufs[OPT_ROW_ROTATION]), "%u\xC2\xB0", (unsigned)deg);
+#endif
     snprintf(s_val_bufs[OPT_ROW_BLE], sizeof(s_val_bufs[OPT_ROW_BLE]), "%s", s_cached_ble ? "DISCONN" : "IDLE");
 
     s_values_dirty = false;
@@ -218,21 +256,33 @@ static void apply_options_values(void)
 
 void hud_screen_options_sync_values(bool tbt_on, uint8_t brightness_pct, const char *theme_name, uint8_t rot_idx, bool ble_connected)
 {
+    s_cached_tbt = tbt_on;
+#if BOARD_DISP_BRIGHTNESS_STEPS > 0
     if (brightness_pct > 100U) {
         brightness_pct = 100U;
     }
-
-    const char *tname = (theme_name != NULL && theme_name[0] != '\0') ? theme_name : "WHITE";
-
-    s_cached_tbt = tbt_on;
     s_cached_brightness = brightness_pct;
+#else
+    (void)brightness_pct;
+#endif
+
+#if BOARD_DISP_COLOR_MODE != BOARD_COLOR_MONO_1BIT
+    const char *tname = (theme_name != NULL && theme_name[0] != '\0') ? theme_name : "DEFAULT";
     size_t i = 0U;
     while (i < (sizeof(s_cached_theme) - 1U) && tname[i] != '\0') {
         s_cached_theme[i] = tname[i];
         i++;
     }
     s_cached_theme[i] = '\0';
+#else
+    (void)theme_name;
+#endif
+
+#if BOARD_DISP_CAN_ROTATE
     s_cached_rot = rot_idx;
+#else
+    (void)rot_idx;
+#endif
     s_cached_ble = ble_connected;
 
     if (s_root != NULL && lv_obj_has_flag(s_root, LV_OBJ_FLAG_HIDDEN)) {

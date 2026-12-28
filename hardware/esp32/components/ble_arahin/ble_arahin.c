@@ -84,6 +84,30 @@ static arahin_ble_event_t s_tx_event;
 static void ble_arahin_advertise(void);
 static int ble_arahin_gap_event(struct ble_gap_event *event, void *arg);
 
+static uint8_t build_board_cap_flags(void)
+{
+    uint8_t flags = 0U;
+#if (BOARD_DISP_COLOR_MODE != BOARD_COLOR_MONO_1BIT)
+    flags |= ARAHIN_HW_CAP_COLOR;
+#endif
+#if (BOARD_DISP_BRIGHTNESS_STEPS > 0)
+    flags |= ARAHIN_HW_CAP_BRIGHTNESS;
+#endif
+#if (BOARD_DISP_CAN_ROTATE != 0)
+    flags |= ARAHIN_HW_CAP_ROTATION;
+#endif
+#if (BOARD_UI_ANIM_ENABLE != 0)
+    flags |= ARAHIN_HW_CAP_ANIMATION;
+#endif
+#if (BOARD_HAS_TOUCH != 0)
+    flags |= ARAHIN_HW_CAP_TOUCH;
+#endif
+#if (BOARD_DISP_BRIGHTNESS_STEPS >= 16)
+    flags |= ARAHIN_HW_CAP_SMOOTH_FADE;
+#endif
+    return flags;
+}
+
 static void post_event_nonblocking(const arahin_ble_event_t *evt)
 {
     if (s_event_queue == NULL || evt == NULL) {
@@ -145,7 +169,7 @@ static int ble_arahin_gatt_access(uint16_t conn_handle, uint16_t attr_handle,
         if (chr_id != ARAHIN_CHR_CONTROL) {
             return BLE_ATT_ERR_READ_NOT_PERMITTED;
         }
-        uint8_t desc[10];
+        uint8_t desc[ARAHIN_HW_DESC_LEN];
         size_t desc_len = arahin_proto_encode_hw_descriptor(
             (uint8_t)BOARD_HARDWARE_TYPE_ID,
             (uint16_t)BOARD_DISPLAY_WIDTH,
@@ -153,6 +177,7 @@ static int ble_arahin_gatt_access(uint16_t conn_handle, uint16_t attr_handle,
             (uint8_t)FW_MAJ,
             (uint8_t)FW_MIN,
             (uint8_t)FW_PAT,
+            build_board_cap_flags(),
             desc);
         int rc = os_mbuf_append(ctxt->om, desc, (uint16_t)desc_len);
         return (rc == 0) ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;
@@ -436,7 +461,7 @@ static int ble_arahin_gap_event(struct ble_gap_event *event, void *arg)
                 taskEXIT_CRITICAL(&s_state_mux);
 
                 if (enabled) {
-                    uint8_t desc[10];
+                    uint8_t desc[ARAHIN_HW_DESC_LEN];
                     size_t desc_len = arahin_proto_encode_hw_descriptor(
                         (uint8_t)BOARD_HARDWARE_TYPE_ID,
                         (uint16_t)BOARD_DISPLAY_WIDTH,
@@ -444,6 +469,7 @@ static int ble_arahin_gap_event(struct ble_gap_event *event, void *arg)
                         (uint8_t)FW_MAJ,
                         (uint8_t)FW_MIN,
                         (uint8_t)FW_PAT,
+                        build_board_cap_flags(),
                         desc);
                     (void)send_control_notify(desc, desc_len);
                 }
