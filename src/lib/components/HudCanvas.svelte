@@ -1828,9 +1828,14 @@
           Return to HUD
         </button>
       {:else if $hudConfig.dashboardMode === 'bike_computer'}
-        <button class="m3-assist-chip reset-trip-chip" on:click={resetTripStats} title="Reset Trip Odometer">
+        <button
+          class="m3-assist-chip reset-trip-chip"
+          on:click={resetTripStats}
+          title={$t.trip.resetTrip}
+          aria-label={$t.trip.resetTrip}
+        >
           <span class="material-symbols-outlined chip-icon">restart_alt</span>
-          Reset Trip
+          {$t.trip.resetTrip}
         </button>
         <span class="m3-assist-chip trip-chip">
           <span class="material-symbols-outlined chip-icon">timer</span>
@@ -1838,7 +1843,7 @@
         </span>
         <span class="m3-assist-chip maxspd-chip">
           <span class="material-symbols-outlined chip-icon">speed</span>
-          Max: {$tripStats.maxSpeedKmh} km/h
+          {$t.trip.maxSpeedShort}: {$tripStats.maxSpeedKmh} km/h
         </span>
       {:else}
         <span class="m3-assist-chip shape-chip">

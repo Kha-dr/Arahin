@@ -25,7 +25,9 @@
     isLoadingRoute,
     swapRouteOriginDestination,
     reorderRoutePoints,
-    removeRouteStop
+    removeRouteStop,
+    tripStats,
+    resetTripStats
   } from '$lib/stores/spatialStore';
   import type { CachedRouteRecord } from '$lib/services/OfflineStorageService';
   import { bleService } from '$lib/services/BleService';
@@ -509,7 +511,7 @@
               {$currentRoute.destinationName || $currentRoute.summary || $t.app.route}
             </span>
             <span class="route-meta">
-              {formatDistance($currentRoute.distanceMeters)} · {formatDuration($currentRoute.durationSeconds, $t.trip.hourUnit, $t.trip.minUnit)}
+              {formatDistance($currentRoute.distanceMeters)} · {formatDuration($currentRoute.durationSeconds, $t.trip.hourUnit, $t.trip.minUnit)} · {(($tripStats.totalDistanceMeters || 0) / 1000).toFixed(1)} km
             </span>
           </div>
 
@@ -524,6 +526,16 @@
               <span>{getRecoveryBadgeLabel($recoveryState.mode, $recoveryState.targetLabel)} · {formatDistance($recoveryState.distanceMeters)}</span>
             </span>
           {/if}
+
+          <button
+            type="button"
+            class="strip-btn clear-btn"
+            on:click={resetTripStats}
+            title={$t.trip.resetTrip}
+            aria-label={$t.trip.resetTrip}
+          >
+            <span class="material-symbols-outlined" style="font-size: 16px;" aria-hidden="true">restart_alt</span>
+          </button>
 
           <button
             type="button"
@@ -1474,6 +1486,9 @@
     font-family: var(--md-sys-typescale-font-mono);
     font-size: 0.72rem;
     color: #94a3b8;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .journey-status-badge {

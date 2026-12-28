@@ -81,6 +81,7 @@ export interface HudConfig {
   spatialTilt?: boolean; // 2.5D Spatial Perspective: Tilted forward for depth perception & horizon vanishing look
   tiltAngle?: number; // Perspective tilt pitch angle: 0..65 degrees (default 45)
   ghostRoadStyle?: 'solid' | 'outline' | 'dashed'; // Crossroads appearance: solid gradient vs outline vs dashes (default 'solid')
+  autoResetTripOnStart?: boolean; // Automatically reset trip odometer when starting a journey (default false)
 }
 
 export interface TripStats {

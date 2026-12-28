@@ -105,6 +105,11 @@ export interface TranslationDictionary {
     hourUnit: string;
     minUnit: string;
     scrollToLab: string;
+    tripOdometer: string;
+    resetTrip: string;
+    autoResetTripOnStart: string;
+    autoResetTripHint: string;
+    maxSpeedShort: string;
   };
   hud: {
     vectorPreview: string;
@@ -541,7 +546,12 @@ export const translations: Record<SupportedLocale, TranslationDictionary> = {
       simLabel: 'SIM',
       hourUnit: 'j',
       minUnit: 'mnt',
-      scrollToLab: 'Gulir ke Lab Uji'
+      scrollToLab: 'Gulir ke Lab Uji',
+      tripOdometer: 'Odometer Perjalanan',
+      resetTrip: 'Reset Trip',
+      autoResetTripOnStart: 'Reset trip otomatis saat Mulai',
+      autoResetTripHint: 'Nolkan TRIP, WAKTU & kecepatan maks setiap kali memulai perjalanan.',
+      maxSpeedShort: 'Maks'
     },
     hud: {
       vectorPreview: 'Pratinjau Vektor HUD',
@@ -976,7 +986,12 @@ export const translations: Record<SupportedLocale, TranslationDictionary> = {
       simLabel: 'SIM',
       hourUnit: 'h',
       minUnit: 'min',
-      scrollToLab: 'Scroll to Lab Uji'
+      scrollToLab: 'Scroll to Lab Uji',
+      tripOdometer: 'Trip Odometer',
+      resetTrip: 'Reset Trip',
+      autoResetTripOnStart: 'Auto-reset trip on Start',
+      autoResetTripHint: 'Zero TRIP, TIME & Max speed each time you start a journey.',
+      maxSpeedShort: 'Max'
     },
     hud: {
       vectorPreview: 'HUD Vector Preview',

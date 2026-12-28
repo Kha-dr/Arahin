@@ -9,7 +9,9 @@
     autoRerouteEngine,
     telemetry,
     breadcrumbs,
-    downloadGpxFile
+    downloadGpxFile,
+    tripStats,
+    resetTripStats
   } from '../stores/spatialStore';
   import { appTheme } from '../stores/themeStore';
   import { locale, t, setLocale } from '../stores/localeStore';
@@ -522,6 +524,14 @@
     }
   }
 
+
+  function formatTripElapsed(seconds: number): string {
+    const total = Math.max(0, Math.floor(seconds || 0));
+    const h = Math.floor(total / 3600);
+    const m = Math.floor((total % 3600) / 60);
+    const s = total % 60;
+    return `${h.toString().padStart(2, '0')}:${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`;
+  }
 
   onDestroy(() => {
     destroyPickerMap();
@@ -1321,6 +1331,44 @@
                     </button>
                   </div>
                 </div>
+              </div>
+            </section>
+
+            <!-- Trip Odometer -->
+            <section class="settings-section">
+              <div class="section-heading">
+                <span class="section-kicker">{$t.trip.tripOdometer}</span>
+                <button
+                  type="button"
+                  class="m3-btn m3-btn-outlined btn-xs"
+                  on:click={resetTripStats}
+                >
+                  <span class="material-symbols-outlined" style="font-size: 16px;" aria-hidden="true">restart_alt</span>
+                  <span>{$t.trip.resetTrip}</span>
+                </button>
+              </div>
+
+              <div class="stat-tile">
+                <span class="stat-value">
+                  {(($tripStats.totalDistanceMeters || 0) / 1000).toFixed(1)} km · {formatTripElapsed($tripStats.elapsedTimeSeconds)} · {$t.trip.maxSpeedShort}: {$tripStats.maxSpeedKmh} km/h
+                </span>
+              </div>
+
+              <div class="toggle-row">
+                <label for="auto-reset-trip-toggle">
+                  <span class="control-label">{$t.trip.autoResetTripOnStart}</span>
+                  <span class="control-hint">{$t.trip.autoResetTripHint}</span>
+                </label>
+                <label class="m3-switch">
+                  <input
+                    id="auto-reset-trip-toggle"
+                    type="checkbox"
+                    checked={Boolean($hudConfig.autoResetTripOnStart)}
+                    on:change={(e) =>
+                      hudConfig.update((c) => ({ ...c, autoResetTripOnStart: e.currentTarget.checked }))}
+                  />
+                  <span class="switch-slider"></span>
+                </label>
               </div>
             </section>
 

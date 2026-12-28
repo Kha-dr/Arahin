@@ -46,7 +46,8 @@ const defaultHudConfig: HudConfig = {
   bleDeadband: false, // Spatial Deadband Throttling: Suppress redundant radio ticks when stationary
   spatialTilt: true, // 2.5D Spatial Perspective: Tilted forward for depth perception & horizon vanishing look
   tiltAngle: 45, // Default 45° perspective pitch
-  ghostRoadStyle: 'solid' // 'solid' | 'outline' | 'dashed'
+  ghostRoadStyle: 'solid', // 'solid' | 'outline' | 'dashed'
+  autoResetTripOnStart: false
 };
 
 // Load persistent HUD Configuration from localStorage if available
@@ -1439,6 +1440,9 @@ function sendClearRouteFrameToBle(): void {
  * starting GPS tracking if idle, evaluating lead-in to start, and flushing the initial BLE HUD frame.
  */
 export function startJourney(travelModeOverride?: 'TWO_WHEELER' | 'DRIVE' | 'BICYCLE'): void {
+  if (get(hudConfig).autoResetTripOnStart) {
+    resetTripStats();
+  }
   activeTripTravelMode = travelModeOverride ?? null;
   clearRecoveryState();
   lastSentTbtState = null;
