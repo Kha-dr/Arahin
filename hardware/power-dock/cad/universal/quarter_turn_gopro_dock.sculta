@@ -1,14 +1,14 @@
 # Ultra-Minimal Garmin-Style Quarter-Turn Receiver -> Compact 2-Prong GoPro Adapter
-# 33.5 mm OD x 5.6 mm circular housing + 12.5 mm GoPro prong drop (~18.1 mm total height).
+# 33.5 mm OD x 6.2 mm circular housing + 12.5 mm GoPro prong drop (~18.7 mm total height).
 units("mm")
 
 # Receiver housing parameters (mm)
 od_cup = 33.5
-h_cup = 5.6
+h_cup = 6.2           # 2.9 mm base floor below cavity -> 0.7 mm sealed roof over 2.2 mm reed pocket
 id_cavity = 30.2      # inner locking cavity ID
-h_cavity = 2.3        # inner locking cavity height (z = 2.3..4.6)
+h_cavity = 2.3        # inner locking cavity height (z = 2.9..5.2)
 id_ring = 22.6        # top retaining ring bore ID
-h_ring = 1.0          # top retaining ring thickness (z = 4.6..5.6)
+h_ring = 1.0          # top retaining ring thickness (z = 5.2..6.2)
 w_entry = 8.4         # opposing entry slot width at 0/180 deg (along X)
 
 # Center pogo pocket (oriented 90 deg from entry slots -> long axis along Y)
@@ -17,6 +17,16 @@ pogo_w = 5.0
 pogo_d = 2.2
 cable_exit_d = 3.8
 
+# Sealed mini NO reed switch blind pocket (MKA-10110 / GPS-14A: ~2.0 x 10 mm glass body)
+# Located at x = +6.9 mm (3.1 mm solid wall from pogo pocket; aligns with HUD magnet at 90 deg CW lock)
+reed_w = 2.6
+reed_l = 11.0
+reed_d = 2.2          # z = 0..2.2 from underside, leaving 0.7 mm sealed floor under z = 2.9 cavity
+reed_x = 6.9
+reed_y = 0.0
+reed_wire_w = 2.2     # underside routing channel to rear cable exit (>= 1.55 mm clear of pogo)
+reed_route_y = -8.4
+
 # Compact 2-prong GoPro mount parameters (mm)
 prong_od = 13.5
 prong_t = 2.8
@@ -24,7 +34,7 @@ prong_gap = 3.2
 prong_drop = 12.5
 m5_hole_d = 5.2
 
-_z_cav_bot = h_cup - h_ring - h_cavity    # 2.3 mm locking cavity floor
+_z_cav_bot = h_cup - h_ring - h_cavity    # 2.9 mm locking cavity floor
 
 # 1. Circular outer housing (33.5 mm OD, z = 0..5.6) + locking cavity + retaining bore + entry slots
 _cup_body = (
@@ -38,8 +48,16 @@ _entry_slots = box(id_cavity + 0.6, w_entry, h_ring + 1.0, at=(0, 0, h_cup - h_r
 # 2. Flat locking cavity floor (3.3 mm below top -> +0.30 mm clearance under 3.0 mm male bayonet)
 _prong_saddle = box(prong_gap + 2.0 * prong_t, prong_od, 1.0, at=(0, 0, -0.4))
 _pogo_pocket = box(pogo_w, pogo_l, pogo_d + 0.5, at=(0, 0, _z_cav_bot - pogo_d + (pogo_d + 0.5) * 0.5))
+_reed_pocket = box(reed_w, reed_l, reed_d + 0.5, at=(reed_x, reed_y, (reed_d - 0.5) * 0.5))
+_reed_wire_y_leg = box(reed_wire_w, 4.5, reed_d + 0.5, at=(reed_x, -7.25, (reed_d - 0.5) * 0.5))
+_reed_wire_x_leg = box(
+    reed_x + reed_wire_w * 0.5,
+    reed_wire_w,
+    reed_d + 0.5,
+    at=((reed_x + reed_wire_w * 0.5) * 0.5, reed_route_y, (reed_d - 0.5) * 0.5),
+)
 
-# Compact 3.8 mm rear cable exit notch (strictly <= 2.3 mm so clear of locking cavity)
+# Compact 3.8 mm rear cable exit notch (strictly <= 2.9 mm so clear of locking cavity)
 _cable_exit = (
     cyl(cable_exit_d * 0.5, od_cup * 0.5 - 2.0, segs=32, z0=4.5)
     | rot(90, 0, 0)
@@ -72,6 +90,9 @@ quarter_turn_gopro_dock = (
     | cut(_ring_bore)
     | cut(_entry_slots)
     | cut(_pogo_pocket)
+    | cut(_reed_pocket)
+    | cut(_reed_wire_y_leg)
+    | cut(_reed_wire_x_leg)
     | cut(_cable_exit)
     | cut(_m5_cut)
     | mat("asa_black", color=(0.14, 0.15, 0.17), roughness=0.42)

@@ -18,6 +18,16 @@ pogo_w = 5.0
 pogo_d = 2.2
 cable_exit_d = 3.8
 
+# Sealed mini NO reed switch blind pocket (MKA-10110 / GPS-14A: ~2.0 x 10 mm glass body)
+# Located at x = +6.9 mm (3.1 mm solid wall from pogo pocket; aligns with HUD magnet at 90 deg CW lock)
+reed_w = 2.6
+reed_l = 11.0
+reed_d = 2.2          # z = 2.4..4.6 above saddle apex, leaving 0.6 mm sealed floor under z = 5.2 cavity
+reed_x = 6.9
+reed_y = 0.0
+reed_wire_w = 2.2     # underside routing channel to rear cable exit (>= 1.55 mm clear of pogo)
+reed_route_y = -8.4
+
 # Underside handlebar saddle & 4 curved Garmin-style crescent O-ring ears (45/135/225/315 deg)
 r_saddle = 13.0       # R = 13.0 mm concave trough along X (fits 22-28.6 mm bars)
 d_saddle = 2.4        # trough depth (leaves solid 0.5 mm floor under pogo pocket)
@@ -32,6 +42,15 @@ _entry_slots = box(id_cavity + 0.6, w_entry, h_ring + 1.0, at=(0, 0, h_cup - h_r
 
 # 2. Flat locking cavity floor (3.3 mm below top -> +0.30 mm clearance under 3.0 mm male bayonet)
 _pogo_pocket = box(pogo_w, pogo_l, pogo_d + 0.5, at=(0, 0, _z_cav_bot - pogo_d + (pogo_d + 0.5) * 0.5))
+_reed_z_top = _z_cav_bot - 0.6         # 4.6 mm (0.6 mm sealed floor below z = 5.2; 2.2 mm above 2.4 mm saddle apex)
+_reed_pocket = box(reed_w, reed_l, _reed_z_top + 0.2, at=(reed_x, reed_y, (_reed_z_top - 0.2) * 0.5))
+_reed_wire_y_leg = box(reed_wire_w, 4.5, _reed_z_top + 0.2, at=(reed_x, -7.25, (_reed_z_top - 0.2) * 0.5))
+_reed_wire_x_leg = box(
+    reed_x + reed_wire_w * 0.5,
+    reed_wire_w,
+    _reed_z_top + 0.2,
+    at=((reed_x + reed_wire_w * 0.5) * 0.5, reed_route_y, (_reed_z_top - 0.2) * 0.5),
+)
 _cable_exit = (
     cyl(cable_exit_d * 0.5, od_cup * 0.5 - 2.0, segs=32, z0=4.5)
     | rot(90, 0, 0)
@@ -85,6 +104,9 @@ quarter_turn_band_dock = (
     | cut(_ring_bore)
     | cut(_entry_slots)
     | cut(_pogo_pocket)
+    | cut(_reed_pocket)
+    | cut(_reed_wire_y_leg)
+    | cut(_reed_wire_x_leg)
     | cut(_cable_exit)
     | cut(_saddle_cut)
     | mat("asa_black", color=(0.14, 0.15, 0.17), roughness=0.42)

@@ -1,6 +1,6 @@
 # Arahin 12V Motorcycle Power Dock Plan & Budget BOM
 
-> **Goal:** Power any Kilas Arahin HUD (Waveshare 1.75-G, GC9A01, or ESP32-C3) directly from a motorcycle's **12V ignition (`ACC`)** using a **waterproof 2-pin magnetic pogo-pin dock** — zero exposed USB-C port on the handlebar, snap-on/snap-off in 1 second, and protected against automotive stator voltage spikes.
+> **Goal:** Power any Kilas Arahin HUD (`Waveshare S3-AMOLED-1.75`, `ESP32-2432S028R CYD 2.8"`, or `ESP32-C3 + 1.3" / 0.42" OLED`) directly from a motorcycle's **12V ignition (`ACC`)** using a **waterproof 2-pin magnetic pogo-pin dock** — zero exposed USB-C port on the handlebar, snap-on/snap-off in 1 second, **0.00V dead when unmounted** (even with ignition ON in rain), and protected against automotive stator voltage spikes.
 >
 > **Recommended Fast Build (100% Non-Permanent, ~15 min, ~$6 / ~Rp 95k):**
 > `Add-a-Circuit ACC Fuse Tap` → `2-pin Waterproof Quick-Disconnect` → `DD4012SA (fixed 5V) + 1A PPTC + SS24 + SMAJ18A` (in 15 mm heat-shrink) → `2-Pin Magnetic Pogo Pair` → `2-pin Dupont/JST Header Plug` on the board's `5V` & `GND` header pins (zero permanent soldering on the Waveshare or bike harness).
@@ -12,42 +12,49 @@
 Never run raw 12V motorcycle stator power directly up to exposed handlebar pins. Split the system into two tiny modules:
 
 ```text
-[ Motorcycle 12V Ignition (ACC) ]  <-- Key-ON = HUD ON, Key-OFF = 0V (no battery drain)
+[ Motorcycle 12V Ignition (ACC) ]  <-- Key-ON = Armed, Key-OFF = 0V (no battery drain)
                │
                ▼
-┌──────────────────────────────────────────────────────────┐
-│  MODULE A: Under-Fairing Protection & Buck Box           │
-│  (Tucked behind headlight / under seat, potted/sealed)   │
-│                                                          │
-│  12V ACC ─► [1A PPTC] ─► [SS34] ─┬─► [XL7015 / LM2596HV] │
-│                            │     │      Buck (80V/60V)   │
-│                        [SMBJ24A] [100µF 50V]   │         │
-│                          TVS       Cap         ▼         │
-│                            │     │          5.00V DC     │
-│  GND ──────────────────────┴─────┴─────┬───────┘         │
-│                                        │ [22µF + 0.1µF]  │
-└────────────────────────────────────────┼─────────────────┘
-                                         │ 22 AWG 2-core silicone wire
+┌──────────────────────────────────────────────────────────────────┐
+│  MODULE A: Under-Fairing Protection & Buck Box                   │
+│  (Tucked behind headlight / under seat, potted/sealed)           │
+│                                                                  │
+│  12V ACC ─► [1A PPTC] ─► [SS24/34] ─┬─► [LMR16006 / XL7015 Buck] │
+│                            │        │       ▲  EN/SHDN           │
+│                        [SMBJ24A] [100µF]    │  (or AO3401 on 5V) │
+│                          TVS       Cap   [MMBT3904 + 220k]       │
+│                            │        │       ▲                    │
+│  GND ──────────────────────┴────────┴──┬────┼──────┐             │
+│                                        │    │      │             │
+│   (Optional Jumper: DOCK_EN ──► GND    │    │      ▼             │
+│    for Always-ON ACC mode)             │    │   5.00V DC         │
+└────────────────────────────────────────┼────┼──────┼─────────────┘
+                                         │    │      │ 22 AWG 3-core
+                                     GND │ DOCK_EN   │ 5V (silicone)
+                                         ▼    │      ▼
+┌──────────────────────────────────────────────────────────────────┐
+│  MODULE B: Handlebar Quarter-Turn Magnetic Pogo Dock             │
+│  - Pogo pins carry ONLY 5.0V + GND (0.00V dead when unmounted!)  │
+│  - Sealed NO Reed Switch (MKA-10110 / GPS-14A) inside dock:      │
+│    shorts DOCK_EN ─► GND ONLY when HUD trigger magnet is locked  │
+│  - Twist-Lock TPU/PETG Weather Cap (quarter_turn_weather_cap)    │
+│    shields pins from rain spray & road grit when riding bare     │
+└────────────────────────────────────────┬─────────────────────────┘
+                                         │ Quarter-turn lock + pogo
                                          ▼
-┌──────────────────────────────────────────────────────────┐
-│  MODULE B: Handlebar 2-Pin Magnetic Pogo Dock            │
-│  - Carries ONLY regulated 5.0V + GND (safe & fused)      │
-│  - Polarity-keyed N/S magnets (impossible to reverse)    │
-│  - 0V dead when ignition is OFF (rain-safe when parked)  │
-└────────────────────────────────────────┬─────────────────┘
-                                         │ Snap-on gold pads
-                                         ▼
-┌──────────────────────────────────────────────────────────┐
-│  Kilas HUD Enclosure (Completely Sealed — OTA Updates)   │
-│  [Dock 5V Pad] ─► [SS14 OR-ing Diode] ─► Board 5V / VBUS │
-│  [Dock GND Pad] ───────────────────────► Board GND       │
-└──────────────────────────────────────────────────────────┘
+┌──────────────────────────────────────────────────────────────────┐
+│  Kilas HUD Enclosure (Completely Sealed — BLE OTA Updates)       │
+│  - Embedded ∅5×1.5 mm N52 trigger magnet in quarter-turn bayonet │
+│  [Dock 5V Pad] ─► [SS14 OR-ing Diode] ─► Board 5V / VBUS         │
+│  [Dock GND Pad] ───────────────────────► Board GND               │
+└──────────────────────────────────────────────────────────────────┘
 ```
 
 ### Why This Works So Well
 - **No exposed USB-C port:** Because Arahin supports **Wireless BLE OTA**, you only use USB-C once on your desk, then seal the enclosure.
-- **Zero battery drain:** Tapping the **ignition-switched 12V (`ACC`)** means the dock is completely dead (`0V`) when the key is off — rain on the empty dock cannot short or corrode energized pins.
-- **Surge & vibration safe:** Motorcycle stators produce **35V–60V load-dump spikes** when revving or switching headlights. Standard 5V USB car chargers (rated 24V–30V) fry easily; an **XL7015 (80V max)** + **SMBJ24A TVS** survives effortlessly.
+- **Zero battery drain:** Tapping the **ignition-switched 12V (`ACC`)** means the system is completely dead (`0V`) when the key is off — rain on the parked dock cannot short or corrode energized pins.
+- **Unmounted + Riding in Rain protection (Zero Electrolysis):** Rainwater has enough resistance that it won't trip a 1A fuse, *but* leaving live `5V` across exposed wet pogo pins during a ride without the HUD mounted drives **electrolysis and galvanic corrosion** — rapidly pitting gold plating and eating spring contacts into green copper salts. A **3-wire harness (`5V`, `GND`, `DOCK_EN`)** with a sealed **Normally-Open (NO) magnetic reed switch** (`MKA-10110` / `GPS-14A`) inside the dock shorts `DOCK_EN` to `GND` **only** when the HUD's embedded `∅5×1.5 mm` N52 trigger magnet locks into the quarter-turn bay. Unmounted pogo pins stay **0.00V dead** even with ignition ON in a downpour (a simple `DOCK_EN → GND` jumper restores always-on ACC mode if you skip the reed switch). Add the **Twist-Lock TPU/PETG Weather Cap** (`quarter_turn_weather_cap.sculta`) to physically keep rain spray and road grit off the pins when unmounted.
+- **Surge & vibration safe:** Motorcycle stators produce **35V–60V load-dump spikes** when revving or switching headlights. Standard 5V USB car chargers (rated 24V–30V) fry easily; an **LMR16006 (60V)** / **XL7015 (80V)** + **SMAJ18A / SMBJ24A TVS** survives effortlessly.
 
 ---
 
@@ -98,9 +105,15 @@ Never run raw 12V motorcycle stator power directly up to exposed handlebar pins.
 
 | Addition Over Option A | Est. USD | Est. IDR | Notes |
 | :--- | :---: | :---: | :--- |
-| Custom 25×20mm JLCPCB 2-layer protection + buck PCB (5 pcs) | $5.00 | Rp 80,000 | Combines `PPTC + SS34 + SMBJ24A + XL7015/TPS5430 + caps` into one tiny sealed module |
-| 3D-printed **PETG / ASA** twist-lock handlebar mount | $3.00–$6.00 | Rp 50,000–95,000 | UV + heat resistant (avoid PLA — melts in tropical sun!) |
+| Custom 25×20mm JLCPCB 2-layer protection + buck PCB (5 pcs) | $5.00 | Rp 80,000 | Combines `PPTC + SS24/34 + SMAJ18A/SMBJ24A + LMR16006/XL7015 + caps` into one tiny sealed module |
+| **0V Rain Auto-Shutoff Add-On** (reed + magnet + switch) | ~$0.50 | ~Rp 8,000 | Sealed `MKA-10110` / `GPS-14A` NO reed switch + `∅5×1.5 mm` N52 HUD magnet + `MMBT3904` + `220k` resistor (for `LMR16006` / bucks with `EN`/`SHDN`), or `AO3401` P-MOSFET high-side switch (for DIY fixed bucks without `EN`) |
+| 3D-printed **PETG / ASA** twist-lock handlebar mount + **TPU/PETG weather cap** | $3.00–$6.00 | Rp 50,000–95,000 | UV + heat resistant (avoid PLA — melts in tropical sun!); `quarter_turn_weather_cap.sculta` seals empty dock |
 | M3 stainless hardware + rubber O-ring | $1.50 | Rp 25,000 | Vibration-resistant handlebar clamp |
+
+#### How the ~$0.50 Auto-Shutoff Circuit Works
+- **For `LMR16006` PCB / bucks with `EN`/`SHDN` (`MMBT3904` + `220k`):** A `220k` pull-up holds `DOCK_EN` and the `MMBT3904` NPN base high when unmounted, clamping the buck's active-high `SHDN` pin to `GND` (`0.00V` out). When the HUD locks in, the `MKA-10110` reed switch shorts `DOCK_EN` to `GND`, turning `MMBT3904` off so the buck's `R_EN` pull-up enables `5.0V` output.
+- **For DIY fixed bucks without `EN` (`DD4012SA` / `MP1584EN`):** Place an **`AO3401` P-MOSFET** in series on the `5V` output (`Source → Buck 5V`, `Drain → Pogo 5V`) with a `220k` resistor from `Gate` to `Source` and `Gate` wired to `DOCK_EN`. Unmounted = `V_GS = 0V` (OFF, `0.00V` at pins); mounted = reed pulls `Gate` to `GND` (`V_GS = -5V`, ON).
+- **Optional Bypass:** Short `DOCK_EN` → `GND` at Module A (or run a 2-core cable) for always-on ACC mode without a reed switch.
 
 ---
 
@@ -109,8 +122,8 @@ Never run raw 12V motorcycle stator power directly up to exposed handlebar pins.
 | Board | Dock `5V` Pin | Dock `GND` Pin | Notes |
 | :--- | :--- | :--- | :--- |
 | **Waveshare S3-AMOLED-1.75** | `5V` / `VBUS` pad (via `SS14` diode) | `GND` pad | Draws ~150–250 mA peak @ 5V; AXP2101 regulates cleanly to 3.3V |
-| **GC9A01 Round (ESP32-S3)** | `5V` / `VIN` pin (via `SS14` diode) | `GND` pin | Draws ~120–180 mA peak @ 5V |
-| **ESP32-C3 + TFT / OLED** | `5V` pin (via `SS14` diode) | `GND` pin | Draws ~60–120 mA peak @ 5V |
+| **ESP32-2432S028R CYD 2.8"** | `5V` / `VIN` pin (via `SS14` diode) | `GND` pin | Draws ~180–260 mA peak @ 5V (2.8" TFT + backlight) |
+| **ESP32-C3 + 1.3" / 0.42" OLED** | `5V` pin (via `SS14` diode) | `GND` pin | Draws ~50–120 mA peak @ 5V |
 
 ### Critical Safety Detail: The `SS14` OR-ing Diode
 Put one tiny **`SS14` Schottky diode** in series between the HUD's `5V` pogo pad and the board's `5V/VBUS` pin (`Anode → Pogo Pad`, `Cathode → Board 5V`):
@@ -123,13 +136,14 @@ Put one tiny **`SS14` Schottky diode** in series between the HUD's `5V` pogo pad
 
 1. **Flat Pads vs. Spring Pins:**
    - Put the **spring-loaded pogo pins** on the **handlebar dock** (facing slightly downward/angled or recessed with a small drain channel) and the **flush gold contact pads** on the back of the **HUD enclosure**. Flush pads on the HUD are trivial to waterproof with `B-7000` or neutral-cure RTV silicone.
-2. **Mechanical Retention (Don't Rely on Magnets Alone!):**
+2. **Mechanical Retention + Rain Shielding (Don't Rely on Magnets Alone!):**
    - Potholes and speed bumps will knock a magnet-only mount off a motorcycle handlebar.
    - Use a **quarter-turn twist-lock (Garmin/QuadLock style) or snap-clip cradle** to hold the HUD mechanically, and let the **magnetic pogo connector** self-align the electrical contacts inside the cradle!
+   - Embed the `∅5×1.5 mm` N52 trigger magnet inside the HUD bayonet so it aligns over the dock's potted `MKA-10110` reed switch only when twisted into the locked position, and carry the **Twist-Lock TPU/PETG Weather Cap** (`quarter_turn_weather_cap.sculta`) to shield the empty dock from road grit and spray.
 3. **Neutral-Cure Silicone Only:**
    - When potting the under-fairing buck box or sealing pogo pad backs, use **neutral-cure (oxime/alkoxy) RTV silicone** or **epoxy** — never acidic acetic-cure bathroom silicone (it corrodes copper traces).
 4. **Drip Loop:**
-   - Route the 2-core cable with a slight downward loop before entering the under-fairing box so rainwater drips off the cable instead of wicking into the housing.
+   - Route the 3-core cable (`5V`, `GND`, `DOCK_EN`) with a slight downward loop before entering the under-fairing box so rainwater drips off the cable instead of wicking into the housing.
 
 ---
 
@@ -146,7 +160,8 @@ Put one tiny **`SS14` Schottky diode** in series between the HUD's `5V` pogo pad
    - Snap the magnetic pogo pair together and double-check `+5V` and `GND` with a multimeter **twice** before soldering to the HUD.
 4. **Ignition Cycle Test on Bike:**
    - Tap an ignition-switched fuse (`ACC` — e.g. horn or tail light, verify 0V with key OFF and ~12.4V–14.4V with engine running).
-   - Key ON → HUD boots to Standby QR in ~1.5s and auto-connects to PWA.
+   - Key ON (unmounted) → if reed auto-shutoff is installed, empty handlebar dock must read `0.00V` (test `5.0V` output by locking the HUD in place, touching a test magnet to the reed zone, or temporarily jumpering `DOCK_EN → GND`).
+   - Key ON (HUD mounted) → HUD boots to Standby QR in ~1.5s and auto-connects to PWA.
    - Rev engine to 6,000+ RPM → confirm stable 5.0V output with no HUD flicker or reboot.
    - Key OFF → HUD powers down cleanly; handlebar dock reads `0.00V`.
 

@@ -7,6 +7,8 @@ export const PowerDockPcb = () => (
     <net name="V_FUSED" isPowerNet nominalTraceWidth={0.4} />
     <net name="V_PROT" isPowerNet nominalTraceWidth={0.4} />
     <net name="SW" nominalTraceWidth={0.35} />
+    <net name="SHDN" nominalTraceWidth={0.25} />
+    <net name="DOCK_EN" nominalTraceWidth={0.25} />
     <net name="VOUT_5V" isPowerNet nominalTraceWidth={0.4} />
     <net name="GND" isGroundNet nominalTraceWidth={0.3} />
 
@@ -143,6 +145,49 @@ export const PowerDockPcb = () => (
       pcbRotation={-90}
       connections={{
         pin1: "net.V_PROT",
+        pin2: "net.SHDN",
+      }}
+    />
+
+    <resistor
+      name="R_BASE"
+      resistance="220k"
+      footprint="0603"
+      supplierPartNumbers={{ jlcpcb: ["C22961"] }}
+      schSheetName="Main"
+      schX={8.5}
+      schY={-3.2}
+      schRotation={270}
+      pcbX={7.8}
+      pcbY={1.1}
+      pcbRotation={-90}
+      connections={{
+        pin1: "net.V_PROT",
+        pin2: "net.DOCK_EN",
+      }}
+    />
+
+    <transistor
+      name="Q1"
+      type="npn"
+      manufacturerPartNumber="MMBT3904"
+      footprint="sot23"
+      supplierPartNumbers={{ jlcpcb: ["C20526"] }}
+      pinLabels={{
+        pin1: "base",
+        pin2: "emitter",
+        pin3: "collector",
+      }}
+      schSheetName="Main"
+      schX={10.5}
+      schY={-3.8}
+      pcbX={7.0}
+      pcbY={-9.8}
+      pcbRotation={90}
+      connections={{
+        collector: "net.SHDN",
+        emitter: "net.GND",
+        base: "net.DOCK_EN",
       }}
     />
 
@@ -177,10 +222,9 @@ export const PowerDockPcb = () => (
         GND: "net.GND",
         SW: "net.SW",
         FB: "net.FB",
+        SHDN: "net.SHDN",
       }}
     />
-
-    <trace name="T_EN" from=".R_EN > .pin2" to="U1.SHDN" />
 
     <capacitor
       name="C3"
@@ -279,7 +323,7 @@ export const PowerDockPcb = () => (
       footprint="1206"
       supplierPartNumbers={{ jlcpcb: ["C12891"] }}
       schSheetName="Main"
-      schX={16.0}
+      schX={15.8}
       schY={0}
       schRotation={270}
       pcbX={-4.0}
@@ -297,7 +341,7 @@ export const PowerDockPcb = () => (
       footprint="0603"
       supplierPartNumbers={{ jlcpcb: ["C14663"] }}
       schSheetName="Main"
-      schX={17.5}
+      schX={17.2}
       schY={0}
       schRotation={270}
       pcbX={3.5}
@@ -311,21 +355,22 @@ export const PowerDockPcb = () => (
 
     <pinheader
       name="J2"
-      pinCount={2}
+      pinCount={3}
       pitch="2.54mm"
       gender="male"
-      footprint="pinrow2_p2.54mm"
+      footprint="pinrow3_p2.54mm"
       showSilkscreenPinLabels={true}
-      pinLabels={["VOUT_5V", "GND"]}
+      pinLabels={["VOUT_5V", "GND", "DOCK_EN"]}
       schSheetName="Main"
       schWidth={1.1}
-      schX={19.5}
+      schX={18.8}
       schY={0}
       pcbX={0}
       pcbY={-13.5}
       connections={{
         pin1: "net.VOUT_5V",
         pin2: "net.GND",
+        pin3: "net.DOCK_EN",
       }}
     />
 

@@ -20,6 +20,13 @@ pogo_d = 1.8
 wire_d = 2.0
 wire_pitch = 4.0
 
+# Blind trigger magnet recess (5.2 x 1.6 mm for 5 x 1.5 mm N52 magnet)
+# Located at (0, +6.9) perpendicular to wings -> aligns over dock reed pocket (x = +6.9) when locked 90 deg CW
+mag_d = 5.2
+mag_depth = 1.6
+mag_x = 0.0
+mag_y = 6.9
+
 # 1. Circular mounting flange (32.0 mm OD, z = 0..1.8) + 4x M2 holes at 45/135/225/315 deg
 _hp = (hole_bc * 0.5) * 0.70710678
 _bolt_holes_2d = [
@@ -41,13 +48,19 @@ _wings = (
     | extrude2d(t_flange + h_proud - t_wing, t_flange + h_proud)
 )
 
-# 3. Centered 2-pin pogo pad recess (11.5 x 5.0 x 2.2 mm) + wire pass-throughs (aligned along X with wings)
+# 3. Centered 2-pin pogo pad recess (11.5 x 5.0 x 1.8 mm) + wire pass-throughs + blind magnet recess
 _z_top = t_flange + h_proud
 _pogo_recess = box(pogo_w, pogo_h, pogo_d + 0.5, at=(0, 0, _z_top - pogo_d + (pogo_d + 0.5) * 0.5))
 _wire_holes = [
     cyl(wire_d * 0.5, _z_top - pogo_d + 1.0, segs=24, at=(x, 0, (_z_top - pogo_d) * 0.5))
     for x in [-wire_pitch * 0.5, wire_pitch * 0.5]
 ]
+_mag_recess = cyl(
+    mag_d * 0.5,
+    mag_depth + 0.5,
+    segs=36,
+    at=(mag_x, mag_y, _z_top - mag_depth + (mag_depth + 0.5) * 0.5),
+)
 
 universal_quarter_turn_puck = (
     _flange
@@ -55,5 +68,6 @@ universal_quarter_turn_puck = (
     | add(_wings)
     | cut(_pogo_recess)
     | cut(_wire_holes)
+    | cut(_mag_recess)
     | mat("asa_charcoal", color=(0.18, 0.20, 0.22), roughness=0.44)
 )

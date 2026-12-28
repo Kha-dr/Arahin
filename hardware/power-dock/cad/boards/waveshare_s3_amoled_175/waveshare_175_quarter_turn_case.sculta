@@ -44,6 +44,13 @@ pogo_d = 1.8
 wire_d = 2.0
 wire_pitch = 4.0
 
+# Blind trigger magnet recess (5.2 x 1.6 mm for 5 x 1.5 mm N52 magnet)
+# Located at (0, +6.9) perpendicular to wings -> aligns over dock reed pocket (x = +6.9) when locked 90 deg CW
+mag_d = 5.2
+mag_depth = 1.6
+mag_x = 0.0
+mag_y = 6.9
+
 def _side_slot(w, h, r_mid, z_c, angle_deg) = (
     rect2d(w, h, r=0.8, segs=6)
     | extrude2d(-6.0, 6.0)
@@ -77,6 +84,12 @@ _wire_holes = [
     cyl(wire_d * 0.5, t_rear + h_proud - pogo_d + 1.0, segs=24, at=(x, 0, (t_rear - (h_proud - pogo_d)) * 0.5))
     for x in [-wire_pitch * 0.5, wire_pitch * 0.5]
 ]
+_mag_recess = cyl(
+    mag_d * 0.5,
+    mag_depth + 0.5,
+    segs=36,
+    at=(mag_x, mag_y, -h_proud + (mag_depth - 0.5) * 0.5),
+)
 
 rear_body = (
     _lower_cup
@@ -87,6 +100,7 @@ rear_body = (
     | add(_wings)
     | cut(_pogo_recess)
     | cut(_wire_holes)
+    | cut(_mag_recess)
     | mat("asa_slate", color=(0.28, 0.30, 0.33), roughness=0.50)
 )
 

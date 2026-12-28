@@ -6,6 +6,8 @@ COMPONENTS:
  - C1: 10uF cap1206_nonpolarized capacitor
  - C2: 100nF cap0603_nonpolarized capacitor
  - R_EN: 100kΩ res0603 resistor
+ - R_BASE: 220kΩ res0603 resistor
+ - Q1: Q1, source_component
  - U1: LMR16006XDDCR, sot23_6
  - C3: 100nF cap0603_nonpolarized capacitor
  - D3: D3, source_component
@@ -26,15 +28,17 @@ NET: V_FUSED
 
 NET: V_PROT
   - U1 VIN
+  - R_BASE pin1
   - R_EN pin1
   - C2 pin1 (+)
   - C1 pin1 (+)
   - D2 pin1 (-)
   - D1 pin1 (-)
 
-NET: U1_SHDN
-  - R_EN pin2
+NET: SHDN
   - U1 SHDN
+  - Q1 collector
+  - R_EN pin2
 
 NET: U1_CB
   - C3 pin1 (+)
@@ -65,10 +69,16 @@ NET: GND
   - R2 pin2
   - D3 pin2 (+)
   - U1 GND
+  - Q1 emitter
   - C2 pin2 (-)
   - C1 pin2 (-)
   - D2 pin2 (+)
   - J1 GND
+
+NET: DOCK_EN
+  - J2 DOCK_EN
+  - Q1 base
+  - R_BASE pin2
 
 
 COMPONENT_PINS:
@@ -98,13 +108,22 @@ C2 (100nF cap0603_nonpolarized)
 
 R_EN (100kΩ res0603)
 - pin1(anode, pos, left): NETS(V_PROT)
-- pin2(cathode, neg, right): NETS(U1_SHDN)
+- pin2(cathode, neg, right): NETS(SHDN)
+
+R_BASE (220kΩ res0603)
+- pin1(anode, pos, left): NETS(V_PROT)
+- pin2(cathode, neg, right): NETS(DOCK_EN)
+
+Q1 (MMBT3904)
+- pin1(base, b): NETS(DOCK_EN)
+- pin2(emitter, e): NETS(GND)
+- pin3(collector, c): NETS(SHDN)
 
 U1 (LMR16006XDDCR)
 - pin1(CB): NETS(U1_CB)
 - pin2(GND): NETS(GND)
 - pin3(FB): NETS(FB)
-- pin4(SHDN): NETS(U1_SHDN)
+- pin4(SHDN): NETS(SHDN)
 - pin5(VIN): NETS(V_PROT)
 - pin6(SW): NETS(SW)
 
@@ -139,3 +158,4 @@ C5 (100nF cap0603_nonpolarized)
 J2
 - pin1(VOUT_5V): NETS(VOUT_5V)
 - pin2(GND): NETS(GND)
+- pin3(DOCK_EN): NETS(DOCK_EN)
