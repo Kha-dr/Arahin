@@ -1,4 +1,5 @@
 import type { BoardCapabilities, LatLng, ManeuverType, TbtGuidanceState } from './types';
+import type { SavedRideLogRecord } from '../services/OfflineStorageService';
 import { GeoMath } from './GeoMath';
 import { NAVIGATION_CONFIG } from '../config/navigationConfig';
 
@@ -1298,7 +1299,106 @@ export class BlePacketProtocol {
   }
 
   /**
-   * Decodes inbound MAP_SYNC_CHAR notification frames (0x81, 0x82, 0x83, 0x84).
+   * Encodes MAP_SYNC_CHAR Trip List Request frame (0x20).
+   */
+  static encodeTripListRequest(): Uint8Array {
+    return new Uint8Array([MAP_SYNC_OP_TRIP_LIST]);
+  }
+
+  /**
+   * Encodes MAP_SYNC_CHAR Trip Read Chunk frame (0x21).
+   */
+  static encodeTripReadChunk(tripId: number, offset: number): Uint8Array {
+    const packet = new Uint8Array(9);
+    const view = new DataView(packet.buffer);
+    packet[0] = MAP_SYNC_OP_TRIP_READ_CHUNK;
+    view.setUint32(1, tripId >>> 0, true);
+    view.setUint32(5, offset >>> 0, true);
+    return packet;
+  }
+
+  /**
+   * Encodes MAP_SYNC_CHAR Trip Delete frame (0x22).
+   */
+  static encodeTripDelete(tripId: number): Uint8Array {
+    const packet = new Uint8Array(5);
+    const view = new DataView(packet.buffer);
+    packet[0] = MAP_SYNC_OP_TRIP_DELETE;
+    view.setUint32(1, tripId >>> 0, true);
+    return packet;
+  }
+
+  /**
+   * Encodes MAP_SYNC_CHAR Trip Clear All frame (0x23).
+   */
+  static encodeTripClearAll(): Uint8Array {
+    return new Uint8Array([MAP_SYNC_OP_TRIP_CLEAR_ALL]);
+  }
+
+  /**
+   * Encodes MAP_SYNC_CHAR Trip Set Recording frame (0x24).
+   */
+  static encodeTripSetRecording(enabled: boolean): Uint8Array {
+    return new Uint8Array([MAP_SYNC_OP_TRIP_SET_RECORDING, enabled ? 1 : 0]);
+  }
+
+  /**
+   * Decodes a `.atp` binary trip file ("ATP1") into a SavedRideLogRecord.
+   */
+  static decodeAtpTripBinary(bytes: Uint8Array): SavedRideLogRecord | null {
+    if (!bytes || bytes.length < 20) {
+      return null;
+    }
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    if (view.getUint32(0, true) !== 0x31505441) {
+      return null;
+    }
+
+    const tripId = view.getUint32(4, true);
+    const distanceM = view.getUint32(8, true);
+    const durationS = view.getUint32(12, true);
+    const maxSpeedKmhX10 = view.getUint16(16, true);
+    const headerPointCount = view.getUint16(18, true);
+
+    const availableRecords = Math.floor((bytes.length - 20) / 12);
+    const recordCount = Math.min(headerPointCount, availableRecords);
+    const nowMs = Date.now();
+    const startTimestamp = tripId >= 1_000_000_000 ? tripId : Math.max(0, Math.floor(nowMs / 1000) - durationS);
+    const endTimestamp = startTimestamp + durationS;
+
+    const points: SavedRideLogRecord['points'] = [];
+    let elapsedS = 0;
+    for (let i = 0; i < recordCount; i++) {
+      const recOffset = 20 + i * 12;
+      const lat = view.getInt32(recOffset, true) / 1e7;
+      const lng = view.getInt32(recOffset + 4, true) / 1e7;
+      const speedKmh = view.getUint16(recOffset + 8, true) / 10;
+      const dtS = view.getUint16(recOffset + 10, true);
+      elapsedS += dtS;
+      points.push({
+        timestamp: startTimestamp + elapsedS,
+        lat,
+        lng,
+        altitude: 0,
+        speedKmh
+      });
+    }
+
+    return {
+      id: `kilas_${tripId}`,
+      filename: `kilas_trip_${tripId}.atp`,
+      startTimestamp,
+      endTimestamp,
+      pointCount: points.length,
+      totalDistanceMeters: distanceM,
+      maxSpeedKmh: maxSpeedKmhX10 / 10,
+      savedAt: nowMs,
+      points
+    };
+  }
+
+  /**
+   * Decodes inbound MAP_SYNC_CHAR notification frames (0x81, 0x82, 0x83, 0x84, 0x85, 0x86).
    */
   static decodeMapSyncResponse(data: Uint8Array): MapSyncResponse | null {
     if (!data || data.length < 1) {
@@ -1343,13 +1443,25 @@ export class BlePacketProtocol {
         if (data.length < 14) return null;
         const backend = data[1];
         if (backend > 2) return null;
-        return {
-          type: 'stats',
+        const baseStats = {
+          type: 'stats' as const,
           backend: backend as 0 | 1 | 2,
           cachedTiles: view.getUint32(2, true),
           freeKb: view.getUint32(6, true),
           totalKb: view.getUint32(10, true)
         };
+        if (data.length >= 21) {
+          const flags = data[20];
+          return {
+            ...baseStats,
+            tripCount: view.getUint16(14, true),
+            tripUsedKb: view.getUint32(16, true),
+            hasGps: (flags & 0x01) !== 0,
+            tripRecordEnabled: (flags & 0x02) !== 0,
+            tripRecordingActive: (flags & 0x04) !== 0
+          };
+        }
+        return baseStats;
       }
       case MAP_SYNC_RSP_ROUTE_ACK: {
         if (data.length < 6) return null;
@@ -1358,6 +1470,36 @@ export class BlePacketProtocol {
           status: data[1],
           routeId: view.getUint16(2, true),
           pointCount: view.getUint16(4, true)
+        };
+      }
+      case MAP_SYNC_RSP_TRIP_LIST: {
+        if (data.length < 2) return null;
+        const count = data[1];
+        if (data.length < 2 + count * 14) return null;
+        const trips: KilasTripSummary[] = [];
+        for (let i = 0; i < count; i++) {
+          const offset = 2 + i * 14;
+          trips.push({
+            tripId: view.getUint32(offset, true),
+            distanceM: view.getUint32(offset + 4, true),
+            durationS: view.getUint32(offset + 8, true),
+            maxSpeedKmhX10: view.getUint16(offset + 12, true)
+          });
+        }
+        return {
+          type: 'trip_list',
+          trips
+        };
+      }
+      case MAP_SYNC_RSP_TRIP_CHUNK: {
+        if (data.length < 14) return null;
+        return {
+          type: 'trip_chunk',
+          status: data[1],
+          tripId: view.getUint32(2, true),
+          offset: view.getUint32(6, true),
+          totalSize: view.getUint32(10, true),
+          data: data.slice(14)
         };
       }
       default:
@@ -1559,17 +1701,44 @@ export const MAP_SYNC_OP_ROUTE_PUT_CHUNK = 0x11;
 export const MAP_SYNC_OP_ROUTE_PUT_COMMIT = 0x12;
 export const MAP_SYNC_OP_ROUTE_PUT_SINGLE = 0x13;
 export const MAP_SYNC_OP_ROUTE_CLEAR = 0x14;
+export const MAP_SYNC_OP_TRIP_LIST = 0x20;
+export const MAP_SYNC_OP_TRIP_READ_CHUNK = 0x21;
+export const MAP_SYNC_OP_TRIP_DELETE = 0x22;
+export const MAP_SYNC_OP_TRIP_CLEAR_ALL = 0x23;
+export const MAP_SYNC_OP_TRIP_SET_RECORDING = 0x24;
 
 export const MAP_SYNC_RSP_QUERY = 0x81;
 export const MAP_SYNC_RSP_TILE_ACK = 0x82;
 export const MAP_SYNC_RSP_STATS = 0x83;
 export const MAP_SYNC_RSP_ROUTE_ACK = 0x84;
+export const MAP_SYNC_RSP_TRIP_LIST = 0x85;
+export const MAP_SYNC_RSP_TRIP_CHUNK = 0x86;
+
+export interface KilasTripSummary {
+  tripId: number;
+  distanceM: number;
+  durationS: number;
+  maxSpeedKmhX10: number;
+}
 
 export type MapSyncResponse =
   | { type: 'query_result'; count: number; cachedBitmask: Uint8Array; backend: 0 | 1 | 2; cachedTiles: number; freeKb: number }
   | { type: 'tile_ack'; status: number; tx: number; ty: number; backend: 0 | 1 | 2; cachedTiles: number; freeKb: number }
-  | { type: 'stats'; backend: 0 | 1 | 2; cachedTiles: number; freeKb: number; totalKb: number }
-  | { type: 'route_ack'; status: number; routeId: number; pointCount: number };
+  | {
+      type: 'stats';
+      backend: 0 | 1 | 2;
+      cachedTiles: number;
+      freeKb: number;
+      totalKb: number;
+      tripCount?: number;
+      tripUsedKb?: number;
+      hasGps?: boolean;
+      tripRecordEnabled?: boolean;
+      tripRecordingActive?: boolean;
+    }
+  | { type: 'route_ack'; status: number; routeId: number; pointCount: number }
+  | { type: 'trip_list'; trips: KilasTripSummary[] }
+  | { type: 'trip_chunk'; status: number; tripId: number; offset: number; totalSize: number; data: Uint8Array };
 
 export const encodeMapPoseCommand = BlePacketProtocol.encodeMapPoseCommand;
 export const encodeMapQueryTiles = BlePacketProtocol.encodeMapQueryTiles;
@@ -1584,5 +1753,11 @@ export const encodeRoutePutChunk = BlePacketProtocol.encodeRoutePutChunk;
 export const encodeRoutePutCommit = BlePacketProtocol.encodeRoutePutCommit;
 export const encodeRoutePutSingle = BlePacketProtocol.encodeRoutePutSingle;
 export const encodeRouteClear = BlePacketProtocol.encodeRouteClear;
+export const encodeTripListRequest = BlePacketProtocol.encodeTripListRequest;
+export const encodeTripReadChunk = BlePacketProtocol.encodeTripReadChunk;
+export const encodeTripDelete = BlePacketProtocol.encodeTripDelete;
+export const encodeTripClearAll = BlePacketProtocol.encodeTripClearAll;
+export const encodeTripSetRecording = BlePacketProtocol.encodeTripSetRecording;
+export const decodeAtpTripBinary = BlePacketProtocol.decodeAtpTripBinary;
 export const decodeMapSyncResponse = BlePacketProtocol.decodeMapSyncResponse;
 

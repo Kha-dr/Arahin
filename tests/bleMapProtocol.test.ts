@@ -16,10 +16,18 @@ import {
   MAP_SYNC_OP_ROUTE_PUT_COMMIT,
   MAP_SYNC_OP_ROUTE_PUT_SINGLE,
   MAP_SYNC_OP_ROUTE_PUT_START,
+  MAP_SYNC_OP_TRIP_CLEAR_ALL,
+  MAP_SYNC_OP_TRIP_DELETE,
+  MAP_SYNC_OP_TRIP_LIST,
+  MAP_SYNC_OP_TRIP_READ_CHUNK,
+  MAP_SYNC_OP_TRIP_SET_RECORDING,
   MAP_SYNC_RSP_QUERY,
   MAP_SYNC_RSP_ROUTE_ACK,
   MAP_SYNC_RSP_STATS,
   MAP_SYNC_RSP_TILE_ACK,
+  MAP_SYNC_RSP_TRIP_CHUNK,
+  MAP_SYNC_RSP_TRIP_LIST,
+  decodeAtpTripBinary,
   decodeMapSyncResponse,
   encodeMapClear,
   encodeMapGetStats,
@@ -33,7 +41,12 @@ import {
   encodeRoutePutChunk,
   encodeRoutePutCommit,
   encodeRoutePutSingle,
-  encodeRoutePutStart
+  encodeRoutePutStart,
+  encodeTripClearAll,
+  encodeTripDelete,
+  encodeTripListRequest,
+  encodeTripReadChunk,
+  encodeTripSetRecording
 } from '../src/lib/engine/BlePacketProtocol';
 
 describe('Flat Map BLE Protocol', () => {
@@ -294,5 +307,181 @@ describe('Flat Map BLE Protocol', () => {
     });
 
     assert.equal(decodeMapSyncResponse(new Uint8Array([MAP_SYNC_RSP_ROUTE_ACK, 0, 1, 0, 2])), null);
+  });
+
+  it('decodes extended 21-byte 0x83 stats with tripCount, tripUsedKb, and flags', () => {
+    const buf = new Uint8Array(21);
+    const view = new DataView(buf.buffer);
+    buf[0] = MAP_SYNC_RSP_STATS;
+    buf[1] = 1; // sd
+    view.setUint32(2, 250, true);
+    view.setUint32(6, 12000, true);
+    view.setUint32(10, 32768, true);
+    view.setUint16(14, 7, true);
+    view.setUint32(16, 412, true);
+    buf[20] = 0b0000_0101; // hasGps + tripRecordingActive, tripRecordEnabled=false
+
+    assert.deepEqual(decodeMapSyncResponse(buf), {
+      type: 'stats',
+      backend: 1,
+      cachedTiles: 250,
+      freeKb: 12000,
+      totalKb: 32768,
+      tripCount: 7,
+      tripUsedKb: 412,
+      hasGps: true,
+      tripRecordEnabled: false,
+      tripRecordingActive: true
+    });
+
+    buf[20] = 0b0000_0010; // only tripRecordEnabled
+    const res2 = decodeMapSyncResponse(buf);
+    assert.equal(res2?.type, 'stats');
+    if (res2?.type === 'stats') {
+      assert.equal(res2.hasGps, false);
+      assert.equal(res2.tripRecordEnabled, true);
+      assert.equal(res2.tripRecordingActive, false);
+    }
+  });
+
+  it('encodes trip sync commands 0x20..0x24', () => {
+    assert.equal(MAP_SYNC_OP_TRIP_LIST, 0x20);
+    assert.equal(MAP_SYNC_OP_TRIP_READ_CHUNK, 0x21);
+    assert.equal(MAP_SYNC_OP_TRIP_DELETE, 0x22);
+    assert.equal(MAP_SYNC_OP_TRIP_CLEAR_ALL, 0x23);
+    assert.equal(MAP_SYNC_OP_TRIP_SET_RECORDING, 0x24);
+
+    assert.deepEqual(Array.from(encodeTripListRequest()), [0x20]);
+
+    const readChunk = encodeTripReadChunk(0x12345678, 960);
+    assert.equal(readChunk.length, 9);
+    assert.equal(readChunk[0], 0x21);
+    const rcView = new DataView(readChunk.buffer);
+    assert.equal(rcView.getUint32(1, true), 0x12345678);
+    assert.equal(rcView.getUint32(5, true), 960);
+
+    const del = encodeTripDelete(42);
+    assert.equal(del.length, 5);
+    assert.equal(del[0], 0x22);
+    assert.equal(new DataView(del.buffer).getUint32(1, true), 42);
+
+    assert.deepEqual(Array.from(encodeTripClearAll()), [0x23]);
+    assert.deepEqual(Array.from(encodeTripSetRecording(true)), [0x24, 1]);
+    assert.deepEqual(Array.from(encodeTripSetRecording(false)), [0x24, 0]);
+  });
+
+  it('decodes 0x85 trip_list and 0x86 trip_chunk responses and rejects truncated packets', () => {
+    assert.equal(MAP_SYNC_RSP_TRIP_LIST, 0x85);
+    assert.equal(MAP_SYNC_RSP_TRIP_CHUNK, 0x86);
+
+    const listBuf = new Uint8Array(2 + 2 * 14);
+    const listView = new DataView(listBuf.buffer);
+    listBuf[0] = MAP_SYNC_RSP_TRIP_LIST;
+    listBuf[1] = 2;
+    listView.setUint32(2, 1700000100, true);
+    listView.setUint32(6, 15420, true);
+    listView.setUint32(10, 1845, true);
+    listView.setUint16(14, 725, true);
+
+    listView.setUint32(16, 1700005000, true);
+    listView.setUint32(20, 3200, true);
+    listView.setUint32(24, 420, true);
+    listView.setUint16(28, 452, true);
+
+    assert.deepEqual(decodeMapSyncResponse(listBuf), {
+      type: 'trip_list',
+      trips: [
+        { tripId: 1700000100, distanceM: 15420, durationS: 1845, maxSpeedKmhX10: 725 },
+        { tripId: 1700005000, distanceM: 3200, durationS: 420, maxSpeedKmhX10: 452 }
+      ]
+    });
+
+    // Empty trip list
+    assert.deepEqual(decodeMapSyncResponse(new Uint8Array([MAP_SYNC_RSP_TRIP_LIST, 0])), {
+      type: 'trip_list',
+      trips: []
+    });
+
+    // Truncated trip list
+    assert.equal(decodeMapSyncResponse(new Uint8Array([MAP_SYNC_RSP_TRIP_LIST, 1, 0, 0])), null);
+
+    // 0x86 trip_chunk at non-zero subarray offset
+    const payload = new Uint8Array([0x41, 0x54, 0x50, 0x31, 0xAA, 0xBB]);
+    const backing = new Uint8Array(24);
+    const chunkBuf = backing.subarray(2, 2 + 14 + payload.length);
+    const chunkView = new DataView(chunkBuf.buffer, chunkBuf.byteOffset, chunkBuf.byteLength);
+    chunkBuf[0] = MAP_SYNC_RSP_TRIP_CHUNK;
+    chunkBuf[1] = 0;
+    chunkView.setUint32(2, 1700000100, true);
+    chunkView.setUint32(6, 480, true);
+    chunkView.setUint32(10, 1024, true);
+    chunkBuf.set(payload, 14);
+
+    assert.deepEqual(decodeMapSyncResponse(chunkBuf), {
+      type: 'trip_chunk',
+      status: 0,
+      tripId: 1700000100,
+      offset: 480,
+      totalSize: 1024,
+      data: payload
+    });
+
+    // Truncated trip chunk
+    assert.equal(decodeMapSyncResponse(new Uint8Array([MAP_SYNC_RSP_TRIP_CHUNK, 0, 1, 2, 3])), null);
+  });
+
+  it('decodes valid ATP1 binary trips and rejects invalid headers', () => {
+    assert.equal(decodeAtpTripBinary(new Uint8Array(19)), null);
+
+    const badMagic = new Uint8Array(20);
+    badMagic[0] = 0x00;
+    assert.equal(decodeAtpTripBinary(badMagic), null);
+
+    // Valid ATP1 with 2 points
+    const tripId = 1700000100;
+    const atp = new Uint8Array(20 + 2 * 12);
+    const view = new DataView(atp.buffer);
+    view.setUint32(0, 0x31505441, true); // "ATP1" LE
+    view.setUint32(4, tripId, true);
+    view.setUint32(8, 2450, true);
+    view.setUint32(12, 310, true);
+    view.setUint16(16, 645, true);
+    view.setUint16(18, 2, true);
+
+    // Point 0
+    view.setInt32(20, Math.round(-6.2088 * 1e7), true);
+    view.setInt32(24, Math.round(106.8456 * 1e7), true);
+    view.setUint16(28, 325, true);
+    view.setUint16(30, 0, true);
+
+    // Point 1
+    view.setInt32(32, Math.round(-6.2100 * 1e7), true);
+    view.setInt32(36, Math.round(106.8470 * 1e7), true);
+    view.setUint16(40, 645, true);
+    view.setUint16(42, 5, true);
+
+    const record = decodeAtpTripBinary(atp);
+    assert.ok(record);
+    assert.equal(record.id, `kilas_${tripId}`);
+    assert.equal(record.filename, `kilas_trip_${tripId}.atp`);
+    assert.equal(record.startTimestamp, tripId);
+    assert.equal(record.endTimestamp, tripId + 310);
+    assert.equal(record.pointCount, 2);
+    assert.equal(record.totalDistanceMeters, 2450);
+    assert.equal(record.maxSpeedKmh, 64.5);
+    assert.equal(record.points.length, 2);
+    assert.equal(record.points[0].timestamp, tripId);
+    assert.ok(Math.abs(record.points[0].lat - -6.2088) < 1e-6);
+    assert.ok(Math.abs(record.points[0].lng - 106.8456) < 1e-6);
+    assert.equal(record.points[0].speedKmh, 32.5);
+    assert.equal(record.points[1].timestamp, tripId + 5);
+    assert.equal(record.points[1].speedKmh, 64.5);
+
+    // Truncated record count clamped to floor((bytes.length - 20) / 12)
+    view.setUint16(18, 10, true); // claims 10 points, only 2 present
+    const clamped = decodeAtpTripBinary(atp);
+    assert.ok(clamped);
+    assert.equal(clamped.pointCount, 2);
+    assert.equal(clamped.points.length, 2);
   });
 });

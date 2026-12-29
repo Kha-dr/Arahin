@@ -5,11 +5,13 @@ import {
   HARDWARE_DISPLAY_TYPES,
   OTA_STATUS,
   type HardwareDisplayDescriptor,
+  type KilasTripSummary,
   type MapSyncResponse,
   type OtaResponse
 } from '../engine/BlePacketProtocol';
 import type { BoardCapabilities } from '../engine/types';
 import { recordBleCoalesced, recordBleWrite } from './LabMetricsStore';
+import { offlineStorageService } from './OfflineStorageService';
 
 // Web Bluetooth Type Definitions
 export interface BluetoothRemoteGATTCharacteristic {
@@ -163,6 +165,11 @@ export interface KilasMapStoreState {
   cachedTiles: number;
   freeKb: number;
   totalKb: number;
+  tripCount: number;
+  tripUsedKb: number;
+  hasGps: boolean;
+  tripRecordEnabled: boolean;
+  tripRecordingActive: boolean;
 }
 
 const initialMapStoreState: KilasMapStoreState = {
@@ -171,7 +178,12 @@ const initialMapStoreState: KilasMapStoreState = {
   backend: 'none',
   cachedTiles: 0,
   freeKb: 0,
-  totalKb: 0
+  totalKb: 0,
+  tripCount: 0,
+  tripUsedKb: 0,
+  hasGps: false,
+  tripRecordEnabled: false,
+  tripRecordingActive: false
 };
 
 interface MapSyncWaiter<T extends MapSyncResponse> {
@@ -1212,30 +1224,34 @@ export class BleService {
     const rsp = BlePacketProtocol.decodeMapSyncResponse(bytes);
     if (!rsp) return;
 
-    if (rsp.type !== 'route_ack') {
+    if (rsp.type === 'stats') {
       const backend = BleService.decodeMapBackend(rsp.backend);
       const ready = rsp.backend !== 0;
-
-      if (rsp.type === 'stats') {
-        this.mapStoreState.update((s) => ({
-          ...s,
-          supported: true,
-          ready,
-          backend,
-          cachedTiles: rsp.cachedTiles,
-          freeKb: rsp.freeKb,
-          totalKb: rsp.totalKb
-        }));
-      } else {
-        this.mapStoreState.update((s) => ({
-          ...s,
-          supported: true,
-          ready,
-          backend,
-          cachedTiles: rsp.cachedTiles,
-          freeKb: rsp.freeKb
-        }));
-      }
+      this.mapStoreState.update((s) => ({
+        ...s,
+        supported: true,
+        ready,
+        backend,
+        cachedTiles: rsp.cachedTiles,
+        freeKb: rsp.freeKb,
+        totalKb: rsp.totalKb,
+        ...(typeof rsp.tripCount === 'number' ? { tripCount: rsp.tripCount } : {}),
+        ...(typeof rsp.tripUsedKb === 'number' ? { tripUsedKb: rsp.tripUsedKb } : {}),
+        ...(typeof rsp.hasGps === 'boolean' ? { hasGps: rsp.hasGps } : {}),
+        ...(typeof rsp.tripRecordEnabled === 'boolean' ? { tripRecordEnabled: rsp.tripRecordEnabled } : {}),
+        ...(typeof rsp.tripRecordingActive === 'boolean' ? { tripRecordingActive: rsp.tripRecordingActive } : {})
+      }));
+    } else if (rsp.type === 'query_result' || rsp.type === 'tile_ack') {
+      const backend = BleService.decodeMapBackend(rsp.backend);
+      const ready = rsp.backend !== 0;
+      this.mapStoreState.update((s) => ({
+        ...s,
+        supported: true,
+        ready,
+        backend,
+        cachedTiles: rsp.cachedTiles,
+        freeKb: rsp.freeKb
+      }));
     }
 
     const waiter = this.mapSyncWaiters.get(rsp.type);
@@ -1548,6 +1564,164 @@ export class BleService {
         return false;
       }
     });
+  }
+
+  /**
+   * Lists recorded `.atp` trips stored on the connected Kilas device (`0x20` -> `0x85`).
+   */
+  async listKilasTrips(): Promise<KilasTripSummary[]> {
+    if (!this.mapSyncChar || !this.isConnected() || this.isOtaActive) {
+      return [];
+    }
+
+    return await this.runMapSyncExclusive(async () => {
+      if (!this.mapSyncChar || !this.isConnected() || this.isOtaActive) {
+        return [];
+      }
+
+      try {
+        const rspPromise = this.waitForMapSyncResponse('trip_list', 4000);
+        const wrote = await this.writeMapSyncPacket(BlePacketProtocol.encodeTripListRequest());
+        if (!wrote) {
+          this.rejectMapSyncWaiter('trip_list', new Error('Failed to write MAP_SYNC trip list request'));
+          await rspPromise.catch(() => {});
+          return [];
+        }
+        const rsp = await rspPromise;
+        return rsp.trips;
+      } catch {
+        return [];
+      }
+    });
+  }
+
+  /**
+   * Downloads a `.atp` trip binary from the connected Kilas device by looping `0x21` chunks until `offset >= totalSize` (capped at 64 KB).
+   */
+  async downloadKilasTrip(tripId: number): Promise<Uint8Array | null> {
+    if (!this.mapSyncChar || !this.isConnected() || this.isOtaActive) {
+      return null;
+    }
+
+    const MAX_TRIP_BYTES = 64 * 1024;
+    const expectedTripId = tripId >>> 0;
+
+    return await this.runMapSyncExclusive(async () => {
+      if (!this.mapSyncChar || !this.isConnected() || this.isOtaActive) {
+        return null;
+      }
+
+      try {
+        let offset = 0;
+        let totalSize = 0;
+        let buffer: Uint8Array | null = null;
+
+        while (true) {
+          if (!this.mapSyncChar || !this.isConnected() || this.isOtaActive) {
+            return null;
+          }
+          const rspPromise = this.waitForMapSyncResponse('trip_chunk', 5000);
+          const wrote = await this.writeMapSyncPacket(
+            BlePacketProtocol.encodeTripReadChunk(expectedTripId, offset)
+          );
+          if (!wrote) {
+            this.rejectMapSyncWaiter('trip_chunk', new Error('Failed to write MAP_SYNC trip read chunk'));
+            await rspPromise.catch(() => {});
+            return null;
+          }
+
+          const rsp = await rspPromise;
+          if (rsp.status !== 0 || rsp.tripId !== expectedTripId) {
+            return null;
+          }
+
+          if (buffer === null) {
+            totalSize = rsp.totalSize;
+            if (totalSize === 0 || totalSize > MAX_TRIP_BYTES) {
+              return null;
+            }
+            buffer = new Uint8Array(totalSize);
+          }
+
+          if (rsp.offset !== offset || rsp.data.length === 0) {
+            return null;
+          }
+
+          const copyLen = Math.min(rsp.data.length, totalSize - offset);
+          buffer.set(rsp.data.subarray(0, copyLen), offset);
+          offset += copyLen;
+
+          if (offset >= totalSize) {
+            return buffer;
+          }
+        }
+      } catch {
+        return null;
+      }
+    });
+  }
+
+  /**
+   * Lists onboard Kilas trips, skips already-saved `kilas_<tripId>` records, and downloads + saves missing ones locally.
+   */
+  async syncAllKilasTripsToLocal(): Promise<{ synced: number; skipped: number; failed: number }> {
+    const result = { synced: 0, skipped: 0, failed: 0 };
+    const trips = await this.listKilasTrips();
+    if (trips.length === 0) {
+      return result;
+    }
+
+    const existingLogs = await offlineStorageService.getAllRideLogs();
+    const existingIds = new Set(existingLogs.map((l) => l.id));
+
+    for (const trip of trips) {
+      const localId = `kilas_${trip.tripId}`;
+      if (existingIds.has(localId)) {
+        result.skipped++;
+        continue;
+      }
+
+      const raw = await this.downloadKilasTrip(trip.tripId);
+      if (!raw) {
+        result.failed++;
+        continue;
+      }
+
+      const record = BlePacketProtocol.decodeAtpTripBinary(raw);
+      if (!record) {
+        result.failed++;
+        continue;
+      }
+
+      const saved = await offlineStorageService.saveRideLog(record);
+      if (saved) {
+        existingIds.add(record.id);
+        result.synced++;
+      } else {
+        result.failed++;
+      }
+    }
+
+    return result;
+  }
+
+  /**
+   * Clears all stored trips on the connected Kilas device (`0x23` -> `0x83`).
+   */
+  async clearKilasTrips(): Promise<boolean> {
+    const state = await this.sendMapSyncStatsCommand(BlePacketProtocol.encodeTripClearAll(), 8000);
+    return state !== null;
+  }
+
+  /**
+   * Enables or disables onboard trip recording on the connected Kilas device (`0x24` -> `0x83`).
+   */
+  async setKilasTripRecording(enabled: boolean): Promise<boolean> {
+    const state = await this.sendMapSyncStatsCommand(
+      BlePacketProtocol.encodeTripSetRecording(enabled),
+      4000
+    );
+    return state !== null;
   }
 
   /**
