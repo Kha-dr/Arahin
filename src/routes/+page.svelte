@@ -1,10 +1,13 @@
 <script lang="ts">
-  import { onDestroy, onMount } from 'svelte';
+  import { onDestroy, onMount, tick } from 'svelte';
+  import { slide } from 'svelte/transition';
+  import { cubicOut } from 'svelte/easing';
   import { dev } from '$app/environment';
   import FullRouteMapEmbed from '$lib/components/FullRouteMapEmbed.svelte';
   import DestinationSearch from '$lib/components/DestinationSearch.svelte';
   import HudCanvas from '$lib/components/HudCanvas.svelte';
   import SettingsModal from '$lib/components/SettingsModal.svelte';
+  import SavedTripsPopover from '$lib/components/SavedTripsPopover.svelte';
   import PwaInstallPrompt from '$lib/components/PwaInstallPrompt.svelte';
   import DemoAndSimulationSection from '$lib/components/DemoAndSimulationSection.svelte';
   import {
@@ -12,7 +15,8 @@
     hudConfig,
     telemetry,
     telemetryService,
-    saveCurrentRoute,
+    activeFavoritePlan,
+    saveFavoriteRoutePlan,
     clearRoute,
     isJourneyActive,
     isRerouting,
@@ -29,7 +33,6 @@
     tripStats,
     resetTripStats
   } from '$lib/stores/spatialStore';
-  import type { CachedRouteRecord } from '$lib/services/OfflineStorageService';
   import { bleService } from '$lib/services/BleService';
   import { offlineMapPackService } from '$lib/services/OfflineMapPackService';
   import { t } from '$lib/stores/localeStore';
@@ -48,12 +51,17 @@
 
   let mapEmbed: FullRouteMapEmbed | null = null;
   let isSettingsOpen = false;
-  let settingsInitialTab: 'hud' | 'device' | 'maps' = 'hud';
+  let settingsInitialTab: 'hud' | 'device' | 'maps' | 'app' = 'hud';
   let isHudCollapsed = false;
+  let isLabSidebarOpen = false;
   let savedFeedback = false;
   let savedFeedbackTimer: ReturnType<typeof setTimeout> | null = null;
+  let isSaveFavoriteModalOpen = false;
+  let favoriteNameInput = '';
+  let isSavingFavorite = false;
+  let favoriteNameInputEl: HTMLInputElement | null = null;
+  let dismissedOtaVersion: string | null = null;
 
-  let savedRoutes: CachedRouteRecord[] = [];
   let isSavedPopoverOpen = false;
   let savedWrapEl: HTMLDivElement | null = null;
 
@@ -68,6 +76,19 @@
     | { kind: 'end'; label: string };
 
   const bleMetrics = bleService.metrics;
+  const otaState = bleService.otaState;
+  const cachedRoutes = offlineStorageService.cachedRoutes;
+
+  $: if ($bleMetrics.status !== 'connected') {
+    dismissedOtaVersion = null;
+  }
+
+  $: showOtaUpdateBanner =
+    $bleMetrics.status === 'connected' &&
+    $otaState.updateAvailable &&
+    Boolean($otaState.latestVersion) &&
+    dismissedOtaVersion !== $otaState.latestVersion &&
+    !isSettingsOpen;
 
   $: if ($currentRoute !== lastTrackedRoute) {
     lastTrackedRoute = $currentRoute;
@@ -80,6 +101,7 @@
     } else {
       isModeRecalculating = false;
       isStopsExpanded = false;
+      isSaveFavoriteModalOpen = false;
     }
   }
 
@@ -98,16 +120,18 @@
       ]
     : []) as TripStopItem[];
 
+  $: closeLabLabel = ($t.trip as Record<string, string>).closeLab || 'Close Lab Uji';
+
   $: currentRouteId = $currentRoute ? offlineStorageService.generateRouteId($currentRoute) : null;
   $: isCurrentRouteFavorited = Boolean(
     savedFeedback ||
-      (currentRouteId && savedRoutes.some((r) => r.id === currentRouteId && r.isFavorite))
+      $activeFavoritePlan ||
+      (currentRouteId && $cachedRoutes.some((r) => r.id === currentRouteId && r.isFavorite))
   );
 
   onMount(() => {
     offlineMapPackService.init();
     void bleService.tryAutoReconnect();
-    void refreshSavedRoutes();
     if (typeof window !== 'undefined' && navigator.geolocation) {
       telemetryService.startTracking();
     }
@@ -117,15 +141,8 @@
     if (savedFeedbackTimer) clearTimeout(savedFeedbackTimer);
   });
 
-  async function refreshSavedRoutes() {
-    savedRoutes = await offlineStorageService.getAllRoutes();
-  }
-
   function toggleSavedPopover() {
     isSavedPopoverOpen = !isSavedPopoverOpen;
-    if (isSavedPopoverOpen) {
-      void refreshSavedRoutes();
-    }
   }
 
   function handleWindowPointerDown(e: PointerEvent) {
@@ -135,21 +152,18 @@
   }
 
   function handleWindowKeydown(e: KeyboardEvent) {
-    if (e.key === 'Escape' && isSavedPopoverOpen) {
-      isSavedPopoverOpen = false;
+    if (e.key !== 'Escape') return;
+    if (isSaveFavoriteModalOpen) {
+      if (!isSavingFavorite) isSaveFavoriteModalOpen = false;
+      return;
     }
-  }
-
-  function handleSelectSavedRoute(r: CachedRouteRecord) {
-    currentRoute.set(r);
-    isJourneyActive.set(false);
-    isSavedPopoverOpen = false;
-  }
-
-  async function handleDeleteSavedRoute(id: string, e: MouseEvent) {
-    e.stopPropagation();
-    await offlineStorageService.deleteRoute(id);
-    await refreshSavedRoutes();
+    if (isSavedPopoverOpen) {
+      isSavedPopoverOpen = false;
+      return;
+    }
+    if (isLabSidebarOpen && !isSettingsOpen) {
+      isLabSidebarOpen = false;
+    }
   }
 
   async function handleTripModeChange(mode: TravelMode) {
@@ -173,7 +187,7 @@
     }
   }
 
-  function openSettings(tab: 'hud' | 'device' | 'maps') {
+  function openSettings(tab: 'hud' | 'device' | 'maps' | 'app') {
     settingsInitialTab = tab;
     isSettingsOpen = true;
   }
@@ -198,14 +212,30 @@
   }
 
   async function handleSaveRoute() {
-    const ok = await saveCurrentRoute(true);
-    if (ok) {
-      await refreshSavedRoutes();
-      savedFeedback = true;
-      if (savedFeedbackTimer) clearTimeout(savedFeedbackTimer);
-      savedFeedbackTimer = setTimeout(() => {
-        savedFeedback = false;
-      }, 2000);
+    if (!$currentRoute) return;
+    favoriteNameInput =
+      $activeFavoritePlan?.name || $currentRoute.destinationName || $currentRoute.summary || '';
+    isSaveFavoriteModalOpen = true;
+    await tick();
+    favoriteNameInputEl?.focus();
+    favoriteNameInputEl?.select();
+  }
+
+  async function submitFavoritePlan(mode: 'create' | 'update') {
+    if (!$currentRoute || isSavingFavorite) return;
+    isSavingFavorite = true;
+    try {
+      const ok = await saveFavoriteRoutePlan(favoriteNameInput, mode);
+      if (ok) {
+        isSaveFavoriteModalOpen = false;
+        savedFeedback = true;
+        if (savedFeedbackTimer) clearTimeout(savedFeedbackTimer);
+        savedFeedbackTimer = setTimeout(() => {
+          savedFeedback = false;
+        }, 2000);
+      }
+    } finally {
+      isSavingFavorite = false;
     }
   }
 
@@ -242,9 +272,13 @@
 
 <main class="map-first-page">
   <!-- Full-Bleed Map Hero Viewport -->
-  <section class="map-hero-viewport" aria-label={$t.trip.navigationMapAria}>
+  <section
+    class="map-hero-viewport"
+    class:lab-open={dev && isLabSidebarOpen}
+    aria-label={$t.trip.navigationMapAria}
+  >
     <div class="map-hero-layer">
-      <FullRouteMapEmbed bind:this={mapEmbed} fullBleed={true} />
+      <FullRouteMapEmbed bind:this={mapEmbed} fullBleed={true} paused={isSettingsOpen} />
     </div>
 
     <!-- Floating Top Bar -->
@@ -270,61 +304,20 @@
             on:click={toggleSavedPopover}
             aria-expanded={isSavedPopoverOpen}
             aria-haspopup="true"
+            aria-label={$t.trip.savedRoutes}
             title={$t.trip.savedRoutes}
           >
-            <span class="material-symbols-outlined" style="font-size: 18px;">bookmarks</span>
-            <span class="saved-btn-label">{$t.trip.savedBtn}</span>
-            {#if savedRoutes.length > 0}
-              <span class="saved-count-badge">{savedRoutes.length}</span>
+            <span class="material-symbols-outlined" style="font-size: 20px;">bookmarks</span>
+            {#if $cachedRoutes.length > 0}
+              <span class="saved-count-badge">{$cachedRoutes.length}</span>
             {/if}
           </button>
 
           {#if isSavedPopoverOpen}
-            <div class="saved-popover" role="dialog" aria-label={$t.trip.savedRoutes}>
-              <div class="saved-popover-header">
-                <span class="saved-popover-title">{$t.trip.savedRoutes}</span>
-                {#if savedRoutes.length > 0}
-                  <span class="saved-count-badge">{savedRoutes.length}</span>
-                {/if}
-              </div>
-
-              {#if savedRoutes.length === 0}
-                <p class="saved-popover-empty">{$t.trip.noSavedRoutes}</p>
-              {:else}
-                <div class="saved-popover-list">
-                  {#each savedRoutes as r (r.id)}
-                    <div class="saved-route-row">
-                      <button
-                        type="button"
-                        class="saved-route-load"
-                        on:click={() => handleSelectSavedRoute(r)}
-                      >
-                        {#if r.isFavorite}
-                          <span class="material-symbols-outlined saved-route-star" style="font-size: 16px;">star</span>
-                        {/if}
-                        <span class="saved-route-info">
-                          <span class="saved-route-name">
-                            {r.destinationName || r.summary || r.name || $t.app.route}
-                          </span>
-                          <span class="saved-route-meta">
-                            {formatDistance(r.distanceMeters)} · {formatDuration(r.durationSeconds, $t.trip.hourUnit, $t.trip.minUnit)}
-                          </span>
-                        </span>
-                      </button>
-                      <button
-                        type="button"
-                        class="saved-route-del"
-                        on:click={(e) => handleDeleteSavedRoute(r.id, e)}
-                        title={$t.trip.deleteRoute}
-                        aria-label={$t.trip.deleteRoute}
-                      >
-                        <span class="material-symbols-outlined" style="font-size: 16px;">delete</span>
-                      </button>
-                    </div>
-                  {/each}
-                </div>
-              {/if}
-            </div>
+            <SavedTripsPopover
+              onClose={() => (isSavedPopoverOpen = false)}
+              onOpenBleSettings={() => openSettings('device')}
+            />
           {/if}
         </div>
       </div>
@@ -335,8 +328,16 @@
       {#if $currentRoute && !$isJourneyActive}
         <div class="trip-summary-card">
           <div class="trip-card-header">
-            <span class="trip-card-title" title={$currentRoute.destinationName || $currentRoute.summary}>
-              {$currentRoute.destinationName || $currentRoute.summary || $t.app.route}
+            <span
+              class="trip-card-title"
+              title={$activeFavoritePlan?.name || $currentRoute.destinationName || $currentRoute.summary}
+            >
+              {#if $activeFavoritePlan}
+                <span class="material-symbols-outlined trip-fav-star" aria-hidden="true">star</span>
+              {/if}
+              <span class="trip-card-title-text">
+                {$activeFavoritePlan?.name || $currentRoute.destinationName || $currentRoute.summary || $t.app.route}
+              </span>
             </span>
             <div class="trip-header-actions">
               <button
@@ -481,7 +482,13 @@
               <span class="material-symbols-outlined" style="font-size: 16px;">
                 {isCurrentRouteFavorited ? 'star' : 'star_border'}
               </span>
-              <span>{savedFeedback ? $t.trip.savedBtn : $t.trip.favoriteBtn}</span>
+              <span>
+                {savedFeedback
+                  ? $t.trip.savedBtn
+                  : $activeFavoritePlan
+                    ? $t.trip.updateBtn
+                    : $t.trip.favoriteBtn}
+              </span>
             </button>
 
             <button
@@ -603,13 +610,43 @@
           aria-label={$t.nav.settings}
         >
           <span class="material-symbols-outlined">settings</span>
+          {#if $otaState.updateAvailable}
+            <span class="settings-update-dot" aria-hidden="true"></span>
+          {/if}
         </button>
       </div>
+
+      {#if showOtaUpdateBanner}
+        <div class="ota-update-banner" role="status">
+          <span class="material-symbols-outlined ota-banner-icon">system_update</span>
+          <span class="ota-banner-text">
+            {$t.ble.ota.bannerAvailable} (v{$otaState.latestVersion})
+          </span>
+          <button
+            type="button"
+            class="ota-banner-action"
+            on:click={() => openSettings('device')}
+          >
+            {$t.ble.ota.updateNow}
+          </button>
+          <button
+            type="button"
+            class="ota-banner-dismiss"
+            on:click={() => (dismissedOtaVersion = $otaState.latestVersion)}
+            aria-label={$t.ble.ota.dismissBanner}
+            title={$t.ble.ota.dismissBanner}
+          >
+            ×
+          </button>
+        </div>
+      {/if}
 
       {#if isHudCollapsed}
         <button
           type="button"
           class="hud-restore-pill"
+          in:slide={{ duration: 200, easing: cubicOut }}
+          out:slide={{ duration: 160, easing: cubicOut }}
           on:click={() => (isHudCollapsed = false)}
           title={$t.trip.showHudPreview}
         >
@@ -618,7 +655,11 @@
           <span class="material-symbols-outlined" style="font-size: 16px;">keyboard_arrow_down</span>
         </button>
       {:else}
-        <div class="hud-glass-card">
+        <div
+          class="hud-glass-card"
+          in:slide={{ duration: 220, easing: cubicOut }}
+          out:slide={{ duration: 180, easing: cubicOut }}
+        >
           <div class="hud-mini-topbar">
             <div class="hud-quick-toggles">
               <div class="mini-seg">
@@ -673,7 +714,7 @@
             </div>
           </div>
 
-          <HudCanvas compact={true} maxSize={220} />
+          <HudCanvas compact={true} maxSize={220} paused={isSettingsOpen} />
         </div>
       {/if}
 
@@ -715,45 +756,178 @@
       <button
         type="button"
         class="dev-lab-pill"
-        on:click={() => document.getElementById('dev-lab')?.scrollIntoView({ behavior: 'smooth' })}
-        title={$t.trip.scrollToLab}
+        class:active={isLabSidebarOpen}
+        aria-expanded={isLabSidebarOpen}
+        on:click={() => (isLabSidebarOpen = !isLabSidebarOpen)}
+        title="Lab Uji"
       >
         <span class="material-symbols-outlined" style="font-size: 16px;">science</span>
         <span>Lab Uji</span>
-        <span class="material-symbols-outlined" style="font-size: 16px;">keyboard_arrow_down</span>
+        <span class="material-symbols-outlined" style="font-size: 16px;">
+          {isLabSidebarOpen ? 'chevron_right' : 'chevron_left'}
+        </span>
       </button>
     {/if}
   </section>
 
-  <!-- Dev-Only Simulation & Lab Uji Section below the 100vh viewport -->
-  {#if dev}
-    <section id="dev-lab" class="dev-lab-section" aria-label="Developer simulation lab">
-      <div class="dev-lab-inner">
+  <!-- Dev-Only Collapsible Right-Side Lab Uji Drawer (mounted only when open) -->
+  {#if dev && isLabSidebarOpen}
+    <aside class="dev-lab-sidebar" aria-label="Developer simulation lab">
+      <div class="dev-lab-sidebar-header">
+        <div class="dev-lab-sidebar-title">
+          <span class="material-symbols-outlined" style="font-size: 18px;">science</span>
+          <span>Lab Uji</span>
+        </div>
+        <button
+          type="button"
+          class="dev-lab-close-btn"
+          on:click={() => (isLabSidebarOpen = false)}
+          aria-label={closeLabLabel}
+          title={closeLabLabel}
+        >
+          <span class="material-symbols-outlined" style="font-size: 18px;">close</span>
+        </button>
+      </div>
+      <div class="dev-lab-sidebar-body">
         <DemoAndSimulationSection />
       </div>
-    </section>
+    </aside>
   {/if}
 
-  <SettingsModal
-    isOpen={isSettingsOpen}
-    initialTab={settingsInitialTab}
-    onClose={() => (isSettingsOpen = false)}
-  />
+  {#if isSettingsOpen}
+    <SettingsModal
+      isOpen={isSettingsOpen}
+      initialTab={settingsInitialTab}
+      onClose={() => (isSettingsOpen = false)}
+    />
+  {/if}
+
+  {#if isSaveFavoriteModalOpen && $currentRoute}
+    <!-- svelte-ignore a11y-click-events-have-key-events -->
+    <!-- svelte-ignore a11y-no-static-element-interactions -->
+    <div
+      class="fav-modal-scrim"
+      on:click|self={() => {
+        if (!isSavingFavorite) isSaveFavoriteModalOpen = false;
+      }}
+    >
+      <div
+        class="fav-modal-card"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="save-favorite-modal-title"
+      >
+        <div class="fav-modal-header">
+          <div class="fav-modal-heading">
+            <span class="material-symbols-outlined fav-modal-star" aria-hidden="true">star</span>
+            <h2 id="save-favorite-modal-title" class="fav-modal-title">
+              {$activeFavoritePlan ? $t.trip.editFavoriteTitle : $t.trip.saveFavoriteTitle}
+            </h2>
+          </div>
+          <button
+            type="button"
+            class="fav-modal-close"
+            disabled={isSavingFavorite}
+            on:click={() => (isSaveFavoriteModalOpen = false)}
+            aria-label={$t.trip.cancelBtn}
+            title={$t.trip.cancelBtn}
+          >
+            <span class="material-symbols-outlined" style="font-size: 18px;">close</span>
+          </button>
+        </div>
+
+        {#if $activeFavoritePlan}
+          <p class="fav-modal-hint">{$t.trip.editingFavoriteHint}</p>
+        {/if}
+
+        <form
+          class="fav-modal-form"
+          on:submit|preventDefault={() => submitFavoritePlan($activeFavoritePlan ? 'update' : 'create')}
+        >
+          <label class="fav-modal-label" for="favorite-name-input">
+            {$t.trip.favoriteNameLabel}
+          </label>
+          <input
+            id="favorite-name-input"
+            bind:this={favoriteNameInputEl}
+            bind:value={favoriteNameInput}
+            class="fav-modal-input"
+            placeholder={$t.trip.favoriteNamePlaceholder}
+            maxlength="80"
+            disabled={isSavingFavorite}
+          />
+
+          <div class="fav-modal-meta-pill">
+            <span class="material-symbols-outlined" style="font-size: 14px;" aria-hidden="true">route</span>
+            <span>
+              {formatDistance($currentRoute.distanceMeters)} · {formatDuration($currentRoute.durationSeconds, $t.trip.hourUnit, $t.trip.minUnit)}{($currentRoute.waypoints?.length ?? 0) > 0 ? ` · ${$currentRoute.waypoints?.length ?? 0} ${$t.trip.stopsShort}` : ''}
+            </span>
+          </div>
+
+          <div class="fav-modal-actions">
+            {#if $activeFavoritePlan}
+              <button
+                type="submit"
+                class="fav-modal-btn fav-modal-btn-primary"
+                disabled={isSavingFavorite}
+              >
+                {$t.trip.updateFavoriteBtn}
+              </button>
+              <button
+                type="button"
+                class="fav-modal-btn fav-modal-btn-tonal"
+                disabled={isSavingFavorite}
+                on:click={() => submitFavoritePlan('create')}
+              >
+                {$t.trip.saveAsNewBtn}
+              </button>
+              <button
+                type="button"
+                class="fav-modal-btn fav-modal-btn-outlined"
+                disabled={isSavingFavorite}
+                on:click={() => (isSaveFavoriteModalOpen = false)}
+              >
+                {$t.trip.cancelBtn}
+              </button>
+            {:else}
+              <button
+                type="submit"
+                class="fav-modal-btn fav-modal-btn-primary"
+                disabled={isSavingFavorite}
+              >
+                {$t.settings.save}
+              </button>
+              <button
+                type="button"
+                class="fav-modal-btn fav-modal-btn-outlined"
+                disabled={isSavingFavorite}
+                on:click={() => (isSaveFavoriteModalOpen = false)}
+              >
+                {$t.trip.cancelBtn}
+              </button>
+            {/if}
+          </div>
+        </form>
+      </div>
+    </div>
+  {/if}
 
   <PwaInstallPrompt />
 </main>
 
 <style>
   .map-first-page {
-    min-height: 100vh;
+    height: 100dvh;
+    overflow: hidden;
     background: var(--md-sys-color-surface);
     color: var(--md-sys-color-on-surface);
   }
 
   .map-hero-viewport {
     position: relative;
+    z-index: 1;
     width: 100%;
-    height: 100vh;
+    height: 100dvh;
     overflow: hidden;
   }
 
@@ -776,6 +950,7 @@
     justify-content: flex-start;
     gap: 10px;
     pointer-events: none;
+    transition: right 0.2s ease;
   }
 
   .top-bar-left {
@@ -794,11 +969,11 @@
     display: inline-flex;
     align-items: center;
     gap: 8px;
-    background: rgba(19, 19, 20, 0.82);
-    backdrop-filter: blur(14px);
-    -webkit-backdrop-filter: blur(14px);
-    border: 1px solid rgba(255, 255, 255, 0.14);
-    color: #f8fafc;
+    background: var(--surface-float);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    border: 1px solid var(--surface-float-border);
+    color: var(--md-sys-color-on-surface);
     font-family: var(--md-sys-typescale-font-brand);
     font-size: 0.9rem;
     font-weight: 700;
@@ -821,21 +996,20 @@
   }
 
   .saved-routes-btn {
+    position: relative;
+    width: 48px;
     height: 48px;
-    padding: 0 14px;
+    padding: 0;
     border-radius: 9999px;
     display: inline-flex;
     align-items: center;
-    gap: 7px;
-    background: rgba(19, 19, 20, 0.82);
-    backdrop-filter: blur(14px);
-    -webkit-backdrop-filter: blur(14px);
-    border: 1px solid rgba(255, 255, 255, 0.14);
-    color: #f8fafc;
-    font-size: 0.82rem;
-    font-weight: 600;
+    justify-content: center;
+    background: var(--surface-float);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    border: 1px solid var(--surface-float-border);
+    color: var(--md-sys-color-on-surface);
     cursor: pointer;
-    white-space: nowrap;
     box-shadow: var(--md-elevation-2);
     transition: border-color 0.15s ease, background 0.15s ease;
   }
@@ -846,6 +1020,9 @@
   }
 
   .saved-count-badge {
+    position: absolute;
+    top: -4px;
+    right: -4px;
     min-width: 18px;
     height: 18px;
     padding: 0 5px;
@@ -853,132 +1030,12 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    background: rgba(56, 189, 248, 0.22);
-    color: #7dd3fc;
+    background: var(--md-sys-color-primary);
+    color: var(--md-sys-color-on-primary);
+    border: 1.5px solid var(--surface-float);
     font-family: var(--md-sys-typescale-font-mono);
-    font-size: 0.68rem;
+    font-size: 0.66rem;
     font-weight: 700;
-  }
-
-  .saved-popover {
-    position: absolute;
-    top: calc(100% + 8px);
-    right: 0;
-    width: 340px;
-    max-width: calc(100vw - 28px);
-    max-height: 360px;
-    overflow-y: auto;
-    z-index: 750;
-    padding: 10px;
-    border-radius: 18px;
-    background: rgba(15, 17, 23, 0.92);
-    backdrop-filter: blur(16px);
-    -webkit-backdrop-filter: blur(16px);
-    border: 1px solid rgba(255, 255, 255, 0.14);
-    color: #f8fafc;
-    box-shadow: var(--md-elevation-3);
-    box-sizing: border-box;
-  }
-
-  .saved-popover-header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    padding: 2px 4px 8px;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.1);
-    margin-bottom: 6px;
-  }
-
-  .saved-popover-title {
-    font-size: 0.78rem;
-    font-weight: 700;
-    letter-spacing: 0.02em;
-    color: #cbd5e1;
-  }
-
-  .saved-popover-empty {
-    margin: 0;
-    padding: 18px 8px;
-    text-align: center;
-    font-size: 0.8rem;
-    color: #94a3b8;
-  }
-
-  .saved-popover-list {
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-  }
-
-  .saved-route-row {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    border-radius: 12px;
-    padding: 4px;
-    transition: background 0.12s ease;
-  }
-
-  .saved-route-row:hover {
-    background: rgba(255, 255, 255, 0.08);
-  }
-
-  .saved-route-load {
-    flex: 1;
-    min-width: 0;
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 4px 6px;
-    border: none;
-    background: transparent;
-    color: inherit;
-    text-align: left;
-    cursor: pointer;
-  }
-
-  .saved-route-star {
-    color: #fbbf24;
-    flex-shrink: 0;
-  }
-
-  .saved-route-info {
-    display: flex;
-    flex-direction: column;
-    min-width: 0;
-  }
-
-  .saved-route-name {
-    font-size: 0.82rem;
-    font-weight: 600;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-
-  .saved-route-meta {
-    font-family: var(--md-sys-typescale-font-mono);
-    font-size: 0.7rem;
-    color: #94a3b8;
-  }
-
-  .saved-route-del {
-    width: 28px;
-    height: 28px;
-    flex-shrink: 0;
-    border-radius: 50%;
-    border: none;
-    background: transparent;
-    color: #94a3b8;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    cursor: pointer;
-  }
-
-  .saved-route-del:hover {
-    background: rgba(239, 68, 68, 0.2);
-    color: #fca5a5;
   }
 
   .hud-device-row {
@@ -999,11 +1056,11 @@
     align-items: center;
     justify-content: center;
     gap: 8px;
-    background: rgba(19, 19, 20, 0.82);
-    backdrop-filter: blur(14px);
-    -webkit-backdrop-filter: blur(14px);
-    border: 1px solid rgba(255, 255, 255, 0.14);
-    color: #f8fafc;
+    background: var(--surface-float);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    border: 1px solid var(--surface-float-border);
+    color: var(--md-sys-color-on-surface);
     font-size: 0.82rem;
     font-weight: 600;
     cursor: pointer;
@@ -1058,6 +1115,7 @@
   }
 
   .settings-gear-btn {
+    position: relative;
     width: 40px;
     height: 40px;
     flex-shrink: 0;
@@ -1065,11 +1123,11 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    background: rgba(19, 19, 20, 0.82);
-    backdrop-filter: blur(14px);
-    -webkit-backdrop-filter: blur(14px);
-    border: 1px solid rgba(255, 255, 255, 0.14);
-    color: #f8fafc;
+    background: var(--surface-float);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    border: 1px solid var(--surface-float-border);
+    color: var(--md-sys-color-on-surface);
     cursor: pointer;
     box-shadow: var(--md-elevation-2);
     transition: border-color 0.15s ease, transform 0.12s ease;
@@ -1077,6 +1135,81 @@
 
   .settings-gear-btn:hover {
     border-color: var(--md-sys-color-primary);
+  }
+
+  .settings-update-dot {
+    position: absolute;
+    top: 5px;
+    right: 5px;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: #f59e0b;
+    box-shadow: 0 0 6px rgba(245, 158, 11, 0.85);
+    pointer-events: none;
+  }
+
+  .ota-update-banner {
+    pointer-events: auto;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 8px 6px 10px;
+    border-radius: 16px;
+    background: var(--surface-float);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    border: 1px solid rgba(245, 158, 11, 0.45);
+    color: var(--md-sys-color-on-surface);
+    font-size: 0.74rem;
+    box-shadow: var(--md-elevation-2);
+  }
+
+  .ota-banner-icon {
+    font-size: 16px;
+    color: #f59e0b;
+    flex-shrink: 0;
+  }
+
+  .ota-banner-text {
+    flex: 1;
+    min-width: 0;
+    font-weight: 600;
+    line-height: 1.25;
+  }
+
+  .ota-banner-action {
+    border: none;
+    border-radius: 9999px;
+    background: var(--md-sys-color-primary);
+    color: var(--md-sys-color-on-primary);
+    font-size: 0.7rem;
+    font-weight: 700;
+    padding: 4px 9px;
+    cursor: pointer;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+
+  .ota-banner-dismiss {
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    border: none;
+    background: transparent;
+    color: #94a3b8;
+    font-size: 1rem;
+    line-height: 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+
+  .ota-banner-dismiss:hover {
+    background: rgba(255, 255, 255, 0.12);
+    color: #ffffff;
   }
 
   /* Bottom-Center Dock (Trip Summary Card / Active Journey Strip) */
@@ -1092,6 +1225,7 @@
     gap: 8px;
     max-width: calc(100vw - 28px);
     pointer-events: none;
+    transition: left 0.2s ease;
   }
 
   .glass-pill {
@@ -1101,11 +1235,11 @@
     gap: 10px;
     padding: 8px 12px;
     border-radius: 16px;
-    background: rgba(19, 19, 20, 0.84);
-    backdrop-filter: blur(14px);
-    -webkit-backdrop-filter: blur(14px);
-    border: 1px solid rgba(255, 255, 255, 0.14);
-    color: #f8fafc;
+    background: var(--surface-float);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    border: 1px solid var(--surface-float-border);
+    color: var(--md-sys-color-on-surface);
     box-shadow: var(--md-elevation-2);
   }
 
@@ -1173,11 +1307,11 @@
     gap: 10px;
     padding: 12px 14px;
     border-radius: 20px;
-    background: rgba(19, 19, 20, 0.88);
-    backdrop-filter: blur(16px);
-    -webkit-backdrop-filter: blur(16px);
-    border: 1px solid rgba(255, 255, 255, 0.14);
-    color: #f8fafc;
+    background: var(--surface-float);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    border: 1px solid var(--surface-float-border);
+    color: var(--md-sys-color-on-surface);
     box-shadow: var(--md-elevation-3);
   }
 
@@ -1196,9 +1330,22 @@
   }
 
   .trip-card-title {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
     font-size: 0.92rem;
     font-weight: 700;
     line-height: 1.25;
+  }
+
+  .trip-fav-star {
+    font-size: 15px;
+    color: #f59e0b;
+    flex-shrink: 0;
+  }
+
+  .trip-card-title-text {
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -1274,9 +1421,9 @@
   }
 
   .trip-mode-btn.active {
-    background: rgba(56, 189, 248, 0.2);
-    border-color: rgba(56, 189, 248, 0.55);
-    color: #e0f2fe;
+    background: var(--md-sys-color-primary-container);
+    border-color: var(--md-sys-color-primary);
+    color: var(--md-sys-color-on-primary-container);
   }
 
   .trip-mode-btn:disabled {
@@ -1601,10 +1748,9 @@
     pointer-events: auto;
     width: 100%;
     box-sizing: border-box;
-    background: rgba(15, 17, 23, 0.84);
-    backdrop-filter: blur(16px);
-    -webkit-backdrop-filter: blur(16px);
-    border: 1px solid rgba(255, 255, 255, 0.14);
+    background: var(--surface-float-strong);
+    border: 1px solid var(--surface-float-border);
+    color: var(--md-sys-color-on-surface);
     border-radius: 20px;
     padding: 10px;
     box-shadow: var(--md-elevation-3);
@@ -1635,15 +1781,15 @@
     display: inline-flex;
     padding: 2px;
     border-radius: 9999px;
-    background: rgba(255, 255, 255, 0.08);
-    border: 1px solid rgba(255, 255, 255, 0.1);
+    background: var(--surface-float-subtle);
+    border: 1px solid var(--surface-float-border);
     flex-shrink: 0;
   }
 
   .mini-seg-btn {
     border: none;
     background: transparent;
-    color: #94a3b8;
+    color: var(--md-sys-color-on-surface-variant);
     font-size: 0.66rem;
     font-weight: 700;
     padding: 3px 6px;
@@ -1670,7 +1816,7 @@
     border-radius: 50%;
     border: none;
     background: transparent;
-    color: #cbd5e1;
+    color: var(--md-sys-color-on-surface-variant);
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -1678,8 +1824,8 @@
   }
 
   .mini-icon-btn:hover {
-    background: rgba(255, 255, 255, 0.12);
-    color: #ffffff;
+    background: var(--surface-float-subtle-hover);
+    color: var(--md-sys-color-on-surface);
   }
 
   .hud-restore-pill,
@@ -1691,11 +1837,11 @@
     height: 36px;
     padding: 0 14px;
     border-radius: 9999px;
-    background: rgba(15, 17, 23, 0.86);
-    backdrop-filter: blur(14px);
-    -webkit-backdrop-filter: blur(14px);
-    border: 1px solid rgba(255, 255, 255, 0.16);
-    color: #f8fafc;
+    background: var(--surface-float);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    border: 1px solid var(--surface-float-border);
+    color: var(--md-sys-color-on-surface);
     font-size: 0.78rem;
     font-weight: 700;
     cursor: pointer;
@@ -1708,25 +1854,32 @@
     bottom: 16px;
     right: 16px;
     z-index: 500;
-    transition: border-color 0.15s ease;
+    transition: border-color 0.15s ease, background 0.15s ease, right 0.2s ease;
   }
 
-  .dev-lab-pill:hover {
+  .dev-lab-pill:hover,
+  .dev-lab-pill.active {
     border-color: var(--md-sys-color-primary);
   }
 
+  .dev-lab-pill.active {
+    background: var(--md-sys-color-primary-container);
+    border-color: var(--md-sys-color-primary);
+    color: var(--md-sys-color-on-primary-container);
+  }
+
   /* Light theme surface adaptation for floating pills */
-  :global(:root[data-theme="light"]) .brand-chip,
-  :global(:root[data-theme="light"]) .saved-routes-btn,
-  :global(:root[data-theme="light"]) .saved-popover,
-  :global(:root[data-theme="light"]) .trip-summary-card,
-  :global(:root[data-theme="light"]) .ble-pill,
-  :global(:root[data-theme="light"]) .settings-gear-btn,
-  :global(:root[data-theme="light"]) .glass-pill,
-  :global(:root[data-theme="light"]) .dev-lab-pill {
-    background: rgba(255, 255, 255, 0.92);
+  :global(:root[data-theme="light"]) .ota-update-banner {
+    border-color: rgba(217, 119, 6, 0.5);
+  }
+
+  :global(:root[data-theme="light"]) .ota-banner-dismiss {
+    color: #5f6368;
+  }
+
+  :global(:root[data-theme="light"]) .ota-banner-dismiss:hover {
+    background: rgba(0, 0, 0, 0.08);
     color: #1f1f1f;
-    border-color: rgba(0, 0, 0, 0.12);
   }
 
   :global(:root[data-theme="light"]) .ble-pill.status-connected {
@@ -1742,7 +1895,7 @@
   :global(:root[data-theme="light"]) .gps-lock-btn,
   :global(:root[data-theme="light"]) .strip-btn,
   :global(:root[data-theme="light"]) .trip-card-close,
-  :global(:root[data-theme="light"]) .trip-mode-btn,
+  :global(:root[data-theme="light"]) .trip-mode-btn:not(.active),
   :global(:root[data-theme="light"]) .trip-stops-toggle,
   :global(:root[data-theme="light"]) .trip-stops-btn,
   :global(:root[data-theme="light"]) .trip-action-btn,
@@ -1773,12 +1926,6 @@
     background: rgba(255, 255, 255, 0.72);
   }
 
-  :global(:root[data-theme="light"]) .trip-mode-btn.active {
-    background: rgba(2, 132, 199, 0.14);
-    border-color: rgba(2, 132, 199, 0.45);
-    color: #0369a1;
-  }
-
   :global(:root[data-theme="light"]) .trip-action-btn.fav-btn.favorited {
     background: rgba(245, 158, 11, 0.16);
     border-color: rgba(217, 119, 6, 0.45);
@@ -1802,52 +1949,93 @@
     color: #92400e;
   }
 
-  :global(:root[data-theme="light"]) .saved-count-badge {
-    background: rgba(2, 132, 199, 0.14);
-    color: #0369a1;
-  }
-
-  :global(:root[data-theme="light"]) .saved-popover-header {
-    border-bottom-color: rgba(0, 0, 0, 0.08);
-  }
-
-  :global(:root[data-theme="light"]) .saved-popover-title,
-  :global(:root[data-theme="light"]) .saved-route-del {
-    color: #5f6368;
-  }
-
-  :global(:root[data-theme="light"]) .saved-route-row:hover {
-    background: rgba(0, 0, 0, 0.05);
-  }
-
-  :global(:root[data-theme="light"]) .saved-route-del:hover {
-    background: rgba(220, 38, 38, 0.12);
-    color: #b91c1c;
-  }
-
   :global(:root[data-theme="light"]) .tele-unit,
   :global(:root[data-theme="light"]) .route-meta,
-  :global(:root[data-theme="light"]) .trip-card-meta,
-  :global(:root[data-theme="light"]) .saved-route-meta,
-  :global(:root[data-theme="light"]) .saved-popover-empty {
+  :global(:root[data-theme="light"]) .trip-card-meta {
     color: #5f6368;
   }
 
-  /* Dev Lab Section below 100vh */
-  .dev-lab-section {
-    background: var(--md-sys-color-surface);
-    border-top: 1px solid var(--md-sys-color-outline-variant);
-    padding: 24px 20px 48px;
+  /* Dev-Only Collapsible Right-Side Lab Uji Drawer */
+  .dev-lab-sidebar {
+    position: fixed;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    width: min(420px, 94vw);
+    z-index: 45;
+    background: var(--surface-float-strong);
+    border-left: 1px solid var(--surface-float-border);
+    box-shadow: -8px 0 32px rgba(0, 0, 0, 0.45);
+    display: flex;
+    flex-direction: column;
+    color: var(--md-sys-color-on-surface);
   }
 
-  .dev-lab-inner {
-    max-width: 1200px;
-    margin: 0 auto;
+  .dev-lab-sidebar-header {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--surface-float-border);
+    background: var(--surface-float-strong);
+    flex-shrink: 0;
+  }
+
+  .dev-lab-sidebar-title {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 0.9rem;
+    font-weight: 700;
+    color: var(--md-sys-color-on-surface);
+  }
+
+  .dev-lab-close-btn {
+    width: 30px;
+    height: 30px;
+    border-radius: 50%;
+    border: 1px solid var(--surface-float-border);
+    background: var(--surface-float-subtle);
+    color: var(--md-sys-color-on-surface-variant);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+  }
+
+  .dev-lab-close-btn:hover {
+    background: rgba(239, 68, 68, 0.22);
+    border-color: rgba(239, 68, 68, 0.55);
+    color: #fecaca;
+  }
+
+  .dev-lab-sidebar-body {
+    overflow-y: auto;
+    flex: 1;
+    padding: 12px;
+  }
+
+  @media (min-width: 900px) {
+    .map-hero-viewport.lab-open .floating-top-bar {
+      right: calc(min(420px, 94vw) + 14px);
+    }
+
+    .map-hero-viewport.lab-open .dev-lab-pill {
+      right: calc(min(420px, 94vw) + 16px);
+    }
+
+    .map-hero-viewport.lab-open .bottom-left-dock {
+      left: calc((100% - min(420px, 94vw)) / 2);
+    }
   }
 
   @media (max-width: 760px) {
     .brand-chip .brand-name,
-    .saved-routes-btn .saved-btn-label,
     .ble-pill .ble-pill-label {
       display: none;
     }
@@ -1858,5 +2046,175 @@
       max-width: calc(100vw - 32px);
       bottom: 64px;
     }
+  }
+
+  /* Save / Update Favorite Route Name Modal */
+  .fav-modal-scrim {
+    position: fixed;
+    inset: 0;
+    z-index: 1200;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+    background: rgba(0, 0, 0, 0.68);
+  }
+
+  .fav-modal-card {
+    width: min(420px, 100%);
+    border-radius: var(--md-shape-corner-large);
+    background: var(--md-sys-color-surface-container);
+    border: 1px solid var(--md-sys-color-outline-variant);
+    color: var(--md-sys-color-on-surface);
+    box-shadow: var(--md-elevation-3);
+    padding: 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .fav-modal-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+
+  .fav-modal-heading {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .fav-modal-star {
+    font-size: 20px;
+    color: #f59e0b;
+    flex-shrink: 0;
+  }
+
+  .fav-modal-title {
+    margin: 0;
+    font-size: 1rem;
+    font-weight: 700;
+    line-height: 1.25;
+  }
+
+  .fav-modal-close {
+    width: 30px;
+    height: 30px;
+    border-radius: 50%;
+    border: 1px solid var(--md-sys-color-outline-variant);
+    background: transparent;
+    color: var(--md-sys-color-on-surface-variant);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+
+  .fav-modal-close:hover:not(:disabled) {
+    background: var(--md-sys-color-surface-container-highest);
+    color: var(--md-sys-color-on-surface);
+  }
+
+  .fav-modal-close:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+
+  .fav-modal-hint {
+    margin: 0;
+    font-size: 0.78rem;
+    line-height: 1.35;
+    color: var(--md-sys-color-on-surface-variant);
+  }
+
+  .fav-modal-form {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .fav-modal-label {
+    font-size: 0.76rem;
+    font-weight: 600;
+    color: var(--md-sys-color-on-surface-variant);
+  }
+
+  .fav-modal-input {
+    width: 100%;
+    box-sizing: border-box;
+    padding: 10px 12px;
+    border-radius: var(--md-shape-corner-medium);
+    border: 1px solid var(--md-sys-color-outline-variant);
+    background: var(--md-sys-color-surface-container-low);
+    color: var(--md-sys-color-on-surface);
+    font-size: 0.9rem;
+    outline: none;
+    transition: border-color 0.15s ease;
+  }
+
+  .fav-modal-input:focus {
+    border-color: var(--md-sys-color-primary);
+  }
+
+  .fav-modal-meta-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    align-self: flex-start;
+    padding: 4px 10px;
+    border-radius: 9999px;
+    background: var(--md-sys-color-surface-container-low);
+    border: 1px solid var(--md-sys-color-outline-variant);
+    font-family: var(--md-sys-typescale-font-mono);
+    font-size: 0.74rem;
+    color: var(--md-sys-color-on-surface-variant);
+  }
+
+  .fav-modal-actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 8px;
+    margin-top: 4px;
+  }
+
+  .fav-modal-btn {
+    height: 36px;
+    padding: 0 14px;
+    border-radius: 9999px;
+    font-size: 0.82rem;
+    font-weight: 600;
+    cursor: pointer;
+    border: 1px solid transparent;
+    transition: filter 0.15s ease, background 0.15s ease;
+  }
+
+  .fav-modal-btn:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+  }
+
+  .fav-modal-btn-primary {
+    background: var(--md-sys-color-primary);
+    color: var(--md-sys-color-on-primary);
+  }
+
+  .fav-modal-btn-tonal {
+    background: var(--md-sys-color-secondary-container);
+    color: var(--md-sys-color-on-secondary-container);
+  }
+
+  .fav-modal-btn-outlined {
+    background: transparent;
+    border-color: var(--md-sys-color-outline-variant);
+    color: var(--md-sys-color-on-surface);
+  }
+
+  .fav-modal-btn:hover:not(:disabled) {
+    filter: brightness(1.06);
   }
 </style>

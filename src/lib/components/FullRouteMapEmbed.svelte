@@ -20,6 +20,7 @@
   import { PMTiles } from 'pmtiles';
   import type { StyleSpecification, LayerSpecification } from 'maplibre-gl';
   import type { RouteInfo, LatLng } from '../engine/types';
+  import { HUD_COLOR_PALETTES } from '../engine/types';
   import {
     currentRoute,
     isJourneyActive,
@@ -41,6 +42,7 @@
   import { t } from '../stores/localeStore';
 
   export let fullBleed: boolean = false;
+  export let paused: boolean = false;
 
   const packState = offlineMapPackService.state;
 
@@ -63,6 +65,7 @@
   let destMarker: L.Marker | null = null;
   let waypointMarkers: L.Marker[] = [];
   let vehicleMarker: L.Marker | null = null;
+  let vehicleArrowEl: HTMLElement | null = null;
   let mlMarkers: maplibregl.Marker[] = [];
   let mlPopup: maplibregl.Popup | null = null;
   let isFollowVehicle = false;
@@ -72,8 +75,11 @@
   let shouldFitNewRoute = false;
   let isQueryingGps = false;
   let lastPanMs = 0;
+  let lastPanLat = NaN;
+  let lastPanLng = NaN;
   let lastVehicleUpdateMs = 0;
-  const VEHICLE_THROTTLE_MS = 150;
+  const VEHICLE_THROTTLE_MS = 66;
+  const PAN_THROTTLE_MS = 220;
   let lastApproachRouteRef: RouteInfo | null = null;
   let lastApproachMode: string = 'none';
   let lastApproachUpdateMs = 0;
@@ -84,6 +90,10 @@
   $: activePmtilesId = $packState.activePmtilesId;
   $: isOfflineVectorMode = !!activePmtilesId;
   $: hasGpsLoaded = !!($telemetry.currentLocation || $currentRoute);
+
+  function getActiveAccentHex(): string {
+    return HUD_COLOR_PALETTES[$hudConfig.colorTheme || 'white']?.previewColor || '#7eb6ff';
+  }
 
   function createMaterialIcon(name: string, className: string): HTMLSpanElement {
     const icon = document.createElement('span');
@@ -402,7 +412,7 @@
         <div class="m3-vehicle-arrow" style="
           width: 28px;
           height: 28px;
-          background: #1a73e8;
+          background: var(--md-sys-color-primary);
           border: 2.5px solid #ffffff;
           border-radius: 50%;
           display: flex;
@@ -412,7 +422,7 @@
           transform: rotate(${Math.round(heading)}deg);
           transition: transform 0.1s linear;
         ">
-          <svg viewBox="0 0 24 24" width="16" height="16" fill="#ffffff">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="var(--md-sys-color-on-primary, #ffffff)">
             <polygon points="12,2 22,22 12,17 2,22" />
           </svg>
         </div>
@@ -439,7 +449,8 @@
       center: initialCenter,
       zoom: 16,
       zoomControl: false,
-      attributionControl: false
+      attributionControl: false,
+      preferCanvas: true
     });
 
     const isLight = $appTheme === 'light';
@@ -561,9 +572,11 @@
       // In Turn-by-Turn Route Mode: Render full road route
       const latLngs = $currentRoute.points.map((n) => [n.lat, n.lng] as [number, number]);
 
+      const accentHex = getActiveAccentHex();
+
       // Outer Glow / Casing Polyline
       casingPolyline = L.polyline(latLngs, {
-        color: '#1a73e8',
+        color: accentHex,
         weight: 8,
         opacity: 0.35,
         lineCap: 'round',
@@ -572,7 +585,7 @@
 
       // Core Active Route Line
       routePolyline = L.polyline(latLngs, {
-        color: '#00e5ff',
+        color: accentHex,
         weight: 4.5,
         opacity: 0.95,
         lineCap: 'round',
@@ -644,8 +657,16 @@
     }
   }
 
+  function shouldPanToVehicle(now: number, lat: number, lng: number): boolean {
+    if (now - lastPanMs < PAN_THROTTLE_MS) return false;
+    if (!Number.isFinite(lastPanLat) || !Number.isFinite(lastPanLng)) return true;
+    const dLat = lat - lastPanLat;
+    const dLng = lng - lastPanLng;
+    return dLat * dLat + dLng * dLng >= 0.000015 * 0.000015;
+  }
+
   function updateVehicleMarker() {
-    if (!map || !$telemetry.currentLocation) return;
+    if (!map || paused || !$telemetry.currentLocation) return;
 
     const { lat, lng } = $telemetry.currentLocation;
     const heading = $telemetry.heading || 0;
@@ -655,21 +676,32 @@
         icon: createVehicleIcon(heading),
         zIndexOffset: 1000
       }).addTo(map);
+      vehicleArrowEl = (vehicleMarker.getElement()?.querySelector('.m3-vehicle-arrow') as HTMLElement | null) ?? null;
     } else {
       vehicleMarker.setLatLng([lat, lng]);
-      const el = vehicleMarker.getElement()?.querySelector('.m3-vehicle-arrow') as HTMLElement | null;
-      if (el) {
-        el.style.transform = `rotate(${Math.round(heading)}deg)`;
+      if (!vehicleArrowEl || !vehicleArrowEl.isConnected) {
+        vehicleArrowEl = (vehicleMarker.getElement()?.querySelector('.m3-vehicle-arrow') as HTMLElement | null) ?? null;
+      }
+      if (vehicleArrowEl) {
+        vehicleArrowEl.style.transform = `rotate(${Math.round(heading)}deg)`;
       } else {
         vehicleMarker.setIcon(createVehicleIcon(heading));
+        vehicleArrowEl = (vehicleMarker.getElement()?.querySelector('.m3-vehicle-arrow') as HTMLElement | null) ?? null;
       }
     }
 
     if (isFollowVehicle && ($isJourneyActive || $telemetry.isSimulating) && map) {
       const now = Date.now();
-      if (now - lastPanMs >= VEHICLE_THROTTLE_MS) {
+      if (shouldPanToVehicle(now, lat, lng)) {
         lastPanMs = now;
-        map.panTo([lat, lng], { animate: true, duration: 0.25 });
+        lastPanLat = lat;
+        lastPanLng = lng;
+        map.panTo([lat, lng], {
+          animate: true,
+          duration: 0.28,
+          easeLinearity: 1.0,
+          noMoveStart: true
+        });
       }
     }
   }
@@ -694,7 +726,10 @@
       destMarker = null;
       vehicleMarker = null;
     }
+    vehicleArrowEl = null;
     lastPanMs = 0;
+    lastPanLat = NaN;
+    lastPanLng = NaN;
     lastApproachRouteRef = null;
     lastApproachMode = 'none';
     lastApproachUpdateMs = 0;
@@ -716,6 +751,8 @@
     mlLoaded = false;
     mlActivePackId = null;
     lastPanMs = 0;
+    lastPanLat = NaN;
+    lastPanLng = NaN;
     lastVehicleUpdateMs = 0;
     mlLastApproachRouteRef = null;
     mlLastApproachMode = 'none';
@@ -838,6 +875,8 @@
       }
     }
 
+    const accentHex = getActiveAccentHex();
+
     layers.push(
       {
         id: 'arahin-route-casing',
@@ -845,7 +884,7 @@
         source: 'arahin-route',
         layout: { 'line-cap': 'round', 'line-join': 'round' },
         paint: {
-          'line-color': '#1a73e8',
+          'line-color': accentHex,
           'line-width': 8,
           'line-opacity': 0.35
         }
@@ -856,7 +895,7 @@
         source: 'arahin-route',
         layout: { 'line-cap': 'round', 'line-join': 'round' },
         paint: {
-          'line-color': '#00e5ff',
+          'line-color': $hudConfig.navigationMode === 'compass' ? '#00e676' : accentHex,
           'line-width': 4.5,
           'line-opacity': 0.95
         }
@@ -891,7 +930,7 @@
         source: 'arahin-vehicle',
         paint: {
           'circle-radius': 12,
-          'circle-color': '#1a73e8',
+          'circle-color': accentHex,
           'circle-opacity': 0.25
         }
       },
@@ -901,7 +940,7 @@
         source: 'arahin-vehicle',
         paint: {
           'circle-radius': 7,
-          'circle-color': '#1a73e8',
+          'circle-color': accentHex,
           'circle-stroke-color': '#ffffff',
           'circle-stroke-width': 2.5
         }
@@ -1165,7 +1204,7 @@
     });
 
     if (mlMap.getLayer('arahin-route-line')) {
-      mlMap.setPaintProperty('arahin-route-line', 'line-color', isCompassMode ? '#00e676' : '#00e5ff');
+      mlMap.setPaintProperty('arahin-route-line', 'line-color', isCompassMode ? '#00e676' : getActiveAccentHex());
     }
   }
 
@@ -1265,7 +1304,7 @@
   }
 
   function updateMapLibreVehicle() {
-    if (!mlMap || !mlLoaded || !$telemetry.currentLocation) return;
+    if (!mlMap || !mlLoaded || paused || !$telemetry.currentLocation) return;
     const now = Date.now();
     const { lat, lng } = $telemetry.currentLocation;
 
@@ -1286,9 +1325,15 @@
       }
     }
 
-    if (isFollowVehicle && ($isJourneyActive || $telemetry.isSimulating) && now - lastPanMs >= VEHICLE_THROTTLE_MS) {
+    if (isFollowVehicle && ($isJourneyActive || $telemetry.isSimulating) && shouldPanToVehicle(now, lat, lng)) {
       lastPanMs = now;
-      mlMap.easeTo({ center: [lng, lat], duration: 250 });
+      lastPanLat = lat;
+      lastPanLng = lng;
+      mlMap.easeTo({
+        center: [lng, lat],
+        duration: 260,
+        easing: (t) => t
+      });
     }
   }
 
@@ -1497,7 +1542,9 @@
   $: {
     if ($isJourneyActive && !prevJourneyActive) {
       isFollowVehicle = true;
-      centerOnVehicle();
+      if (!paused) {
+        centerOnVehicle();
+      }
     } else if (!$isJourneyActive && prevJourneyActive) {
       isFollowVehicle = false;
     }
@@ -1525,19 +1572,19 @@
     updateApproachLayer();
   }
 
-  $: if (map && $telemetry.currentLocation) {
+  $: if (!paused && map && $telemetry.currentLocation) {
     updateVehicleMarker();
   }
 
-  $: if (map && ($breadcrumbs !== undefined || navMode !== undefined)) {
+  $: if (!paused && map && ($breadcrumbs !== undefined || navMode !== undefined)) {
     updateBreadcrumbsLayer();
   }
 
-  $: if (map && $recoveryState !== undefined) {
+  $: if (!paused && map && $recoveryState !== undefined) {
     updateApproachLayer();
   }
 
-  $: if (map && $recoveryState.mode !== 'none' && $telemetry.currentLocation !== undefined) {
+  $: if (!paused && map && $recoveryState.mode !== 'none' && $telemetry.currentLocation !== undefined) {
     updateApproachLayer();
   }
 
@@ -1545,20 +1592,45 @@
     updateMapLibreRoute();
   }
 
-  $: if (mlMap && mlLoaded && $telemetry.currentLocation) {
+  $: if (!paused && mlMap && mlLoaded && $telemetry.currentLocation) {
     updateMapLibreVehicle();
   }
 
-  $: if (mlMap && mlLoaded && ($breadcrumbs !== undefined || navMode !== undefined)) {
+  $: if (!paused && mlMap && mlLoaded && ($breadcrumbs !== undefined || navMode !== undefined)) {
     updateMapLibreBreadcrumbs();
   }
 
-  $: if (mlMap && mlLoaded && $recoveryState !== undefined) {
+  $: if (!paused && mlMap && mlLoaded && $recoveryState !== undefined) {
     updateMapLibreApproach();
   }
 
-  $: if (mlMap && mlLoaded && $recoveryState.mode !== 'none' && $telemetry.currentLocation !== undefined) {
+  $: if (!paused && mlMap && mlLoaded && $recoveryState.mode !== 'none' && $telemetry.currentLocation !== undefined) {
     updateMapLibreApproach();
+  }
+
+  $: if ($hudConfig.colorTheme !== undefined) {
+    const accentHex = getActiveAccentHex();
+    const isCompass = $hudConfig.navigationMode === 'compass';
+
+    if (map && !isCompass) {
+      casingPolyline?.setStyle({ color: accentHex });
+      routePolyline?.setStyle({ color: accentHex });
+    }
+
+    if (mlMap && mlLoaded) {
+      if (mlMap.getLayer('arahin-route-casing')) {
+        mlMap.setPaintProperty('arahin-route-casing', 'line-color', accentHex);
+      }
+      if (mlMap.getLayer('arahin-route-line')) {
+        mlMap.setPaintProperty('arahin-route-line', 'line-color', isCompass ? '#00e676' : accentHex);
+      }
+      if (mlMap.getLayer('arahin-vehicle-halo')) {
+        mlMap.setPaintProperty('arahin-vehicle-halo', 'circle-color', accentHex);
+      }
+      if (mlMap.getLayer('arahin-vehicle-dot')) {
+        mlMap.setPaintProperty('arahin-vehicle-dot', 'circle-color', accentHex);
+      }
+    }
   }
 
   $: if (shouldFitNewRoute && (map || (mlMap && mlLoaded))) {
@@ -1772,8 +1844,8 @@
     width: 36px;
     height: 36px;
     background: rgba(19, 19, 20, 0.82);
-    backdrop-filter: blur(12px);
-    -webkit-backdrop-filter: blur(12px);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
     box-shadow: var(--md-elevation-2);
     cursor: pointer;
   }
@@ -1946,29 +2018,29 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    background: rgba(56, 189, 248, 0.12);
-    border: 1.5px solid rgba(56, 189, 248, 0.4);
+    background: color-mix(in srgb, var(--md-sys-color-primary) 12%, transparent);
+    border: 1.5px solid color-mix(in srgb, var(--md-sys-color-primary) 40%, transparent);
     animation: radarPulse 2s infinite ease-out;
   }
 
   @keyframes radarPulse {
     0% {
-      box-shadow: 0 0 0 0 rgba(56, 189, 248, 0.4);
+      box-shadow: 0 0 0 0 color-mix(in srgb, var(--md-sys-color-primary) 40%, transparent);
       transform: scale(0.96);
     }
     70% {
-      box-shadow: 0 0 0 16px rgba(56, 189, 248, 0);
+      box-shadow: 0 0 0 16px color-mix(in srgb, var(--md-sys-color-primary) 0%, transparent);
       transform: scale(1.04);
     }
     100% {
-      box-shadow: 0 0 0 0 rgba(56, 189, 248, 0);
+      box-shadow: 0 0 0 0 color-mix(in srgb, var(--md-sys-color-primary) 0%, transparent);
       transform: scale(0.96);
     }
   }
 
   .radar-icon {
     font-size: 30px;
-    color: #38bdf8;
+    color: var(--md-sys-color-primary);
   }
 
   .gps-loading-title {
@@ -2126,7 +2198,7 @@
 
   .map-viewport-wrapper :global(.m3-popup-pin-icon) {
     font-size: 16px;
-    color: var(--md-sys-color-primary, #38bdf8);
+    color: var(--md-sys-color-primary);
     flex-shrink: 0;
   }
 
@@ -2247,24 +2319,16 @@
     white-space: nowrap;
   }
 
-  .map-viewport-wrapper :global(.m3-popup-btn-primary-cyan) {
-    background: #00e5ff;
-    color: #041e24;
-    border-color: rgba(0, 229, 255, 0.65);
-  }
-
-  .map-viewport-wrapper :global(.m3-popup-btn-primary-cyan:hover) {
-    filter: brightness(1.06);
-  }
-
+  .map-viewport-wrapper :global(.m3-popup-btn-primary-cyan),
   .map-viewport-wrapper :global(.m3-popup-btn-primary-blue) {
-    background: #1a73e8;
-    color: #ffffff;
-    border-color: rgba(26, 115, 232, 0.75);
+    background: var(--md-sys-color-primary);
+    color: var(--md-sys-color-on-primary);
+    border-color: var(--md-sys-color-primary);
   }
 
+  .map-viewport-wrapper :global(.m3-popup-btn-primary-cyan:hover),
   .map-viewport-wrapper :global(.m3-popup-btn-primary-blue:hover) {
-    filter: brightness(1.08);
+    filter: brightness(1.06);
   }
 
   .map-viewport-wrapper :global(.m3-popup-btn-tonal-amber) {
@@ -2278,13 +2342,13 @@
   }
 
   .map-viewport-wrapper :global(.m3-popup-btn-outlined-blue) {
-    background: rgba(26, 115, 232, 0.14);
-    color: #60a5fa;
-    border-color: rgba(59, 130, 246, 0.42);
+    background: color-mix(in srgb, var(--md-sys-color-primary) 14%, transparent);
+    color: var(--md-sys-color-primary);
+    border-color: color-mix(in srgb, var(--md-sys-color-primary) 42%, transparent);
   }
 
   .map-viewport-wrapper :global(.m3-popup-btn-outlined-blue:hover) {
-    background: rgba(26, 115, 232, 0.24);
+    background: color-mix(in srgb, var(--md-sys-color-primary) 24%, transparent);
   }
 
   .map-viewport-wrapper :global(.m3-popup-btn-tonal-emerald) {
@@ -2311,12 +2375,6 @@
     background: rgba(245, 158, 11, 0.14);
     color: #b45309;
     border-color: rgba(217, 119, 6, 0.4);
-  }
-
-  :global([data-theme='light']) .map-viewport-wrapper :global(.m3-popup-btn-outlined-blue) {
-    background: rgba(26, 115, 232, 0.1);
-    color: #1d4ed8;
-    border-color: rgba(26, 115, 232, 0.35);
   }
 
   :global([data-theme='light']) .map-viewport-wrapper :global(.m3-popup-btn-tonal-emerald) {
