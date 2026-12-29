@@ -1,3 +1,4 @@
+#include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -9,16 +10,20 @@
 #include "esp_err.h"
 #include "esp_log.h"
 #include "esp_ota_ops.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/task.h"
+#include "gps_hal.h"
 #include "hud_ui.h"
+#include "imu_hal.h"
 #include "input_hal.h"
 #include "map_store.h"
 #include "nvs_flash.h"
 #include "ota_mgr.h"
 #include "power_mgr.h"
 #include "route_store.h"
+#include "trip_store.h"
 
 static const char *TAG = "arahin_main";
 
@@ -59,6 +64,20 @@ static bool s_is_dimmed = false;
 static bool s_display_sleeping = false;
 static bool s_ble_session_ready = false;
 static bool s_last_explore_input = false;
+static uint16_t s_last_speed_kmh_x10 = 0U;
+static uint16_t s_last_imu_heading_deg = 0xFFFFU;
+static int64_t s_last_phone_pose_us = 0;
+static bool s_phone_sim_active = false;
+static int16_t s_tz_offset_min = 0;
+static bool s_has_tz_offset = false;
+static uint32_t s_last_gps_fix_seq = 0U;
+static uint32_t s_standalone_trip_m = 0U;
+static uint32_t s_standalone_elapsed_s = 0U;
+static int64_t s_standalone_elapsed_us = 0;
+static int32_t s_prev_gps_lat_e7 = 0;
+static int32_t s_prev_gps_lng_e7 = 0;
+static bool s_has_prev_gps = false;
+static int64_t s_prev_gps_us = 0;
 
 static void note_activity(void)
 {
@@ -68,6 +87,8 @@ static void note_activity(void)
         s_is_dimmed = false;
         hud_ui_set_dimmed(false);
         input_hal_set_instant_tap(false);
+        imu_hal_set_sleep_mode(false);
+        gps_hal_set_sleep_mode(false);
         hud_ui_play_wake_anim();
         display_hal_wake(s_brightness_pct);
         s_app_state = (ble_arahin_is_connected() && s_ble_session_ready)
@@ -87,12 +108,15 @@ static void enter_display_sleep(const char *reason)
         return;
     }
     ESP_LOGI(TAG, "Entering display sleep (%s)", reason ? reason : "idle");
+    trip_store_flush_and_close();
     s_app_state = APP_STATE_LIGHT_SLEEP;
     s_display_sleeping = true;
     s_is_dimmed = false;
     hud_ui_set_dimmed(false);
     /* Instant single-tap wake while screen is off; keep USB-JTAG, I2C touch & BLE alive */
     input_hal_set_instant_tap(true);
+    imu_hal_set_sleep_mode(true);
+    gps_hal_set_sleep_mode(true);
     display_hal_sleep();
 }
 
@@ -339,21 +363,61 @@ static void handle_ble_event(const arahin_ble_event_t *evt)
             ESP_LOGD(TAG, "Control geom ignored (board=%dx%d)",
                      (int)BOARD_DISPLAY_WIDTH, (int)BOARD_DISPLAY_HEIGHT);
             break;
-        case ARAHIN_CTRL_OP_TELEMETRY_SYNC:
-            if (evt->control.telemetry.speed_kmh_x10 >= 30U) {
+        case ARAHIN_CTRL_OP_TELEMETRY_SYNC: {
+            s_last_speed_kmh_x10 = evt->control.telemetry.speed_kmh_x10;
+            gps_hal_fix_t gfix;
+            bool has_gfix = gps_hal_get_fix(&gfix);
+
+            if (evt->control.telemetry.has_clock && has_gfix && gfix.has_time) {
+                int32_t phone_min = ((int32_t)evt->control.telemetry.clock_hour * 60) +
+                                    (int32_t)evt->control.telemetry.clock_min;
+                int32_t utc_min = ((int32_t)gfix.utc_hour * 60) + (int32_t)gfix.utc_min;
+                int32_t diff = phone_min - utc_min;
+                while (diff > 720) {
+                    diff -= 1440;
+                }
+                while (diff < -720) {
+                    diff += 1440;
+                }
+                int32_t rounded = (diff >= 0) ? (((diff + 7) / 15) * 15) : (((diff - 7) / 15) * 15);
+                s_tz_offset_min = (int16_t)rounded;
+                s_has_tz_offset = true;
+            }
+
+            if (evt->control.telemetry.speed_kmh_x10 >= 50U &&
+                !imu_hal_is_moving() &&
+                (!has_gfix || gfix.speed_kmh_x10 < 15U)) {
+                s_phone_sim_active = true;
+            } else if (imu_hal_is_moving() || (has_gfix && gfix.speed_kmh_x10 >= 30U)) {
+                s_phone_sim_active = false;
+            }
+
+            arahin_telemetry_sync_t tel = evt->control.telemetry;
+            if (has_gfix && gfix.is_strong_fix && !s_phone_sim_active) {
+                tel.speed_kmh_x10 = gfix.speed_kmh_x10;
+            }
+            if (tel.speed_kmh_x10 >= 30U) {
                 note_activity();
             }
-            hud_ui_update_telemetry(&evt->control.telemetry);
+            hud_ui_update_telemetry(&tel);
             break;
+        }
         case ARAHIN_CTRL_OP_HUD_VIEW: {
             s_rot_idx = (uint8_t)((evt->control.hud_view.flags >> 6) & 0x03U);
+            imu_hal_feed_gps(evt->control.hud_view.heading_deg, s_last_speed_kmh_x10);
+            uint16_t view_heading = evt->control.hud_view.heading_deg;
+            uint16_t fused = 0U;
+            if (imu_hal_get_fused_heading(&fused)) {
+                view_heading = fused;
+                s_last_imu_heading_deg = fused;
+            }
             hud_ui_set_view(
                 evt->control.hud_view.rider_y_240,
                 evt->control.hud_view.arrow_size_px,
                 (evt->control.hud_view.flags & 0x02U) != 0U,
                 (evt->control.hud_view.flags & 0x04U) != 0U,
                 (evt->control.hud_view.flags & 0x08U) != 0U,
-                evt->control.hud_view.heading_deg,
+                view_heading,
                 evt->control.hud_view.tilt_deg);
             display_hal_set_rotation(s_rot_idx);
             hud_ui_sync_hw_values(s_brightness_pct, s_rot_idx);
@@ -374,9 +438,31 @@ static void handle_ble_event(const arahin_ble_event_t *evt)
                                 evt->control.mode_state.dest_name);
             break;
         }
-        case ARAHIN_CTRL_OP_MAP_POSE:
-            hud_ui_update_map_pose(&evt->control.map_pose);
+        case ARAHIN_CTRL_OP_MAP_POSE: {
+            s_last_phone_pose_us = esp_timer_get_time();
+            arahin_map_pose_t pose = evt->control.map_pose;
+            gps_hal_fix_t gfix;
+            uint16_t fused = 0U;
+            if (gps_hal_get_fix(&gfix) && gfix.is_strong_fix && !s_phone_sim_active) {
+                pose.lat_e7 = gfix.lat_e7;
+                pose.lng_e7 = gfix.lng_e7;
+                imu_hal_feed_gps(gfix.heading_deg, gfix.speed_kmh_x10);
+                if (imu_hal_get_fused_heading(&fused)) {
+                    pose.heading_deg = fused;
+                    s_last_imu_heading_deg = fused;
+                } else {
+                    pose.heading_deg = gfix.heading_deg;
+                }
+            } else {
+                imu_hal_feed_gps(pose.heading_deg, s_last_speed_kmh_x10);
+                if (imu_hal_get_fused_heading(&fused)) {
+                    pose.heading_deg = fused;
+                    s_last_imu_heading_deg = fused;
+                }
+            }
+            hud_ui_update_map_pose(&pose);
             break;
+        }
         default:
             break;
         }
@@ -636,6 +722,7 @@ void app_main(void)
                  esp_err_to_name(map_err));
     }
     (void)route_store_init();
+    (void)trip_store_init();
 
     /* 6. Resolution-independent HUD UI */
     ESP_ERROR_CHECK(hud_ui_init(disp));
@@ -664,8 +751,22 @@ void app_main(void)
     configASSERT(xQueueAddToSet(s_input_queue, qset) == pdPASS);
     configASSERT(xQueueAddToSet(s_ble_queue, qset) == pdPASS);
 
-    /* 8. Input HAL, BLE GATT server & Wireless OTA manager */
+    /* 8. Input HAL, IMU HAL, BLE GATT server & Wireless OTA manager */
     input_hal_init(s_input_queue);
+#if BOARD_HAS_IMU
+    esp_err_t imu_ret = imu_hal_init(input_hal_get_touch_i2c_bus());
+    if (imu_ret != ESP_OK) {
+        ESP_LOGW(TAG, "imu_hal_init returned %s (continuing without IMU)",
+                 esp_err_to_name(imu_ret));
+    }
+#endif
+#if BOARD_HAS_GPS
+    esp_err_t gps_ret = gps_hal_init(input_hal_get_touch_i2c_bus());
+    if (gps_ret != ESP_OK && gps_ret != ESP_ERR_NOT_FOUND) {
+        ESP_LOGW(TAG, "gps_hal_init returned %s (continuing without GPS)",
+                 esp_err_to_name(gps_ret));
+    }
+#endif
     sync_input_mode_for_screen();
     ESP_ERROR_CHECK(ble_arahin_init(s_ble_queue));
     ESP_ERROR_CHECK(ota_mgr_init());
@@ -694,7 +795,11 @@ void app_main(void)
 
     /* Single deterministic FSM dispatch loop */
     for (;;) {
-        QueueSetMemberHandle_t active = xQueueSelectFromSet(qset, pdMS_TO_TICKS(LOOP_POLL_MS));
+        uint32_t wait_ms = (imu_hal_is_ready() && !s_display_sleeping &&
+                            hud_ui_get_screen() == HUD_SCREEN_NAV)
+            ? 25U
+            : LOOP_POLL_MS;
+        QueueSetMemberHandle_t active = xQueueSelectFromSet(qset, pdMS_TO_TICKS(wait_ms));
         if (active != NULL) {
             bool has_nav_update = false;
             bool has_explore_pan = false;
@@ -760,6 +865,115 @@ void app_main(void)
 
         if (ota_mgr_is_active()) {
             note_activity();
+        }
+
+        if (imu_hal_take_motion_wake() || (!s_display_sleeping && imu_hal_is_moving())) {
+            note_activity();
+        }
+
+        gps_hal_fix_t gfix;
+        if (gps_hal_get_fix(&gfix) && (gfix.fix_seq != s_last_gps_fix_seq)) {
+            s_last_gps_fix_seq = gfix.fix_seq;
+            uint32_t utc_sec = (uint32_t)gfix.utc_hour * 3600U +
+                               (uint32_t)gfix.utc_min * 60U +
+                               (uint32_t)gfix.utc_sec;
+            trip_store_feed_fix(gfix.lat_e7, gfix.lng_e7, gfix.speed_kmh_x10,
+                                utc_sec, gfix.has_time);
+            int64_t now_us = esp_timer_get_time();
+            bool phone_connected = ble_arahin_is_connected() && s_ble_session_ready;
+            bool phone_stale = !phone_connected || ((now_us - s_last_phone_pose_us) > 4000000LL);
+            bool use_onboard = phone_stale || (gfix.is_strong_fix && !s_phone_sim_active);
+
+            if (use_onboard && !ota_mgr_is_active()) {
+                if (gfix.speed_kmh_x10 >= 30U) {
+                    note_activity();
+                }
+
+                imu_hal_feed_gps(gfix.heading_deg, gfix.speed_kmh_x10);
+                uint16_t gps_fused = 0U;
+                uint16_t heading = imu_hal_get_fused_heading(&gps_fused)
+                    ? gps_fused
+                    : gfix.heading_deg;
+
+                if (!phone_connected &&
+                    hud_ui_get_screen() == HUD_SCREEN_STANDBY &&
+                    (gfix.speed_kmh_x10 >= 50U || map_store_is_ready())) {
+                    hud_ui_set_screen(HUD_SCREEN_NAV);
+                    sync_input_mode_for_screen();
+                }
+
+                if (!s_display_sleeping) {
+                    arahin_map_pose_t pose = {
+                        .lat_e7 = gfix.lat_e7,
+                        .lng_e7 = gfix.lng_e7,
+                        .heading_deg = heading,
+                        .scale_px_per_100m = hud_ui_get_scale_100(),
+                        .flags = map_store_is_ready() ? ARAHIN_MAP_FLAG_FLAT_MAP : 0U,
+                    };
+                    s_last_imu_heading_deg = heading;
+                    hud_ui_update_map_pose(&pose);
+                }
+
+                if (phone_stale) {
+                    if (s_has_prev_gps && gfix.speed_kmh_x10 >= 30U) {
+                        double lat_rad = ((double)gfix.lat_e7 * 1e-7) * 0.017453292519943295;
+                        double dx = ((double)(gfix.lng_e7 - s_prev_gps_lng_e7) * 1e-7) *
+                                    111320.0 * cos(lat_rad);
+                        double dy = ((double)(gfix.lat_e7 - s_prev_gps_lat_e7) * 1e-7) *
+                                    111320.0;
+                        float step_m = sqrtf((float)((dx * dx) + (dy * dy)));
+                        if (step_m < 250.0f) {
+                            s_standalone_trip_m += (uint32_t)(step_m + 0.5f);
+                        }
+                    }
+
+                    if (s_has_prev_gps && (now_us > s_prev_gps_us)) {
+                        int64_t dt_us = now_us - s_prev_gps_us;
+                        if (dt_us <= 10000000LL) {
+                            s_standalone_elapsed_us += dt_us;
+                            s_standalone_elapsed_s = (uint32_t)(s_standalone_elapsed_us / 1000000LL);
+                        }
+                    }
+
+                    arahin_telemetry_sync_t tel = {
+                        .phone_batt = 0U,
+                        .hud_batt = estimate_battery_pct(),
+                        .speed_kmh_x10 = gfix.speed_kmh_x10,
+                        .trip_dist_m = s_standalone_trip_m,
+                        .elapsed_s = s_standalone_elapsed_s,
+                        .accu_volts_x10 = 0U,
+                        .clock_hour = 0U,
+                        .clock_min = 0U,
+                        .has_clock = false,
+                    };
+                    if (gfix.has_time) {
+                        int32_t utc_min = ((int32_t)gfix.utc_hour * 60) + (int32_t)gfix.utc_min;
+                        int32_t offset_min = s_has_tz_offset ? (int32_t)s_tz_offset_min : 0;
+                        int32_t local_min = (utc_min + offset_min) % 1440;
+                        if (local_min < 0) {
+                            local_min += 1440;
+                        }
+                        tel.clock_hour = (uint8_t)(local_min / 60);
+                        tel.clock_min = (uint8_t)(local_min % 60);
+                        tel.has_clock = true;
+                    }
+                    hud_ui_update_telemetry(&tel);
+                }
+
+                s_prev_gps_lat_e7 = gfix.lat_e7;
+                s_prev_gps_lng_e7 = gfix.lng_e7;
+                s_prev_gps_us = now_us;
+                s_has_prev_gps = true;
+            }
+        }
+
+        trip_store_tick_idle();
+
+        uint16_t fused = 0U;
+        if (!s_display_sleeping && !ota_mgr_is_active() &&
+            imu_hal_get_fused_heading(&fused) && (fused != s_last_imu_heading_deg)) {
+            s_last_imu_heading_deg = fused;
+            hud_ui_update_imu_heading(fused);
         }
 
         bool explore_now = (hud_ui_get_screen() == HUD_SCREEN_NAV && hud_ui_is_look_ahead_active());

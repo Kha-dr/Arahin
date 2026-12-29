@@ -1,6 +1,8 @@
 #include "ble_arahin.h"
+#include "gps_hal.h"
 #include "map_store.h"
 #include "route_store.h"
+#include "trip_store.h"
 
 #include <stdint.h>
 #include <stdlib.h>
@@ -91,6 +93,8 @@ static bool s_route_rx_active = false;
 static arahin_nav_state_t s_rx_nav_state;
 static arahin_nav_state_t s_nav_state;
 static arahin_ble_event_t s_tx_event;
+static trip_store_summary_t s_trip_list[16];
+static uint8_t s_trip_tx_buf[2U + 16U * 14U];
 
 static void ble_arahin_advertise(void);
 static int ble_arahin_gap_event(struct ble_gap_event *event, void *arg);
@@ -210,6 +214,14 @@ static inline uint16_t read_u16_le(const uint8_t *p)
     return (uint16_t)(((uint16_t)p[0]) | ((uint16_t)p[1] << 8));
 }
 
+static inline uint32_t read_u32_le(const uint8_t *p)
+{
+    return ((uint32_t)p[0]) |
+           ((uint32_t)p[1] << 8) |
+           ((uint32_t)p[2] << 16) |
+           ((uint32_t)p[3] << 24);
+}
+
 static inline int32_t read_i32_le(const uint8_t *p)
 {
     uint32_t u = ((uint32_t)p[0]) |
@@ -271,12 +283,22 @@ static void send_map_stats(void)
     map_store_stats_t stats;
     map_store_get_stats(&stats);
 
-    uint8_t pkt[14];
+    trip_store_stats_t trip_stats;
+    trip_store_get_stats(&trip_stats);
+
+    uint8_t flags = (gps_hal_is_present() ? 0x01U : 0U) |
+                    (trip_stats.enabled ? 0x02U : 0U) |
+                    (trip_stats.recording ? 0x04U : 0U);
+
+    uint8_t pkt[21];
     pkt[0] = 0x83U;
     pkt[1] = stats.backend;
     write_u32_le(pkt + 2, stats.cached_tiles);
     write_u32_le(pkt + 6, stats.free_kb);
     write_u32_le(pkt + 10, stats.total_kb);
+    write_u16_le(pkt + 14, trip_stats.trip_count);
+    write_u32_le(pkt + 16, trip_stats.used_kb);
+    pkt[20] = flags;
     (void)send_map_sync_notify(pkt, sizeof(pkt));
 }
 
@@ -518,6 +540,71 @@ static int handle_map_sync_write(const uint8_t *data, size_t len)
             route_store_clear();
             send_route_ack(0U, 0U, 0U);
             post_route_update_event();
+            return 0;
+        }
+
+        case 0x20U: { /* TRIP_LIST */
+            size_t count = trip_store_list(s_trip_list, 16U);
+            if (count > 16U) {
+                count = 16U;
+            }
+            s_trip_tx_buf[0] = 0x85U;
+            s_trip_tx_buf[1] = (uint8_t)count;
+            size_t off = 2U;
+            for (size_t i = 0U; i < count; i++) {
+                write_u32_le(s_trip_tx_buf + off, s_trip_list[i].trip_id);
+                write_u32_le(s_trip_tx_buf + off + 4U, s_trip_list[i].distance_m);
+                write_u32_le(s_trip_tx_buf + off + 8U, s_trip_list[i].duration_s);
+                write_u16_le(s_trip_tx_buf + off + 12U, s_trip_list[i].max_speed_kmh_x10);
+                off += 14U;
+            }
+            (void)send_map_sync_notify(s_trip_tx_buf, off);
+            return 0;
+        }
+
+        case 0x21U: { /* TRIP_READ_CHUNK */
+            if (len < 9U) {
+                return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
+            }
+            uint32_t trip_id = read_u32_le(data + 1U);
+            uint32_t offset = read_u32_le(data + 5U);
+            uint32_t total_size = 0U;
+            int n = trip_store_read_chunk(trip_id, offset, s_trip_tx_buf + 14U, 180U, &total_size);
+            uint8_t status = (n < 0) ? 1U : 0U;
+            size_t payload_len = (n > 0) ? (size_t)n : 0U;
+            if (payload_len > 180U) {
+                payload_len = 180U;
+            }
+            s_trip_tx_buf[0] = 0x86U;
+            s_trip_tx_buf[1] = status;
+            write_u32_le(s_trip_tx_buf + 2U, trip_id);
+            write_u32_le(s_trip_tx_buf + 6U, offset);
+            write_u32_le(s_trip_tx_buf + 10U, total_size);
+            (void)send_map_sync_notify(s_trip_tx_buf, 14U + payload_len);
+            return 0;
+        }
+
+        case 0x22U: { /* TRIP_DELETE */
+            if (len < 5U) {
+                return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
+            }
+            (void)trip_store_delete(read_u32_le(data + 1U));
+            send_map_stats();
+            return 0;
+        }
+
+        case 0x23U: { /* TRIP_CLEAR_ALL */
+            (void)trip_store_clear_all();
+            send_map_stats();
+            return 0;
+        }
+
+        case 0x24U: { /* TRIP_SET_RECORDING */
+            if (len < 2U) {
+                return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
+            }
+            trip_store_set_enabled(data[1] != 0U);
+            send_map_stats();
             return 0;
         }
 

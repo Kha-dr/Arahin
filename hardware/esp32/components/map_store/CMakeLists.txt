@@ -2,6 +2,7 @@ idf_component_register(
     SRCS
         "map_store.c"
         "route_store.c"
+        "trip_store.c"
     INCLUDE_DIRS
         "include"
     REQUIRES
@@ -14,4 +15,6 @@ idf_component_register(
         driver
         freertos
         log
+        nvs_flash
+        esp_timer
 )

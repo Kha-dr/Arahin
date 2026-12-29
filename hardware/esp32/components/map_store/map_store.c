@@ -860,6 +860,11 @@ map_store_backend_t map_store_get_backend(void)
     return s_ready ? s_backend : MAP_STORE_BACKEND_NONE;
 }
 
+const char *map_store_get_mount_path(void)
+{
+    return map_store_is_ready() ? s_mount_path : NULL;
+}
+
 void map_store_get_stats(map_store_stats_t *out)
 {
     if (out == NULL) {

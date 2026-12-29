@@ -72,6 +72,7 @@ void akt_latlng_to_tile(int32_t lat_e7, int32_t lng_e7, int32_t *out_tx, int32_t
 esp_err_t map_store_init(void);
 bool map_store_is_ready(void);
 map_store_backend_t map_store_get_backend(void);
+const char *map_store_get_mount_path(void);
 void map_store_get_stats(map_store_stats_t *out);
 bool map_store_has_tile(int32_t tx, int32_t ty);
 bool map_store_has_tile_crc(int32_t tx, int32_t ty, uint16_t expected_crc);
