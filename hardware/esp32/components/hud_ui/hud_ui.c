@@ -4073,6 +4073,40 @@ void hud_ui_set_road_width(uint8_t width_px)
     lvgl_port_unlock();
 }
 
+static void invalidate_horizon_strip_locked(void)
+{
+    if ((s_ticks_overlay != NULL) && !s_look_ahead_active &&
+        s_is_3d && (s_tilt_deg > 0U) && (s_horizon_y > 0)) {
+        int32_t y1 = s_horizon_y - HUD_SCALE(14);
+        int32_t y2 = s_horizon_y + ((HUD_H * 4) / 100) + HUD_SCALE(6);
+        if (y1 < 0) {
+            y1 = 0;
+        }
+        if (y2 >= HUD_H) {
+            y2 = HUD_H - 1;
+        }
+        if (y1 <= y2) {
+            lv_area_t strip = {
+                .x1 = 0,
+                .y1 = y1,
+                .x2 = HUD_W - 1,
+                .y2 = y2,
+            };
+            lv_obj_invalidate_area(s_ticks_overlay, &strip);
+        }
+    }
+}
+
+static void update_chevron_bank_locked(int32_t d_deg)
+{
+    float turn_bank = fmaxf(-0.26f, fminf(0.26f, (float)d_deg * 0.035f));
+    float prev_bank = s_chevron_bank_rad;
+    s_chevron_bank_rad += (turn_bank - s_chevron_bank_rad) * 0.35f;
+    if (fabsf(s_chevron_bank_rad - prev_bank) > 0.015f && s_chevron_obj != NULL) {
+        lv_obj_invalidate(s_chevron_obj);
+    }
+}
+
 void hud_ui_set_view(uint8_t rider_y_240, uint8_t arrow_size_px, bool show_tbt, bool show_ghost, bool is_3d, uint16_t heading_deg, uint8_t tilt_deg)
 {
     if (!s_initialized || !lvgl_port_lock(0)) {
@@ -4160,35 +4194,11 @@ void hud_ui_set_view(uint8_t rider_y_240, uint8_t arrow_size_px, bool show_tbt, 
         }
     } else if (heading_changed) {
         update_compass_positions_locked();
-        if ((s_ticks_overlay != NULL) && !s_look_ahead_active &&
-            s_is_3d && (s_tilt_deg > 0U) && (s_horizon_y > 0)) {
-            int32_t y1 = s_horizon_y - HUD_SCALE(14);
-            int32_t y2 = s_horizon_y + ((HUD_H * 4) / 100) + HUD_SCALE(6);
-            if (y1 < 0) {
-                y1 = 0;
-            }
-            if (y2 >= HUD_H) {
-                y2 = HUD_H - 1;
-            }
-            if (y1 <= y2) {
-                lv_area_t strip = {
-                    .x1 = 0,
-                    .y1 = y1,
-                    .x2 = HUD_W - 1,
-                    .y2 = y2,
-                };
-                lv_obj_invalidate_area(s_ticks_overlay, &strip);
-            }
-        }
+        invalidate_horizon_strip_locked();
     }
 
     if (heading_changed && s_is_3d && (s_tilt_deg > 0U)) {
-        float turn_bank = fmaxf(-0.26f, fminf(0.26f, (float)d_deg * 0.035f));
-        float prev_bank = s_chevron_bank_rad;
-        s_chevron_bank_rad += (turn_bank - s_chevron_bank_rad) * 0.35f;
-        if (fabsf(s_chevron_bank_rad - prev_bank) > 0.015f && s_chevron_obj != NULL) {
-            lv_obj_invalidate(s_chevron_obj);
-        }
+        update_chevron_bank_locked(d_deg);
     }
 
     if ((ghost_changed || is_3d_changed || tilt_changed) && s_ghost_overlay != NULL) {
@@ -4236,6 +4246,70 @@ void hud_ui_set_view(uint8_t rider_y_240, uint8_t arrow_size_px, bool show_tbt, 
         refresh_tbt_visibility_locked();
         sync_options_values_locked();
     }
+    lvgl_port_unlock();
+}
+
+void hud_ui_update_imu_heading(uint16_t heading_deg)
+{
+    if (!s_initialized || !lvgl_port_lock(0)) {
+        return;
+    }
+
+    if (!s_initialized || s_look_ahead_active) {
+        lvgl_port_unlock();
+        return;
+    }
+
+    heading_deg %= 360U;
+    if ((s_heading_deg == heading_deg) &&
+        (!s_has_last_map_pose || (s_last_map_pose.heading_deg == heading_deg))) {
+        lvgl_port_unlock();
+        return;
+    }
+
+    int32_t d_deg = (int32_t)heading_deg - (int32_t)s_heading_deg;
+    if (d_deg > 180) {
+        d_deg -= 360;
+    } else if (d_deg < -180) {
+        d_deg += 360;
+    }
+    s_heading_deg = heading_deg;
+
+    update_compass_positions_locked();
+
+    if (s_is_3d && (s_tilt_deg > 0U)) {
+        update_chevron_bank_locked(d_deg);
+        invalidate_horizon_strip_locked();
+    }
+
+    if (s_nav_mode == ARAHIN_NAV_MODE_COMPASS) {
+        s_disp_heading_deg = (float)s_heading_deg;
+        if (s_compass_smooth_timer != NULL) {
+            lv_timer_pause(s_compass_smooth_timer);
+        }
+        if (s_active_screen == HUD_SCREEN_NAV) {
+            invalidate_compass_ray_locked();
+        }
+    } else {
+        s_disp_heading_deg = (float)s_heading_deg;
+        if (s_has_last_map_pose) {
+            s_last_map_pose.heading_deg = heading_deg;
+            hud_flat_map_set_pose(&s_last_map_pose);
+        }
+        project_local_route_locked();
+        if (s_active_screen == HUD_SCREEN_NAV) {
+            if (hud_flat_map_is_enabled() && s_flat_map_overlay != NULL) {
+                lv_obj_invalidate(s_flat_map_overlay);
+            }
+            if (s_route_overlay != NULL) {
+                lv_obj_invalidate(s_route_overlay);
+            }
+            if (s_show_ghost_roads && s_ghost_overlay != NULL) {
+                lv_obj_invalidate(s_ghost_overlay);
+            }
+        }
+    }
+
     lvgl_port_unlock();
 }
 

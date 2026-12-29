@@ -133,6 +133,11 @@ void hud_ui_set_road_width(uint8_t width_px);
 void hud_ui_set_view(uint8_t rider_y_240, uint8_t arrow_size_px, bool show_tbt, bool show_ghost, bool is_3d, uint16_t heading_deg, uint8_t tilt_deg);
 
 /**
+ * @brief Fast-path live heading update driven by the onboard IMU (40-50 Hz).
+ */
+void hud_ui_update_imu_heading(uint16_t heading_deg);
+
+/**
  * @brief Return true when Explore mode (Look-Ahead or Flat Map pan/zoom) can be entered.
  */
 bool hud_ui_can_explore(void);

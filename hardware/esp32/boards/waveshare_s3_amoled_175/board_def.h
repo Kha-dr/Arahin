@@ -52,6 +52,23 @@ extern "C" {
 #define BOARD_PMU_I2C_SCL_PIN           14
 #define BOARD_PMU_I2C_ADDR              0x34
 
+// IMU (QMI8658 6-axis sharing I2C bus SDA=15, SCL=14)
+#define BOARD_HAS_IMU                   1
+#define BOARD_IMU_TYPE                  BOARD_IMU_TYPE_QMI8658
+#define BOARD_IMU_I2C_SDA_PIN           15
+#define BOARD_IMU_I2C_SCL_PIN           14
+#define BOARD_IMU_I2C_ADDR              0x6B
+#define BOARD_IMU_INT_PIN               -1
+#define BOARD_IMU_YAW_SIGN              -1
+
+// GNSS (LC76G on -G variant sharing I2C bus SDA=15, SCL=14; auto-probed at boot)
+#define BOARD_HAS_GPS                   1
+#define BOARD_GPS_TYPE                  BOARD_GPS_TYPE_LC76G_I2C
+#define BOARD_GPS_I2C_SDA_PIN           15
+#define BOARD_GPS_I2C_SCL_PIN           14
+#define BOARD_GPS_I2C_CMD_ADDR          0x50
+#define BOARD_GPS_I2C_DATA_ADDR         0x54
+
 // Buttons & Optional Peripherals
 #define BOARD_BTN_BOOT_PIN              0
 #define BOARD_HAS_PWR_BTN               0

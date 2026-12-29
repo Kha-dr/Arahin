@@ -21,6 +21,8 @@
         "i2c_addr": "0x5A"
       },
       "pmu": "AXP2101",
+      "imu": "QMI8658",
+      "gps": "LC76G (optional -G)",
       "config_header": "boards/waveshare_s3_amoled_175/board_def.h",
       "output_bin": "arahin_waveshare_s3_amoled_175.bin",
       "status": "supported"
