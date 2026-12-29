@@ -1,11 +1,15 @@
 <script lang="ts">
   import { onDestroy } from 'svelte';
+  import { dev } from '$app/environment';
   import {
     telemetry,
     currentRoute,
     telemetryService,
-    loadRoute
+    loadRoute,
+    hudConfig
   } from '../stores/spatialStore';
+  import type { HudShape } from '../engine/types';
+  import boardsManifest from '../../../hardware/esp32/boards/boards.json';
   import { RoutesService } from '../services/RoutesService';
   import BinaryStreamInspector from './BinaryStreamInspector.svelte';
   import { t } from '../stores/localeStore';
@@ -40,6 +44,73 @@
   let recordingElapsedSec = 0;
   let elapsedTimer: ReturnType<typeof setInterval> | null = null;
   let keysAttached = false;
+
+  interface DevBoardPreset {
+    id: string;
+    label: string;
+    shape: HudShape;
+    width: number;
+    height: number;
+    planned: boolean;
+  }
+
+  const devBoardPresets: DevBoardPreset[] = dev
+    ? (boardsManifest.boards ?? []).map((b) => ({
+        id: b.id,
+        label: b.short_name || b.name,
+        shape: b.display.shape === 'circle' ? 'circle' : 'cube',
+        width: b.display.width,
+        height: b.display.height,
+        planned: b.status === 'planned'
+      }))
+    : [];
+
+  function applyDevBoardPreset(preset: DevBoardPreset) {
+    hudConfig.update((c) => ({
+      ...c,
+      shape: preset.shape,
+      width: preset.width,
+      height: preset.height,
+      diameter: preset.width
+    }));
+  }
+
+  function setOrientation(target: 'landscape' | 'portrait') {
+    hudConfig.update((c) => {
+      if (c.shape === 'circle') {
+        return {
+          ...c,
+          displayRotation: target === 'landscape' ? 0 : 90
+        };
+      }
+      const naturalLandscape = (c.width || 240) >= (c.height || 240);
+      return {
+        ...c,
+        displayRotation: (target === 'landscape') === naturalLandscape ? 0 : 90
+      };
+    });
+  }
+
+  $: displayRotation = $hudConfig.displayRotation ?? 0;
+  $: isCircleHud = $hudConfig.shape === 'circle';
+  $: isQuarterTurn = (displayRotation % 180) !== 0;
+  $: effectiveW = isCircleHud
+    ? ($hudConfig.diameter || 240)
+    : isQuarterTurn
+      ? ($hudConfig.height || 240)
+      : ($hudConfig.width || 240);
+  $: effectiveH = isCircleHud
+    ? ($hudConfig.diameter || 240)
+    : isQuarterTurn
+      ? ($hudConfig.width || 240)
+      : ($hudConfig.height || 240);
+  $: activeOrientation = (isCircleHud
+    ? (displayRotation % 180) === 0
+      ? 'landscape'
+      : 'portrait'
+    : effectiveW >= effectiveH
+      ? 'landscape'
+      : 'portrait') as 'landscape' | 'portrait';
 
   async function loadPreset(presetId: string) {
     const preset = RoutesService.getPresetRoute(presetId);
@@ -324,6 +395,64 @@
 
   {#if isSectionOpen}
     <div class="lab-content">
+      {#if dev && devBoardPresets.length > 0}
+        <div class="dev-board-card">
+          <div class="dev-board-header">
+            <span class="subgroup-title">
+              <span class="material-symbols-outlined sub-icon">developer_board</span>
+              Board Presets
+              <span class="dev-board-meta">
+                {isCircleHud ? `Ø${effectiveW}` : `${effectiveW}×${effectiveH}`}{displayRotation !== 0 ? ` · ${displayRotation}°` : ''}
+              </span>
+            </span>
+
+            <div class="dev-orient-pills" role="group" aria-label="Display Orientation">
+              <button
+                type="button"
+                class="dev-orient-pill"
+                class:selected={activeOrientation === 'landscape'}
+                onclick={() => setOrientation('landscape')}
+              >
+                <span class="material-symbols-outlined orient-icon">crop_landscape</span>
+                Landscape
+              </button>
+              <button
+                type="button"
+                class="dev-orient-pill"
+                class:selected={activeOrientation === 'portrait'}
+                onclick={() => setOrientation('portrait')}
+              >
+                <span class="material-symbols-outlined orient-icon">crop_portrait</span>
+                Portrait
+              </button>
+            </div>
+          </div>
+
+          <div class="dev-preset-pills">
+            {#each devBoardPresets as preset (preset.id)}
+              <button
+                type="button"
+                class="dev-preset-pill"
+                class:planned={preset.planned}
+                class:selected={$hudConfig.shape === preset.shape &&
+                  (preset.shape === 'circle'
+                    ? ($hudConfig.diameter || 240) === preset.width
+                    : ($hudConfig.width || 240) === preset.width &&
+                      ($hudConfig.height || 240) === preset.height)}
+                onclick={() => applyDevBoardPreset(preset)}
+              >
+                <span>{preset.label}</span>
+                <span class="dev-preset-dim">
+                  {preset.shape === 'circle'
+                    ? `Ø${preset.width}`
+                    : `${preset.width}×${preset.height}`}
+                </span>
+              </button>
+            {/each}
+          </div>
+        </div>
+      {/if}
+
       <!-- 1. Demo Preset Routes -->
       <div class="lab-subgroup">
         <span class="subgroup-title">
@@ -910,6 +1039,88 @@
     flex-direction: column;
     gap: 12px;
     padding-top: 6px;
+  }
+
+  .dev-board-card {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 10px 12px;
+    border-radius: var(--md-shape-corner-medium);
+    background: var(--md-sys-color-surface-container-high);
+    border: 1px solid var(--md-sys-color-outline-variant);
+  }
+
+  .dev-board-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .dev-board-meta {
+    font-family: var(--md-sys-typescale-font-mono);
+    font-size: 10px;
+    font-weight: 600;
+    color: var(--md-sys-color-primary);
+    margin-left: 2px;
+  }
+
+  .dev-orient-pills {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .dev-orient-pill,
+  .dev-preset-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 9px;
+    border-radius: var(--md-shape-corner-full);
+    border: 1px solid var(--md-sys-color-outline-variant);
+    background: var(--md-sys-color-surface-container);
+    color: var(--md-sys-color-on-surface-variant);
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 0.15s;
+  }
+
+  .orient-icon {
+    font-size: 14px;
+  }
+
+  .dev-preset-pills {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .dev-preset-pill.planned {
+    border-style: dashed;
+  }
+
+  .dev-orient-pill:hover,
+  .dev-preset-pill:hover {
+    background: var(--md-sys-color-surface-container-highest);
+    color: var(--md-sys-color-on-surface);
+  }
+
+  .dev-orient-pill.selected,
+  .dev-preset-pill.selected {
+    background: var(--md-sys-color-primary-container);
+    color: var(--md-sys-color-on-primary-container);
+    border-color: var(--md-sys-color-primary);
+    border-style: solid;
+  }
+
+  .dev-preset-dim {
+    font-family: var(--md-sys-typescale-font-mono);
+    font-size: 10px;
+    opacity: 0.8;
   }
 
   .lab-subgroup {

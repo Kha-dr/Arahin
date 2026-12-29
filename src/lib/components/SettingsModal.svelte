@@ -158,78 +158,6 @@
     hudConfig.update((c) => ({ ...c, shape }));
   }
 
-  interface DevBoardPreset {
-    id: string;
-    label: string;
-    shape: HudShape;
-    width: number;
-    height: number;
-    planned: boolean;
-  }
-
-  interface RawBoardsCatalog {
-    boards?: Array<{
-      id?: string;
-      name?: string;
-      short_name?: string;
-      status?: string;
-      display?: {
-        width?: number;
-        height?: number;
-        shape?: string;
-      };
-    }>;
-  }
-
-  let devBoardPresets: DevBoardPreset[] = [];
-  function parseDevBoardCatalog(catalog: RawBoardsCatalog): DevBoardPreset[] {
-    const rawBoards = Array.isArray(catalog?.boards) ? catalog.boards : [];
-    return rawBoards.flatMap((raw) => {
-      const width = Number(raw?.display?.width);
-      const height = Number(raw?.display?.height);
-      if (!raw?.id || !Number.isFinite(width) || !Number.isFinite(height)) return [];
-      const shape: HudShape = raw?.display?.shape === 'cube' ? 'cube' : 'circle';
-      return [
-        {
-          id: String(raw.id),
-          label: String(raw.short_name || raw.name || raw.id),
-          shape,
-          width,
-          height,
-          planned: raw.status === 'planned'
-        }
-      ];
-    });
-  }
-
-  if (dev && typeof window !== 'undefined') {
-    void import('../../../hardware/esp32/boards/boards.json')
-      .then((mod) => {
-        const catalog = ((mod as { default?: RawBoardsCatalog }).default ?? mod) as RawBoardsCatalog;
-        devBoardPresets = parseDevBoardCatalog(catalog);
-      })
-      .catch(async () => {
-        try {
-          const res = await fetch('/firmware/boards.json', { cache: 'no-store' });
-          if (res.ok) {
-            devBoardPresets = parseDevBoardCatalog((await res.json()) as RawBoardsCatalog);
-          }
-        } catch {
-          // Ignore dev preset load failure
-        }
-      });
-  }
-
-  function applyDevBoardPreset(preset: DevBoardPreset) {
-    hudConfig.update((c) => ({
-      ...c,
-      shape: preset.shape,
-      diameter: preset.width,
-      width: preset.width,
-      height: preset.height
-    }));
-  }
-
   async function handleConnectBle() {
     isConnectingBle = true;
     try {
@@ -503,10 +431,32 @@
   let isRefreshingMapStats = false;
   let isClearingKilasMaps = false;
   let confirmClearKilasMaps = false;
+  let isSyncingKilasTrips = false;
+  let isClearingKilasTrips = false;
+  let isTogglingTripRecord = false;
+  let kilasTripsSyncedCount: number | null = null;
+  let kilasTripsSyncedTimer: ReturnType<typeof setTimeout> | null = null;
 
   $: if (!isBleConnected || $kilasMapSyncState.isSyncing) {
     confirmClearKilasMaps = false;
   }
+
+  $: if (!isBleConnected) {
+    kilasTripsSyncedCount = null;
+    if (kilasTripsSyncedTimer) {
+      clearTimeout(kilasTripsSyncedTimer);
+      kilasTripsSyncedTimer = null;
+    }
+  }
+
+  $: kilasTotalKb = Math.max(0, $kilasMapStoreState.totalKb || 0);
+  $: kilasFreeKb = Math.max(0, $kilasMapStoreState.freeKb || 0);
+  $: kilasTripsKb = Math.max(0, $kilasMapStoreState.tripUsedKb || 0);
+  $: kilasMapsKb = Math.max(0, kilasTotalKb - kilasFreeKb - kilasTripsKb);
+  $: kilasBarTotalKb = kilasTotalKb > 0 ? kilasTotalKb : kilasMapsKb + kilasTripsKb + kilasFreeKb;
+  $: kilasMapsPct = kilasBarTotalKb > 0 ? (kilasMapsKb / kilasBarTotalKb) * 100 : 0;
+  $: kilasTripsPct = kilasBarTotalKb > 0 ? (kilasTripsKb / kilasBarTotalKb) * 100 : 0;
+  $: kilasFreePct = kilasBarTotalKb > 0 ? Math.max(0, 100 - kilasMapsPct - kilasTripsPct) : 0;
 
   $: kilasSyncPercent =
     $kilasMapSyncState.totalTiles > 0
@@ -539,6 +489,46 @@
     }
   }
 
+  async function handleSyncKilasTrips() {
+    if (isSyncingKilasTrips || isClearingKilasTrips || $kilasMapSyncState.isSyncing || !$kilasMapStoreState.ready) {
+      return;
+    }
+    isSyncingKilasTrips = true;
+    try {
+      const synced = await bleService.syncAllKilasTripsToLocal();
+      kilasTripsSyncedCount = typeof synced === 'number' ? synced : $kilasMapStoreState.tripCount;
+      if (kilasTripsSyncedTimer) clearTimeout(kilasTripsSyncedTimer);
+      kilasTripsSyncedTimer = setTimeout(() => {
+        kilasTripsSyncedCount = null;
+        kilasTripsSyncedTimer = null;
+      }, 3500);
+    } finally {
+      isSyncingKilasTrips = false;
+    }
+  }
+
+  async function handleClearKilasTrips() {
+    if (isClearingKilasTrips || isSyncingKilasTrips || $kilasMapSyncState.isSyncing || !$kilasMapStoreState.ready) {
+      return;
+    }
+    isClearingKilasTrips = true;
+    try {
+      await bleService.clearKilasTrips();
+    } finally {
+      isClearingKilasTrips = false;
+    }
+  }
+
+  async function handleToggleKilasTripRecording() {
+    if (isTogglingTripRecord || !$kilasMapStoreState.hasGps) return;
+    isTogglingTripRecord = true;
+    try {
+      await bleService.setKilasTripRecording(!$kilasMapStoreState.tripRecordEnabled);
+    } finally {
+      isTogglingTripRecord = false;
+    }
+  }
+
   onDestroy(() => {
     if (dragMoveRaf !== null) {
       cancelAnimationFrame(dragMoveRaf);
@@ -546,6 +536,7 @@
     }
     destroyPickerMap();
     if (apiKeyFeedbackTimer) clearTimeout(apiKeyFeedbackTimer);
+    if (kilasTripsSyncedTimer) clearTimeout(kilasTripsSyncedTimer);
   });
 </script>
 
@@ -784,21 +775,37 @@
                     </div>
                   {/if}
                 </div>
+
+                <!-- Color Palette / Accent Color -->
+                <div class="control-block">
+                  <span class="control-label">{$t.settings.colorPalette}</span>
+                  <div class="palette-grid">
+                    {#each Object.values(HUD_COLOR_PALETTES) as palette}
+                      <button
+                        type="button"
+                        class="palette-chip"
+                        class:selected={($hudConfig.colorTheme || 'white') === palette.id}
+                        on:click={() => hudConfig.update((c) => ({ ...c, colorTheme: palette.id }))}
+                      >
+                        <span class="color-dot" style="background-color: {palette.previewColor};"></span>
+                        <span>{palette.name}</span>
+                      </button>
+                    {/each}
+                  </div>
+                </div>
               </section>
 
               <!-- Section B: Board Settings (capability-gated) -->
-              <section class="settings-section">
-                <div class="section-heading">
-                  <span class="section-kicker">{$t.settings.boardSettings}</span>
-                  {#if isBleConnected}
+              {#if isBleConnected && caps.supportsBrightness}
+                <section class="settings-section">
+                  <div class="section-heading">
+                    <span class="section-kicker">{$t.settings.boardSettings}</span>
                     <span class="board-sync-badge">
                       <span class="material-symbols-outlined" style="font-size: 13px;">bluetooth_connected</span>
                       {$t.settings.syncedFrom} {$bleMetrics.device?.name || boardHardware?.displayName || 'Kilas Arahin'}
                     </span>
-                  {/if}
-                </div>
+                  </div>
 
-                {#if isBleConnected && caps.supportsBrightness}
                   <div class="control-block">
                     <div class="control-header">
                       <span class="control-label">{$t.settings.kilasBrightness}</span>
@@ -810,26 +817,42 @@
                       <span class="slider-bound">100%</span>
                     </div>
                   </div>
-                {/if}
+                </section>
+              {/if}
+            </div>
 
-                {#if caps.supportsRotation}
-                  <div class="control-block">
-                    <span class="control-label">{$t.settings.displayOrientation}</span>
-                    <div class="segmented-row">
-                      {#each [0, 90, 180, 270] as const as deg}
-                        <button
-                          type="button"
-                          class="segment-btn"
-                          class:selected={($hudConfig.displayRotation ?? 0) === deg}
-                          on:click={() => hudConfig.update((c) => ({ ...c, displayRotation: deg }))}
-                        >
-                          {deg}°
-                        </button>
-                      {/each}
-                    </div>
+            <!-- Right Column: Live HUD Preview + Shape & Resolution -->
+            <aside class="hud-preview-col">
+              <div class="preview-card">
+                <div class="preview-label-row">
+                  <span class="preview-label-title">
+                    <span class="material-symbols-outlined" style="font-size: 16px;">visibility</span>
+                    <span>{$t.hud.opticsPreview}</span>
+                  </span>
+                  <div class="preview-source-toggle" role="group" aria-label="Preview source">
+                    <button
+                      type="button"
+                      class="preview-src-btn"
+                      class:active={useLivePreview}
+                      disabled={!canShowLivePreview}
+                      on:click={() => (previewModeOverride = 'live')}
+                    >
+                      Live
+                    </button>
+                    <button
+                      type="button"
+                      class="preview-src-btn"
+                      class:active={!useLivePreview}
+                      on:click={() => (previewModeOverride = 'demo')}
+                    >
+                      Demo
+                    </button>
                   </div>
-                {/if}
+                </div>
+                <HudCanvas isDummyPreview={!useLivePreview} maxSize={240} />
+              </div>
 
+              <section class="settings-section">
                 <!-- Shape & Resolution -->
                 <div class="control-block">
                   {#if isBleConnected}
@@ -874,34 +897,6 @@
                       </summary>
 
                       <div class="fine-tune-body">
-                        {#if dev && devBoardPresets.length > 0}
-                          <div class="dev-presets-block">
-                            <span class="dev-presets-label">Dev Presets</span>
-                            <div class="dev-preset-pills">
-                              {#each devBoardPresets as preset (preset.id)}
-                                <button
-                                  type="button"
-                                  class="dev-preset-pill"
-                                  class:planned={preset.planned}
-                                  class:selected={$hudConfig.shape === preset.shape &&
-                                    (preset.shape === 'circle'
-                                      ? ($hudConfig.diameter || 240) === preset.width
-                                      : ($hudConfig.width || 240) === preset.width &&
-                                        ($hudConfig.height || 240) === preset.height)}
-                                  on:click={() => applyDevBoardPreset(preset)}
-                                >
-                                  <span>{preset.label}</span>
-                                  <span class="dev-preset-dim">
-                                    {preset.shape === 'circle'
-                                      ? `Ø${preset.width}`
-                                      : `${preset.width}×${preset.height}`}
-                                  </span>
-                                </button>
-                              {/each}
-                            </div>
-                          </div>
-                        {/if}
-
                         <div class="segmented-row">
                           <button
                             type="button"
@@ -967,38 +962,6 @@
                   {/if}
                 </div>
               </section>
-            </div>
-
-            <!-- Right Column: Live HUD Preview -->
-            <aside class="hud-preview-col">
-              <div class="preview-card">
-                <div class="preview-label-row">
-                  <span class="preview-label-title">
-                    <span class="material-symbols-outlined" style="font-size: 16px;">visibility</span>
-                    <span>{$t.hud.opticsPreview}</span>
-                  </span>
-                  <div class="preview-source-toggle" role="group" aria-label="Preview source">
-                    <button
-                      type="button"
-                      class="preview-src-btn"
-                      class:active={useLivePreview}
-                      disabled={!canShowLivePreview}
-                      on:click={() => (previewModeOverride = 'live')}
-                    >
-                      Live
-                    </button>
-                    <button
-                      type="button"
-                      class="preview-src-btn"
-                      class:active={!useLivePreview}
-                      on:click={() => (previewModeOverride = 'demo')}
-                    >
-                      Demo
-                    </button>
-                  </div>
-                </div>
-                <HudCanvas isDummyPreview={!useLivePreview} maxSize={240} />
-              </div>
             </aside>
           </div>
         {:else if activeTab === 'device'}
@@ -1103,7 +1066,205 @@
                     <span class="switch-slider"></span>
                   </label>
                 </div>
+
+                {#if caps.supportsRotation}
+                  <div class="control-block">
+                    <span class="control-label">{$t.settings.displayOrientation}</span>
+                    <div class="segmented-row">
+                      {#each [0, 90, 180, 270] as const as deg}
+                        <button
+                          type="button"
+                          class="segment-btn"
+                          class:selected={($hudConfig.displayRotation ?? 0) === deg}
+                          on:click={() => hudConfig.update((c) => ({ ...c, displayRotation: deg }))}
+                        >
+                          {deg}°
+                        </button>
+                      {/each}
+                    </div>
+                  </div>
+                {/if}
               </section>
+
+              {#if caps.supportsMapStore}
+                <section class="kilas-storage-card">
+                  <div class="control-header">
+                    <span class="section-kicker">{$t.offlineMaps.kilasStorageTitle}</span>
+                    <div class="kilas-storage-header-right">
+                      <span
+                        class="backend-badge"
+                        class:sd={$kilasMapStoreState.backend === 'sd'}
+                        class:flash={$kilasMapStoreState.backend === 'flash'}
+                        class:none={$kilasMapStoreState.backend === 'none'}
+                      >
+                        {$kilasMapStoreState.backend === 'sd'
+                          ? $t.offlineMaps.kilasBackendSd
+                          : $kilasMapStoreState.backend === 'flash'
+                            ? $t.offlineMaps.kilasBackendFlash
+                            : $t.offlineMaps.kilasBackendNone}
+                      </span>
+                      <button
+                        type="button"
+                        class="icon-action-btn"
+                        disabled={isRefreshingMapStats || $kilasMapSyncState.isSyncing}
+                        on:click={handleRefreshKilasMapStats}
+                        title={$t.offlineMaps.kilasRefreshStats}
+                        aria-label={$t.offlineMaps.kilasRefreshStats}
+                      >
+                        <span class="material-symbols-outlined" class:spin-icon={isRefreshingMapStats}>refresh</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  <div class="kilas-storage-bar" role="img" aria-label={$t.offlineMaps.kilasStorageTitle}>
+                    {#if kilasMapsPct > 0}
+                      <div class="kilas-bar-seg maps" style="width: {kilasMapsPct}%"></div>
+                    {/if}
+                    {#if kilasTripsPct > 0}
+                      <div class="kilas-bar-seg trips" style="width: {kilasTripsPct}%"></div>
+                    {/if}
+                    {#if kilasFreePct > 0}
+                      <div class="kilas-bar-seg free" style="width: {kilasFreePct}%"></div>
+                    {/if}
+                  </div>
+
+                  <div class="kilas-storage-legend">
+                    <span class="kilas-legend-item">
+                      <span class="kilas-legend-dot maps"></span>
+                      {$t.offlineMaps.kilasStorageMapsLabel} {(kilasMapsKb / 1024).toFixed(1)} MB
+                    </span>
+                    <span>·</span>
+                    <span class="kilas-legend-item">
+                      <span class="kilas-legend-dot trips"></span>
+                      {$t.offlineMaps.kilasStorageTripsLabel} {(kilasTripsKb / 1024).toFixed(1)} MB
+                    </span>
+                    <span>·</span>
+                    <span class="kilas-legend-item">
+                      <span class="kilas-legend-dot free"></span>
+                      {$t.offlineMaps.kilasStorageFreeLabel} {(kilasFreeKb / 1024).toFixed(1)} MB
+                    </span>
+                  </div>
+
+                  <div class="kilas-storage-actions">
+                    {#if confirmClearKilasMaps}
+                      <button
+                        type="button"
+                        class="m3-btn btn-xs m3-btn-danger"
+                        disabled={$kilasMapSyncState.isSyncing || isClearingKilasMaps}
+                        on:click={handleClearKilasMaps}
+                      >
+                        {$t.offlineMaps.kilasConfirmClear}
+                      </button>
+                      <button
+                        type="button"
+                        class="m3-btn btn-xs m3-btn-outlined"
+                        disabled={isClearingKilasMaps}
+                        on:click={() => (confirmClearKilasMaps = false)}
+                      >
+                        {$t.offlineMaps.kilasCancelClear}
+                      </button>
+                    {:else}
+                      <button
+                        type="button"
+                        class="m3-btn btn-xs m3-btn-outlined"
+                        disabled={$kilasMapSyncState.isSyncing || !$kilasMapStoreState.ready || isClearingKilasMaps}
+                        on:click={handleClearKilasMaps}
+                      >
+                        <span class="material-symbols-outlined" style="font-size: 14px;">delete_sweep</span>
+                        <span>{$t.offlineMaps.kilasClearMaps}</span>
+                      </button>
+                    {/if}
+
+                    {#if $kilasMapStoreState.tripCount > 0}
+                      <button
+                        type="button"
+                        class="m3-btn btn-xs m3-btn-tonal"
+                        disabled={isSyncingKilasTrips || isClearingKilasTrips || $kilasMapSyncState.isSyncing || !$kilasMapStoreState.ready}
+                        on:click={handleSyncKilasTrips}
+                      >
+                        <span class="material-symbols-outlined" style="font-size: 14px;">download</span>
+                        <span>
+                          {isSyncingKilasTrips
+                            ? $t.offlineMaps.kilasSyncingTrips
+                            : `${$t.offlineMaps.kilasSyncTripsBtn} (${$kilasMapStoreState.tripCount})`}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        class="icon-action-btn delete-icon-btn"
+                        disabled={isClearingKilasTrips || isSyncingKilasTrips || $kilasMapSyncState.isSyncing || !$kilasMapStoreState.ready}
+                        on:click={handleClearKilasTrips}
+                        title={$t.offlineMaps.kilasClearTripsBtn}
+                        aria-label={$t.offlineMaps.kilasClearTripsBtn}
+                      >
+                        <span class="material-symbols-outlined">delete_outline</span>
+                      </button>
+                    {/if}
+
+                    {#if kilasTripsSyncedCount !== null}
+                      <span class="kilas-synced-pill">
+                        {kilasTripsSyncedCount} {$t.offlineMaps.kilasTripsSyncedMsg}
+                      </span>
+                    {/if}
+                  </div>
+
+                  {#if $kilasMapSyncState.isSyncing || $kilasMapSyncState.phase === 'done' || $kilasMapSyncState.phase === 'error'}
+                    <div class="kilas-sync-progress">
+                      <div class="progress-meta">
+                        <span class="kilas-sync-label">
+                          {$kilasMapSyncState.label ||
+                            ($kilasMapSyncState.phase === 'done' ? $t.offlineMaps.kilasSyncDone : $t.settings.working)}
+                        </span>
+                        <span class="kilas-sync-counts">
+                          {$kilasMapSyncState.sentTiles} / {$kilasMapSyncState.totalTiles}
+                          {#if $kilasMapSyncState.skippedTiles > 0}
+                            ({$kilasMapSyncState.skippedTiles} {$t.offlineMaps.kilasSyncSkipped})
+                          {/if}
+                        </span>
+                      </div>
+
+                      <div class="progress-track">
+                        <div class="progress-fill" style="width: {kilasSyncPercent}%"></div>
+                      </div>
+
+                      {#if $kilasMapSyncState.isSyncing}
+                        <div class="kilas-sync-footer">
+                          <button
+                            type="button"
+                            class="m3-btn btn-xs m3-btn-outlined"
+                            on:click={() => kilasMapSyncService.cancelSync()}
+                          >
+                            {$t.offlineMaps.kilasSyncCancel}
+                          </button>
+                        </div>
+                      {/if}
+
+                      {#if $kilasMapSyncState.phase === 'error' && $kilasMapSyncState.lastError}
+                        <span class="kilas-sync-error">{$kilasMapSyncState.lastError}</span>
+                      {/if}
+                    </div>
+                  {/if}
+
+                  {#if $kilasMapStoreState.hasGps}
+                    <div class="toggle-row kilas-offline-toggle">
+                      <div class="label-stack">
+                        <span class="control-label">{$t.offlineMaps.kilasOfflineRecordTitle}</span>
+                        <span class="control-hint">{$t.offlineMaps.kilasOfflineRecordSub}</span>
+                      </div>
+                      <label class="m3-switch">
+                        <input
+                          type="checkbox"
+                          checked={$kilasMapStoreState.tripRecordEnabled}
+                          disabled={isTogglingTripRecord || !$kilasMapStoreState.ready}
+                          on:change={handleToggleKilasTripRecording}
+                        />
+                        <span class="switch-slider"></span>
+                      </label>
+                    </div>
+                  {/if}
+                </section>
+              {/if}
 
               <!-- Wireless BLE OTA -->
               <section class="settings-section">
@@ -1402,114 +1563,6 @@
                 </div>
               {/if}
 
-              {#if isBleConnected && caps.supportsMapStore}
-                <div class="kilas-storage-card">
-                  <div class="control-header">
-                    <span class="control-label">{$t.offlineMaps.kilasStorageTitle}</span>
-                    <span
-                      class="backend-badge"
-                      class:sd={$kilasMapStoreState.backend === 'sd'}
-                      class:flash={$kilasMapStoreState.backend === 'flash'}
-                      class:none={$kilasMapStoreState.backend === 'none'}
-                    >
-                      {$kilasMapStoreState.backend === 'sd'
-                        ? $t.offlineMaps.kilasBackendSd
-                        : $kilasMapStoreState.backend === 'flash'
-                          ? $t.offlineMaps.kilasBackendFlash
-                          : $t.offlineMaps.kilasBackendNone}
-                    </span>
-                  </div>
-
-                  <div class="kilas-storage-row">
-                    <div class="kilas-storage-stats">
-                      <span>{$kilasMapStoreState.cachedTiles} {$t.offlineMaps.tilesUnit}</span>
-                      <span>·</span>
-                      <span>{($kilasMapStoreState.freeKb / 1024).toFixed(1)} {$t.offlineMaps.kilasFreeSuffix}</span>
-                    </div>
-
-                    <div class="kilas-storage-actions">
-                      <button
-                        type="button"
-                        class="icon-action-btn"
-                        disabled={isRefreshingMapStats || $kilasMapSyncState.isSyncing}
-                        on:click={handleRefreshKilasMapStats}
-                        title={$t.offlineMaps.kilasRefreshStats}
-                        aria-label={$t.offlineMaps.kilasRefreshStats}
-                      >
-                        <span class="material-symbols-outlined">refresh</span>
-                      </button>
-
-                      {#if confirmClearKilasMaps}
-                        <button
-                          type="button"
-                          class="m3-btn btn-xs m3-btn-danger"
-                          disabled={$kilasMapSyncState.isSyncing || isClearingKilasMaps}
-                          on:click={handleClearKilasMaps}
-                        >
-                          {$t.offlineMaps.kilasConfirmClear}
-                        </button>
-                        <button
-                          type="button"
-                          class="m3-btn btn-xs m3-btn-outlined"
-                          disabled={isClearingKilasMaps}
-                          on:click={() => (confirmClearKilasMaps = false)}
-                        >
-                          {$t.offlineMaps.kilasCancelClear}
-                        </button>
-                      {:else}
-                        <button
-                          type="button"
-                          class="icon-action-btn delete-icon-btn"
-                          disabled={$kilasMapSyncState.isSyncing || !$kilasMapStoreState.ready || isClearingKilasMaps}
-                          on:click={handleClearKilasMaps}
-                          title={$t.offlineMaps.kilasClearMaps}
-                          aria-label={$t.offlineMaps.kilasClearMaps}
-                        >
-                          <span class="material-symbols-outlined">delete_sweep</span>
-                        </button>
-                      {/if}
-                    </div>
-                  </div>
-
-                  {#if $kilasMapSyncState.isSyncing || $kilasMapSyncState.phase === 'done' || $kilasMapSyncState.phase === 'error'}
-                    <div class="kilas-sync-progress">
-                      <div class="progress-meta">
-                        <span class="kilas-sync-label">
-                          {$kilasMapSyncState.label ||
-                            ($kilasMapSyncState.phase === 'done' ? $t.offlineMaps.kilasSyncDone : $t.settings.working)}
-                        </span>
-                        <span class="kilas-sync-counts">
-                          {$kilasMapSyncState.sentTiles} / {$kilasMapSyncState.totalTiles}
-                          {#if $kilasMapSyncState.skippedTiles > 0}
-                            ({$kilasMapSyncState.skippedTiles} {$t.offlineMaps.kilasSyncSkipped})
-                          {/if}
-                        </span>
-                      </div>
-
-                      <div class="progress-track">
-                        <div class="progress-fill" style="width: {kilasSyncPercent}%"></div>
-                      </div>
-
-                      {#if $kilasMapSyncState.isSyncing}
-                        <div class="kilas-sync-footer">
-                          <button
-                            type="button"
-                            class="m3-btn btn-xs m3-btn-outlined"
-                            on:click={() => kilasMapSyncService.cancelSync()}
-                          >
-                            {$t.offlineMaps.kilasSyncCancel}
-                          </button>
-                        </div>
-                      {/if}
-
-                      {#if $kilasMapSyncState.phase === 'error' && $kilasMapSyncState.lastError}
-                        <span class="kilas-sync-error">{$kilasMapSyncState.lastError}</span>
-                      {/if}
-                    </div>
-                  {/if}
-                </div>
-              {/if}
-
               <!-- Road Graph Region Downloader -->
               <div class="control-block">
                 <div class="picker-map-wrap">
@@ -1689,26 +1742,6 @@
                       <span>{$t.settings.lightTheme}</span>
                     </button>
                   </div>
-                </div>
-              </div>
-
-              <div class="control-block">
-                <div class="label-stack">
-                  <span class="control-label">{$t.settings.colorPalette}</span>
-                  <span class="control-hint">{$t.settings.accentColorHint}</span>
-                </div>
-                <div class="palette-grid">
-                  {#each Object.values(HUD_COLOR_PALETTES) as palette}
-                    <button
-                      type="button"
-                      class="palette-chip"
-                      class:selected={($hudConfig.colorTheme || 'white') === palette.id}
-                      on:click={() => hudConfig.update((c) => ({ ...c, colorTheme: palette.id }))}
-                    >
-                      <span class="color-dot" style="background-color: {palette.previewColor};"></span>
-                      <span>{palette.name}</span>
-                    </button>
-                  {/each}
                 </div>
               </div>
             </section>
@@ -1927,6 +1960,9 @@
   .hud-preview-col {
     position: sticky;
     top: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
   }
 
   .preview-card {
@@ -2016,8 +2052,7 @@
   .settings-section > .control-block + .control-block,
   .settings-section > .control-block + .toggle-row,
   .settings-section > .segmented-row + .control-block,
-  .settings-section > .stats-grid-2 + .control-block,
-  .settings-section > .prefs-grid + .control-block {
+  .settings-section > .stats-grid-2 + .control-block {
     border-top: 1px solid color-mix(in srgb, var(--md-sys-color-outline-variant) 55%, transparent);
     padding-top: 13px;
   }
@@ -2299,75 +2334,20 @@
     border-color: var(--md-sys-color-primary);
   }
 
-  .dev-presets-block {
-    display: flex;
-    flex-direction: column;
-    gap: 5px;
-  }
-
-  .dev-presets-label {
-    font-size: 0.7rem;
-    font-weight: 600;
-    letter-spacing: 0.03em;
-    color: var(--md-sys-color-on-surface-variant);
-  }
-
-  .dev-preset-pills {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-  }
-
-  .dev-preset-pill {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    padding: 4px 9px;
-    border-radius: 9999px;
-    border: 1px solid var(--md-sys-color-outline-variant);
-    background: var(--md-sys-color-surface-container);
-    color: var(--md-sys-color-on-surface-variant);
-    font-size: 0.74rem;
-    font-weight: 600;
-    cursor: pointer;
-    transition: all 0.15s;
-  }
-
-  .dev-preset-pill.planned {
-    border-style: dashed;
-  }
-
-  .dev-preset-pill:hover {
-    background: var(--md-sys-color-surface-container-highest);
-    color: var(--md-sys-color-on-surface);
-  }
-
-  .dev-preset-pill.selected {
-    background: var(--md-sys-color-primary-container);
-    color: var(--md-sys-color-on-primary-container);
-    border-color: var(--md-sys-color-primary);
-    border-style: solid;
-  }
-
-  .dev-preset-dim {
-    font-family: var(--md-sys-typescale-font-mono);
-    font-size: 0.68rem;
-    opacity: 0.8;
-  }
-
   .seg-icon {
     font-size: 16px;
   }
 
   .palette-grid {
-    display: flex;
-    flex-wrap: wrap;
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 6px;
   }
 
   .palette-chip {
     display: inline-flex;
     align-items: center;
+    justify-content: center;
     gap: 6px;
     padding: 6px 10px;
     border-radius: 9999px;
@@ -2989,34 +2969,98 @@
   .kilas-storage-card {
     display: flex;
     flex-direction: column;
-    gap: 8px;
-    padding: 10px 12px;
-    border-radius: var(--md-shape-corner-medium);
+    gap: 10px;
+    padding: 14px 16px;
+    border-radius: var(--md-shape-corner-large);
     border: 1px solid var(--md-sys-color-outline-variant);
-    background: var(--md-sys-color-surface-container);
+    background: var(--md-sys-color-surface-container-low);
   }
 
-  .kilas-storage-row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    flex-wrap: wrap;
-  }
-
-  .kilas-storage-stats {
+  .kilas-storage-header-right {
     display: flex;
     align-items: center;
     gap: 6px;
+  }
+
+  .kilas-storage-bar {
+    display: flex;
+    width: 100%;
+    height: 8px;
+    border-radius: 9999px;
+    overflow: hidden;
+    background: var(--md-sys-color-surface-container-highest);
+    gap: 1px;
+  }
+
+  .kilas-bar-seg {
+    height: 100%;
+    transition: width 0.2s ease;
+  }
+
+  .kilas-bar-seg.maps {
+    background: var(--md-sys-color-primary);
+  }
+
+  .kilas-bar-seg.trips {
+    background: #10b981;
+  }
+
+  .kilas-bar-seg.free {
+    background: var(--md-sys-color-surface-container-highest);
+  }
+
+  .kilas-storage-legend {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
     font-family: var(--md-sys-typescale-font-mono);
-    font-size: 0.76rem;
+    font-size: 0.74rem;
     color: var(--md-sys-color-on-surface-variant);
+  }
+
+  .kilas-legend-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+
+  .kilas-legend-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 9999px;
+    flex-shrink: 0;
+  }
+
+  .kilas-legend-dot.maps {
+    background: var(--md-sys-color-primary);
+  }
+
+  .kilas-legend-dot.trips {
+    background: #10b981;
+  }
+
+  .kilas-legend-dot.free {
+    background: var(--md-sys-color-outline);
   }
 
   .kilas-storage-actions {
     display: flex;
     align-items: center;
+    flex-wrap: wrap;
     gap: 6px;
+  }
+
+  .kilas-synced-pill {
+    font-size: 0.72rem;
+    font-weight: 600;
+    color: #10b981;
+    margin-left: auto;
+  }
+
+  .kilas-offline-toggle {
+    padding-top: 8px;
+    border-top: 1px solid var(--md-sys-color-outline-variant);
   }
 
   .backend-badge {

@@ -495,6 +495,15 @@ export interface TranslationDictionary {
     daysAgo: string;
     outdatedBadge: string;
     syncOverwriteHint: string;
+    kilasStorageMapsLabel: string;
+    kilasStorageTripsLabel: string;
+    kilasStorageFreeLabel: string;
+    kilasSyncTripsBtn: string;
+    kilasSyncingTrips: string;
+    kilasTripsSyncedMsg: string;
+    kilasClearTripsBtn: string;
+    kilasOfflineRecordTitle: string;
+    kilasOfflineRecordSub: string;
   };
 }
 
@@ -699,8 +708,8 @@ export const translations: Record<SupportedLocale, TranslationDictionary> = {
       accentColorHint: 'Berlaku untuk aplikasi & layar Kilas berwarna.',
       boundaryGeo: 'Bentuk & Ukuran Layar',
       boundaryHelper: 'Pilih bentuk pembatas tampilan vektor.',
-      circularHud: 'HUD Bulat',
-      cubeHud: 'Kotak / Persegi',
+      circularHud: 'Bulat',
+      cubeHud: 'Persegi',
       canvasRes: 'Resolusi Kanvas (px)',
       diameter: 'Diameter',
       width: 'Lebar',
@@ -766,7 +775,7 @@ export const translations: Record<SupportedLocale, TranslationDictionary> = {
       done: 'Selesai',
       closeSettings: 'Tutup pengaturan',
       sectionsAria: 'Bagian pengaturan',
-      tabHud: 'HUD',
+      tabHud: 'Tampilan',
       tabDeviceOta: 'Perangkat & OTA',
       tabMapsRoutes: 'Peta & Rute',
       tabApp: 'Aplikasi',
@@ -991,7 +1000,16 @@ export const translations: Record<SupportedLocale, TranslationDictionary> = {
       updatedToday: 'Hari ini',
       daysAgo: 'hari lalu',
       outdatedBadge: 'Lama',
-      syncOverwriteHint: 'Sinkronisasi otomatis hanya mengirim tile yang baru atau berubah'
+      syncOverwriteHint: 'Sinkronisasi otomatis hanya mengirim tile yang baru atau berubah',
+      kilasStorageMapsLabel: 'Peta',
+      kilasStorageTripsLabel: 'Log',
+      kilasStorageFreeLabel: 'Kosong',
+      kilasSyncTripsBtn: 'Tarik Log',
+      kilasSyncingTrips: 'Menarik...',
+      kilasTripsSyncedMsg: 'log tersinkron',
+      kilasClearTripsBtn: 'Hapus Log',
+      kilasOfflineRecordTitle: 'Rekam Perjalanan Offline',
+      kilasOfflineRecordSub: 'Simpan rute otomatis via GPS Kilas'
     }
   },
   en: {
@@ -1194,8 +1212,8 @@ export const translations: Record<SupportedLocale, TranslationDictionary> = {
       accentColorHint: 'Applies to app UI & color Kilas displays.',
       boundaryGeo: 'Screen Shape & Size',
       boundaryHelper: 'Select vector clipping boundary shape.',
-      circularHud: 'Circular HUD',
-      cubeHud: 'Cube / Rectangular',
+      circularHud: 'Round',
+      cubeHud: 'Rectangular',
       canvasRes: 'Canvas Resolution (px)',
       diameter: 'Diameter',
       width: 'Width',
@@ -1261,7 +1279,7 @@ export const translations: Record<SupportedLocale, TranslationDictionary> = {
       done: 'Done',
       closeSettings: 'Close settings',
       sectionsAria: 'Settings sections',
-      tabHud: 'HUD',
+      tabHud: 'Display',
       tabDeviceOta: 'Device & OTA',
       tabMapsRoutes: 'Maps & Routes',
       tabApp: 'App',
@@ -1486,7 +1504,16 @@ export const translations: Record<SupportedLocale, TranslationDictionary> = {
       updatedToday: 'Today',
       daysAgo: 'd ago',
       outdatedBadge: 'Outdated',
-      syncOverwriteHint: 'Sync automatically uploads only new or changed tiles'
+      syncOverwriteHint: 'Sync automatically uploads only new or changed tiles',
+      kilasStorageMapsLabel: 'Maps',
+      kilasStorageTripsLabel: 'Trips',
+      kilasStorageFreeLabel: 'Free',
+      kilasSyncTripsBtn: 'Sync Trips',
+      kilasSyncingTrips: 'Syncing...',
+      kilasTripsSyncedMsg: 'trips synced',
+      kilasClearTripsBtn: 'Clear Trips',
+      kilasOfflineRecordTitle: 'Offline Trip Recording',
+      kilasOfflineRecordSub: 'Auto-log rides via Kilas GPS'
     }
   }
 };
