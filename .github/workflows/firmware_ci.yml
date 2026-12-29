@@ -66,7 +66,7 @@ jobs:
           if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
             MATRIX_JSON=$(jq -nc --arg id "$INPUT_BOARD_ID" --arg fsize "$INPUT_FLASH_SIZE" --arg args "$INPUT_EXTRA_ARGS" --arg bin "$INPUT_OUTPUT_BIN" '[{id: $id, chip: "esp32s3", flash_size: $fsize, output_bin: $bin, extra_args: $args}]')
           elif [[ "$GITHUB_REF" == refs/tags/* ]]; then
-            MATRIX_JSON=$(jq -c '[.boards[] | {id: .id, name: .name, chip: .chip, flash_size: .flash_size, output_bin: .output_bin, extra_args: (.extra_idf_args // ("-DBOARD_PROFILE=" + .id))}]' hardware/esp32/boards/boards.json)
+            MATRIX_JSON=$(jq -c '[.boards[] | select((.status // "supported") == "supported") | {id: .id, name: .name, chip: .chip, flash_size: .flash_size, output_bin: .output_bin, extra_args: (.extra_idf_args // ("-DBOARD_PROFILE=" + .id))}]' hardware/esp32/boards/boards.json)
           else
             MATRIX_JSON=$(jq -c '[.boards[] | select(.id == "waveshare_s3_amoled_175") | {id: .id, name: .name, chip: .chip, flash_size: .flash_size, output_bin: .output_bin, extra_args: (.extra_idf_args // ("-DBOARD_PROFILE=" + .id))}]' hardware/esp32/boards/boards.json)
           fi
@@ -94,6 +94,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set Git Safe Directory
         run: |
@@ -105,8 +107,10 @@ jobs:
         run: |
           if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
             VERSION="${GITHUB_REF_NAME}"
+            FW_VERSION="${GITHUB_REF_NAME}"
           else
             VERSION="$(git describe --tags --always --dirty 2>/dev/null || echo "${GITHUB_SHA::7}")"
+            FW_VERSION="$(git describe --tags --abbrev=0 2>/dev/null || true)"
           fi
           BASE_BIN="${FACTORY_BIN}"
           if [[ "${BASE_BIN}" == *.bin ]]; then
@@ -119,6 +123,9 @@ jobs:
           echo "ota_bin=${OTA_BIN}" >> "$GITHUB_OUTPUT"
           echo "TARGET_BIN=${TARGET_BIN}" >> "$GITHUB_ENV"
           echo "OTA_BIN=${OTA_BIN}" >> "$GITHUB_ENV"
+          if [[ -n "${FW_VERSION}" ]]; then
+            echo "FW_VERSION=${FW_VERSION}" >> "$GITHUB_ENV"
+          fi
 
       - name: Build & Package Firmware (USB 0x0 + BLE OTA)
         working-directory: hardware/esp32
