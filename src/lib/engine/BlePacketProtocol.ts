@@ -111,93 +111,6 @@ export class BlePacketProtocol {
   }
 
   /**
-   * Encodes absolute uint8 road coordinates into 4-bit Nibble Delta Coordinates (50% compression).
-   *
-   * Point 0: Absolute X0 (1B), Y0 (1B) -> 2 Bytes
-   * Point i (i >= 1): (DeltaX, DeltaY) packed into 1 Byte:
-   *   high_nibble = DeltaX + 8 (0..15)
-   *   low_nibble  = DeltaY + 8 (0..15)
-   * Cuts 10 points (20B) down to 11 Bytes!
-   */
-  static encodeRelativeVector(coords: Uint8Array): Uint8Array {
-    const pointCount = Math.floor(coords.length / 2);
-    if (pointCount <= 1) {
-      return new Uint8Array(coords);
-    }
-
-    // 2 bytes for Point 0 + 1 byte per delta step (subdivide segments > [-8..+7] to preserve sharp 90° turns)
-    const MAX_POINTS = 128;
-    const out: number[] = [coords[0], coords[1]];
-
-    let prevX = coords[0];
-    let prevY = coords[1];
-
-    for (let i = 1; i < pointCount && (out.length - 1) < MAX_POINTS; i++) {
-      const currX = coords[i * 2];
-      const currY = coords[i * 2 + 1];
-
-      const totalDx = currX - prevX;
-      const totalDy = currY - prevY;
-
-      if (totalDx >= -8 && totalDx <= 7 && totalDy >= -8 && totalDy <= 7) {
-        out.push((((totalDx + 8) & 0x0F) << 4) | ((totalDy + 8) & 0x0F));
-        prevX += totalDx;
-        prevY += totalDy;
-      } else {
-        const stepsX = totalDx < 0 ? Math.ceil(-totalDx / 8) : Math.ceil(totalDx / 7);
-        const stepsY = totalDy < 0 ? Math.ceil(-totalDy / 8) : Math.ceil(totalDy / 7);
-        const steps = Math.max(stepsX, stepsY, 1);
-        const startX = prevX;
-        const startY = prevY;
-
-        for (let s = 1; s <= steps && (out.length - 1) < MAX_POINTS; s++) {
-          const targetX = s === steps ? currX : Math.round(startX + (totalDx * s) / steps);
-          const targetY = s === steps ? currY : Math.round(startY + (totalDy * s) / steps);
-          const dx = Math.min(7, Math.max(-8, targetX - prevX));
-          const dy = Math.min(7, Math.max(-8, targetY - prevY));
-          out.push((((dx + 8) & 0x0F) << 4) | ((dy + 8) & 0x0F));
-          prevX += dx;
-          prevY += dy;
-        }
-      }
-    }
-
-    return new Uint8Array(out);
-  }
-
-  /**
-   * Decodes 4-bit nibble relative delta coordinates back into absolute coordinates.
-   */
-  static decodeRelativeVector(relativeBytes: Uint8Array): Uint8Array {
-    if (relativeBytes.length <= 2) {
-      return new Uint8Array(relativeBytes);
-    }
-
-    const pointCount = 1 + (relativeBytes.length - 2);
-    const decoded = new Uint8Array(pointCount * 2);
-
-    let curX = relativeBytes[0];
-    let curY = relativeBytes[1];
-
-    decoded[0] = curX;
-    decoded[1] = curY;
-
-    for (let i = 1; i < pointCount; i++) {
-      const byte = relativeBytes[1 + i];
-      const dx = ((byte >> 4) & 0x0F) - 8;
-      const dy = (byte & 0x0F) - 8;
-
-      curX = Math.min(255, Math.max(0, curX + dx));
-      curY = Math.min(255, Math.max(0, curY + dy));
-
-      decoded[i * 2] = curX;
-      decoded[i * 2 + 1] = curY;
-    }
-
-    return decoded;
-  }
-
-  /**
    * Checks if position and heading change is within deadband threshold (suppresses stationary jitter).
    */
   static isSpatialDeadband(
@@ -425,30 +338,25 @@ export class BlePacketProtocol {
   }
 
   /**
-   * Encodes all active HUD streams into a Single Combined Frame.
+   * Encodes active HUD streams into a 2-section Combined Frame.
    * Frame Layout:
-   *   Byte 0: Length of Section A (Road Vector, uint8)
-   *   Byte 1: Length of Section B (Intersections, uint8)
-   *   Byte 2: Length of Section C (TBT Delta, uint8)
-   *   Payload: Section A bytes + Section B bytes + Section C bytes
+   *   Byte 0: Length of Section B (Intersections, uint8, max 255)
+   *   Byte 1: Length of Section C (TBT Delta, uint8, max 255)
+   *   Payload: Section B bytes + Section C bytes
    */
   static encodeCombinedFrame(
-    vectorBytes: Uint8Array,
-    intersectionBytes: Uint8Array,
+    intersectionsBytes: Uint8Array,
     tbtBytes: Uint8Array
   ): Uint8Array {
-    const lenA = vectorBytes.length;
-    const lenB = intersectionBytes.length;
-    const lenC = tbtBytes.length;
+    const lenB = Math.min(255, intersectionsBytes.length);
+    const lenC = Math.min(255, tbtBytes.length);
 
-    const frame = new Uint8Array(3 + lenA + lenB + lenC);
-    frame[0] = lenA;
-    frame[1] = lenB;
-    frame[2] = lenC;
+    const frame = new Uint8Array(2 + lenB + lenC);
+    frame[0] = lenB;
+    frame[1] = lenC;
 
-    frame.set(vectorBytes, 3);
-    frame.set(intersectionBytes, 3 + lenA);
-    frame.set(tbtBytes, 3 + lenA + lenB);
+    frame.set(intersectionsBytes.subarray(0, lenB), 2);
+    frame.set(tbtBytes.subarray(0, lenC), 2 + lenB);
 
     return frame;
   }
@@ -457,7 +365,7 @@ export class BlePacketProtocol {
    * Encodes a Hardware Control command packet for ESP32 display.
    * [0xFF, Opcode, Value]
    * Opcode 0x01: Brightness (0..100)
-   * Opcode 0x02: Color Theme (0x01=White, 0x02=Cyan, 0x03=Amber, 0x04=Emerald, 0x05=Monochrome)
+   * Opcode 0x02: Color Theme (0x01=White, 0x02=Cyan, 0x03=Amber, 0x04=Emerald, 0x05=Monochrome, 0x06=GTA 6 Pink)
    * Opcode 0x03: Road Stroke Width (1..30 px)
    */
   static encodeControlBrightness(brightnessPct: number): Uint8Array {
@@ -470,13 +378,15 @@ export class BlePacketProtocol {
       cyan: 0x02,
       amber: 0x03,
       emerald: 0x04,
-      monochrome: 0x05
+      monochrome: 0x05,
+      gta6_pink: 0x06
     };
     return new Uint8Array([0xFF, 0x02, opcodeMap[themeId] || 0x01]);
   }
 
   static encodeControlRoadWidth(widthPx: number): Uint8Array {
-    return new Uint8Array([0xFF, 0x03, Math.min(30, Math.max(1, Math.round(widthPx)))]);
+    const clampedWidth = Math.min(30, Math.max(1, Math.round(widthPx)));
+    return new Uint8Array([0xFF, 0x03, clampedWidth]);
   }
 
   /**
@@ -486,27 +396,21 @@ export class BlePacketProtocol {
   static encodeControlHudView(params: {
     riderY240: number;
     arrowSizePx: number;
-    bleCompression: boolean;
+    bleCompression?: boolean;
     showTurnByTurn: boolean;
     showGhostRoads: boolean;
     is3D: boolean;
     headingDeg: number;
-    ghostRoadStyle?: 'solid' | 'outline' | 'dashed';
     displayRotation?: 0 | 90 | 180 | 270;
     tiltAngle?: number;
   }): Uint8Array {
     const riderY = Math.min(200, Math.max(60, Math.round(params.riderY240)));
     const arrowSize = Math.min(28, Math.max(6, Math.round(params.arrowSizePx)));
-    const ghostStyleBits =
-      params.ghostRoadStyle === 'outline' ? 1 :
-      params.ghostRoadStyle === 'dashed' ? 2 : 0;
     const rotBits = ((Math.round((params.displayRotation || 0) / 90)) & 0x03);
     const flags =
-      (params.bleCompression ? 1 : 0) |
       (params.showTurnByTurn ? 2 : 0) |
       (params.showGhostRoads ? 4 : 0) |
       (params.is3D ? 8 : 0) |
-      ((ghostStyleBits & 0x03) << 4) |
       (rotBits << 6);
     const heading = ((Math.round(params.headingDeg) % 360) + 360) % 360;
     const tiltByte = params.is3D ? Math.min(65, Math.max(0, Math.round(params.tiltAngle ?? 45))) : 0;
@@ -611,7 +515,8 @@ export class BlePacketProtocol {
         ? {
             supportsColorTheme: (capFlags & 0x01) !== 0,
             supportsBrightness: (capFlags & 0x02) !== 0,
-            supportsRotation: (capFlags & 0x04) !== 0
+            supportsRotation: (capFlags & 0x04) !== 0,
+            supportsMapStore: (capFlags & 0x40) !== 0
           }
         : undefined;
 
@@ -1227,6 +1132,238 @@ export class BlePacketProtocol {
     }
     return 0;
   }
+
+  /**
+   * Encodes Live Map Pose command (Opcode 0xFF 0x08, 15 bytes) for Flat Map mode.
+   */
+  static encodeMapPoseCommand(
+    lat: number,
+    lng: number,
+    headingDeg: number,
+    scalePxPerMeter: number,
+    opts: { flatMap: boolean }
+  ): Uint8Array {
+    const packet = new Uint8Array(15);
+    const view = new DataView(packet.buffer);
+    packet[0] = 0xFF;
+    packet[1] = 0x08;
+    view.setInt32(2, Math.round(lat * 1e7), true);
+    view.setInt32(6, Math.round(lng * 1e7), true);
+    const heading = ((Math.round(headingDeg) % 360) + 360) % 360;
+    view.setUint16(10, heading, true);
+    const scaleX100 = Math.min(65535, Math.max(10, Math.round(scalePxPerMeter * 100)));
+    view.setUint16(12, scaleX100, true);
+    packet[14] = opts.flatMap ? 1 : 0;
+    return packet;
+  }
+
+  /**
+   * Encodes MAP_SYNC_CHAR Query Tiles frame (0x01), capped to 40 tiles.
+   */
+  static encodeMapQueryTiles(
+    tiles: Array<{ tx: number; ty: number; crc16?: number }>
+  ): Uint8Array {
+    const batch = tiles.slice(0, 40);
+    const packet = new Uint8Array(2 + batch.length * 10);
+    const view = new DataView(packet.buffer);
+    packet[0] = MAP_SYNC_OP_QUERY;
+    packet[1] = batch.length;
+    for (let i = 0; i < batch.length; i++) {
+      const offset = 2 + i * 10;
+      view.setInt32(offset, Math.round(batch[i].tx), true);
+      view.setInt32(offset + 4, Math.round(batch[i].ty), true);
+      view.setUint16(offset + 8, (batch[i].crc16 ?? 0) & 0xffff, true);
+    }
+    return packet;
+  }
+
+  /**
+   * Encodes MAP_SYNC_CHAR Put Single Tile frame (0x05).
+   */
+  static encodeMapPutSingle(tx: number, ty: number, payload: Uint8Array): Uint8Array {
+    const packet = new Uint8Array(11 + payload.length);
+    const view = new DataView(packet.buffer);
+    packet[0] = MAP_SYNC_OP_PUT_SINGLE;
+    view.setInt32(1, Math.round(tx), true);
+    view.setInt32(5, Math.round(ty), true);
+    view.setUint16(9, Math.min(0xFFFF, payload.length), true);
+    packet.set(payload, 11);
+    return packet;
+  }
+
+  /**
+   * Encodes MAP_SYNC_CHAR Put Start frame (0x02).
+   */
+  static encodeMapPutStart(tx: number, ty: number, totalLen: number): Uint8Array {
+    const packet = new Uint8Array(11);
+    const view = new DataView(packet.buffer);
+    packet[0] = MAP_SYNC_OP_PUT_START;
+    view.setInt32(1, Math.round(tx), true);
+    view.setInt32(5, Math.round(ty), true);
+    view.setUint16(9, Math.min(0xFFFF, Math.max(0, Math.round(totalLen))), true);
+    return packet;
+  }
+
+  /**
+   * Encodes MAP_SYNC_CHAR Put Chunk frame (0x03).
+   */
+  static encodeMapPutChunk(offset: number, chunk: Uint8Array): Uint8Array {
+    const packet = new Uint8Array(3 + chunk.length);
+    const view = new DataView(packet.buffer);
+    packet[0] = MAP_SYNC_OP_PUT_CHUNK;
+    view.setUint16(1, Math.min(0xFFFF, Math.max(0, Math.round(offset))), true);
+    packet.set(chunk, 3);
+    return packet;
+  }
+
+  /**
+   * Encodes MAP_SYNC_CHAR Put Commit frame (0x04).
+   */
+  static encodeMapPutCommit(tx: number, ty: number): Uint8Array {
+    const packet = new Uint8Array(9);
+    const view = new DataView(packet.buffer);
+    packet[0] = MAP_SYNC_OP_PUT_COMMIT;
+    view.setInt32(1, Math.round(tx), true);
+    view.setInt32(5, Math.round(ty), true);
+    return packet;
+  }
+
+  /**
+   * Encodes MAP_SYNC_CHAR Get Stats frame (0x06).
+   */
+  static encodeMapGetStats(): Uint8Array {
+    return new Uint8Array([MAP_SYNC_OP_GET_STATS]);
+  }
+
+  /**
+   * Encodes MAP_SYNC_CHAR Clear Cache frame (0x07).
+   */
+  static encodeMapClear(): Uint8Array {
+    return new Uint8Array([MAP_SYNC_OP_CLEAR]);
+  }
+
+  /**
+   * Encodes MAP_SYNC_CHAR Route Put Start frame (0x10).
+   */
+  static encodeRoutePutStart(routeId: number, totalLen: number): Uint8Array {
+    const packet = new Uint8Array(5);
+    const view = new DataView(packet.buffer);
+    packet[0] = MAP_SYNC_OP_ROUTE_PUT_START;
+    view.setUint16(1, Math.min(0xFFFF, Math.max(0, Math.round(routeId))), true);
+    view.setUint16(3, Math.min(0xFFFF, Math.max(0, Math.round(totalLen))), true);
+    return packet;
+  }
+
+  /**
+   * Encodes MAP_SYNC_CHAR Route Put Chunk frame (0x11).
+   */
+  static encodeRoutePutChunk(offset: number, chunk: Uint8Array): Uint8Array {
+    const packet = new Uint8Array(3 + chunk.length);
+    const view = new DataView(packet.buffer);
+    packet[0] = MAP_SYNC_OP_ROUTE_PUT_CHUNK;
+    view.setUint16(1, Math.min(0xFFFF, Math.max(0, Math.round(offset))), true);
+    packet.set(chunk, 3);
+    return packet;
+  }
+
+  /**
+   * Encodes MAP_SYNC_CHAR Route Put Commit frame (0x12).
+   */
+  static encodeRoutePutCommit(routeId: number): Uint8Array {
+    const packet = new Uint8Array(3);
+    const view = new DataView(packet.buffer);
+    packet[0] = MAP_SYNC_OP_ROUTE_PUT_COMMIT;
+    view.setUint16(1, Math.min(0xFFFF, Math.max(0, Math.round(routeId))), true);
+    return packet;
+  }
+
+  /**
+   * Encodes MAP_SYNC_CHAR Route Put Single frame (0x13).
+   */
+  static encodeRoutePutSingle(routeId: number, payload: Uint8Array): Uint8Array {
+    const packet = new Uint8Array(5 + payload.length);
+    const view = new DataView(packet.buffer);
+    packet[0] = MAP_SYNC_OP_ROUTE_PUT_SINGLE;
+    view.setUint16(1, Math.min(0xFFFF, Math.max(0, Math.round(routeId))), true);
+    view.setUint16(3, Math.min(0xFFFF, payload.length), true);
+    packet.set(payload, 5);
+    return packet;
+  }
+
+  /**
+   * Encodes MAP_SYNC_CHAR Route Clear frame (0x14).
+   */
+  static encodeRouteClear(): Uint8Array {
+    return new Uint8Array([MAP_SYNC_OP_ROUTE_CLEAR]);
+  }
+
+  /**
+   * Decodes inbound MAP_SYNC_CHAR notification frames (0x81, 0x82, 0x83, 0x84).
+   */
+  static decodeMapSyncResponse(data: Uint8Array): MapSyncResponse | null {
+    if (!data || data.length < 1) {
+      return null;
+    }
+    const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+
+    switch (data[0]) {
+      case MAP_SYNC_RSP_QUERY: {
+        if (data.length < 11) return null;
+        const count = data[1];
+        if (count > 48) return null;
+        const bitmaskBytes = Math.ceil(count / 8);
+        if (data.length < 11 + bitmaskBytes) return null;
+        const trailerOffset = 2 + bitmaskBytes;
+        const backend = data[trailerOffset];
+        if (backend > 2) return null;
+        return {
+          type: 'query_result',
+          count,
+          cachedBitmask: data.slice(2, trailerOffset),
+          backend: backend as 0 | 1 | 2,
+          cachedTiles: view.getUint32(trailerOffset + 1, true),
+          freeKb: view.getUint32(trailerOffset + 5, true)
+        };
+      }
+      case MAP_SYNC_RSP_TILE_ACK: {
+        if (data.length < 19) return null;
+        const backend = data[10];
+        if (backend > 2) return null;
+        return {
+          type: 'tile_ack',
+          status: data[1],
+          tx: view.getInt32(2, true),
+          ty: view.getInt32(6, true),
+          backend: backend as 0 | 1 | 2,
+          cachedTiles: view.getUint32(11, true),
+          freeKb: view.getUint32(15, true)
+        };
+      }
+      case MAP_SYNC_RSP_STATS: {
+        if (data.length < 14) return null;
+        const backend = data[1];
+        if (backend > 2) return null;
+        return {
+          type: 'stats',
+          backend: backend as 0 | 1 | 2,
+          cachedTiles: view.getUint32(2, true),
+          freeKb: view.getUint32(6, true),
+          totalKb: view.getUint32(10, true)
+        };
+      }
+      case MAP_SYNC_RSP_ROUTE_ACK: {
+        if (data.length < 6) return null;
+        return {
+          type: 'route_ack',
+          status: data[1],
+          routeId: view.getUint16(2, true),
+          pointCount: view.getUint16(4, true)
+        };
+      }
+      default:
+        return null;
+    }
+  }
 }
 
 export interface TelemetrySyncData {
@@ -1278,6 +1415,7 @@ export enum KilasSignal {
   NEXT_OPTION = 0x0B,         // Rotary Down: Next option item
   PREV_OPTION = 0x0C,         // Rotary Up: Previous option item
   DISCONNECT = 0x0D,          // Options Menu: Intentional hardware-initiated BLE disconnect
+  SET_ZOOM = 0x0E,            // Board->PWA zoom sync (param1 = scale_px_per_100m, e.g. 200 = 2.0 px/m)
   CUSTOM_SIGNAL = 0x0F
 }
 
@@ -1404,5 +1542,47 @@ export const BLE_GATT_UUIDS = {
   TBT_CHAR: '19b10004-e8f2-537e-4f6c-d104768a1214',
   CONTROL_CHAR: '19b10005-e8f2-537e-4f6c-d104768a1214',
   OTA_CHAR: '19b10006-e8f2-537e-4f6c-d104768a1214',
+  MAP_SYNC_CHAR: '19b10007-e8f2-537e-4f6c-d104768a1214',
 } as const;
+
+export const BLE_CHAR_MAP_SYNC_UUID = BLE_GATT_UUIDS.MAP_SYNC_CHAR;
+
+export const MAP_SYNC_OP_QUERY = 0x01;
+export const MAP_SYNC_OP_PUT_START = 0x02;
+export const MAP_SYNC_OP_PUT_CHUNK = 0x03;
+export const MAP_SYNC_OP_PUT_COMMIT = 0x04;
+export const MAP_SYNC_OP_PUT_SINGLE = 0x05;
+export const MAP_SYNC_OP_GET_STATS = 0x06;
+export const MAP_SYNC_OP_CLEAR = 0x07;
+export const MAP_SYNC_OP_ROUTE_PUT_START = 0x10;
+export const MAP_SYNC_OP_ROUTE_PUT_CHUNK = 0x11;
+export const MAP_SYNC_OP_ROUTE_PUT_COMMIT = 0x12;
+export const MAP_SYNC_OP_ROUTE_PUT_SINGLE = 0x13;
+export const MAP_SYNC_OP_ROUTE_CLEAR = 0x14;
+
+export const MAP_SYNC_RSP_QUERY = 0x81;
+export const MAP_SYNC_RSP_TILE_ACK = 0x82;
+export const MAP_SYNC_RSP_STATS = 0x83;
+export const MAP_SYNC_RSP_ROUTE_ACK = 0x84;
+
+export type MapSyncResponse =
+  | { type: 'query_result'; count: number; cachedBitmask: Uint8Array; backend: 0 | 1 | 2; cachedTiles: number; freeKb: number }
+  | { type: 'tile_ack'; status: number; tx: number; ty: number; backend: 0 | 1 | 2; cachedTiles: number; freeKb: number }
+  | { type: 'stats'; backend: 0 | 1 | 2; cachedTiles: number; freeKb: number; totalKb: number }
+  | { type: 'route_ack'; status: number; routeId: number; pointCount: number };
+
+export const encodeMapPoseCommand = BlePacketProtocol.encodeMapPoseCommand;
+export const encodeMapQueryTiles = BlePacketProtocol.encodeMapQueryTiles;
+export const encodeMapPutSingle = BlePacketProtocol.encodeMapPutSingle;
+export const encodeMapPutStart = BlePacketProtocol.encodeMapPutStart;
+export const encodeMapPutChunk = BlePacketProtocol.encodeMapPutChunk;
+export const encodeMapPutCommit = BlePacketProtocol.encodeMapPutCommit;
+export const encodeMapGetStats = BlePacketProtocol.encodeMapGetStats;
+export const encodeMapClear = BlePacketProtocol.encodeMapClear;
+export const encodeRoutePutStart = BlePacketProtocol.encodeRoutePutStart;
+export const encodeRoutePutChunk = BlePacketProtocol.encodeRoutePutChunk;
+export const encodeRoutePutCommit = BlePacketProtocol.encodeRoutePutCommit;
+export const encodeRoutePutSingle = BlePacketProtocol.encodeRoutePutSingle;
+export const encodeRouteClear = BlePacketProtocol.encodeRouteClear;
+export const decodeMapSyncResponse = BlePacketProtocol.decodeMapSyncResponse;
 

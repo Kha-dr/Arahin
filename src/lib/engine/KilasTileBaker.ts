@@ -1,0 +1,936 @@
+import type { OfflineRoadGraph } from './OfflineGraphRouter';
+import { ROAD_ELEV_BRIDGE, ROAD_ELEV_GROUND, ROAD_ELEV_TUNNEL, ROAD_ELEV_UPPER, type LatLng, type RoadElevation } from './types';
+
+export const AKT_GRID_STEPS_PER_DEG = 200;
+export const AKT_MAGIC_0 = 0x4b; // 'K'
+export const AKT_MAGIC_1 = 0x54; // 'T'
+export const AKT_VERSION = 1;
+export const AKT_HEADER_BYTES = 12;
+export const AKT_FLAG_HAS_ELEVATION = 0x01;
+export const AKT_MAX_POLYLINE_POINTS = 63;
+export const AKT_DEFAULT_MAX_TILE_BYTES = 3800;
+
+const SIMPLIFY_EPSILON_Q = 1.2;
+const CORRIDOR_STEP_METERS = 250;
+const EARTH_RADIUS_METERS = 6371000;
+
+export type AktRoadTier = 0 | 1 | 2;
+
+export interface AktPolyline {
+  tier: AktRoadTier;
+  points: Array<[number, number]>;
+  elev?: RoadElevation;
+}
+
+export function aktElevToWire(elev: RoadElevation): number {
+  switch (elev) {
+    case ROAD_ELEV_BRIDGE:
+      return 1;
+    case ROAD_ELEV_UPPER:
+      return 2;
+    case ROAD_ELEV_TUNNEL:
+      return 3;
+    case ROAD_ELEV_GROUND:
+    default:
+      return 0;
+  }
+}
+
+export function aktWireToElev(wire: number): RoadElevation {
+  switch (wire & 0x03) {
+    case 1:
+      return ROAD_ELEV_BRIDGE;
+    case 2:
+      return ROAD_ELEV_UPPER;
+    case 3:
+      return ROAD_ELEV_TUNNEL;
+    case 0:
+    default:
+      return ROAD_ELEV_GROUND;
+  }
+}
+
+export interface DecodedAktTile {
+  tx: number;
+  ty: number;
+  version: number;
+  tier0: AktPolyline[];
+  tier1: AktPolyline[];
+  tier2: AktPolyline[];
+}
+
+export interface BakedAktTile {
+  tx: number;
+  ty: number;
+  key: string;
+  bytes: Uint8Array;
+  segmentCount: number;
+}
+
+export interface TileCoord {
+  tx: number;
+  ty: number;
+}
+
+export function latLngToTile(lat: number, lng: number): TileCoord {
+  return {
+    tx: Math.floor(lng * AKT_GRID_STEPS_PER_DEG),
+    ty: Math.floor(lat * AKT_GRID_STEPS_PER_DEG),
+  };
+}
+
+export function tileKey(tx: number, ty: number): string {
+  return `${tx},${ty}`;
+}
+
+export function parseTileKey(key: string): TileCoord {
+  const comma = key.indexOf(',');
+  if (comma === -1) {
+    throw new Error(`Invalid tile key: ${key}`);
+  }
+  const tx = Number(key.slice(0, comma));
+  const ty = Number(key.slice(comma + 1));
+  if (!Number.isInteger(tx) || !Number.isInteger(ty)) {
+    throw new Error(`Invalid tile key coordinates: ${key}`);
+  }
+  return { tx, ty };
+}
+
+export function tileBounds(
+  tx: number,
+  ty: number
+): { minLat: number; maxLat: number; minLng: number; maxLng: number } {
+  return {
+    minLat: ty / AKT_GRID_STEPS_PER_DEG,
+    maxLat: (ty + 1) / AKT_GRID_STEPS_PER_DEG,
+    minLng: tx / AKT_GRID_STEPS_PER_DEG,
+    maxLng: (tx + 1) / AKT_GRID_STEPS_PER_DEG,
+  };
+}
+
+/**
+ * CRC-16/CCITT-FALSE (init 0xFFFF, poly 0x1021).
+ */
+export function crc16Ccitt(
+  bytes: Uint8Array,
+  offset = 0,
+  length = bytes.length - offset
+): number {
+  let crc = 0xffff;
+  const start = Math.max(0, offset);
+  const end = Math.min(bytes.length, start + Math.max(0, length));
+  for (let i = start; i < end; i++) {
+    crc ^= bytes[i] << 8;
+    for (let bit = 0; bit < 8; bit++) {
+      crc = (crc & 0x8000) !== 0 ? ((crc << 1) ^ 0x1021) & 0xffff : (crc << 1) & 0xffff;
+    }
+  }
+  return crc & 0xffff;
+}
+
+export function speedKmhToTier(speedKmh: number): AktRoadTier {
+  if (speedKmh >= 55) return 0;
+  if (speedKmh >= 40) return 1;
+  return 2;
+}
+
+function clampByte(n: number): number {
+  if (n <= 0) return 0;
+  if (n >= 255) return 255;
+  return n | 0;
+}
+
+function splitPolylineChunks(poly: AktPolyline, tier: AktRoadTier): AktPolyline[] {
+  const elev: RoadElevation = poly.elev ?? ROAD_ELEV_GROUND;
+  if (poly.points.length < 2) return [];
+  if (poly.points.length <= AKT_MAX_POLYLINE_POINTS) {
+    return [{ tier, points: poly.points, elev }];
+  }
+  const chunks: AktPolyline[] = [];
+  let start = 0;
+  while (start < poly.points.length - 1) {
+    const end = Math.min(poly.points.length, start + AKT_MAX_POLYLINE_POINTS);
+    chunks.push({ tier, points: poly.points.slice(start, end), elev });
+    if (end >= poly.points.length) break;
+    start = end - 1;
+  }
+  return chunks;
+}
+
+function normalizeTierList(polys: AktPolyline[], tier: AktRoadTier): AktPolyline[] {
+  const out: AktPolyline[] = [];
+  for (const poly of polys) {
+    for (const chunk of splitPolylineChunks(poly, tier)) {
+      out.push(chunk);
+    }
+  }
+  return out;
+}
+
+function writePolylines(
+  buf: Uint8Array,
+  offset: number,
+  polylines: AktPolyline[]
+): number {
+  let cursor = offset;
+  for (const poly of polylines) {
+    const count = poly.points.length;
+    const wireElev = aktElevToWire(poly.elev ?? ROAD_ELEV_GROUND);
+    buf[cursor++] = (count & 0x3f) | ((wireElev & 0x03) << 6);
+    for (let i = 0; i < count; i++) {
+      const [qx, qy] = poly.points[i];
+      buf[cursor++] = clampByte(qx);
+      buf[cursor++] = clampByte(qy);
+    }
+  }
+  return cursor;
+}
+
+/**
+ * Encodes polylines into `.akt` v1 binary format.
+ * Accepts either `(tier0, tier1, tier2)` or a single mixed `AktPolyline[]` array.
+ */
+export function encodeAktTile(
+  tier0OrAll: AktPolyline[],
+  tier1?: AktPolyline[],
+  tier2?: AktPolyline[]
+): Uint8Array {
+  let raw0: AktPolyline[];
+  let raw1: AktPolyline[];
+  let raw2: AktPolyline[];
+
+  if (tier1 === undefined && tier2 === undefined) {
+    raw0 = [];
+    raw1 = [];
+    raw2 = [];
+    for (const p of tier0OrAll) {
+      if (p.tier === 0) raw0.push(p);
+      else if (p.tier === 1) raw1.push(p);
+      else raw2.push(p);
+    }
+  } else {
+    raw0 = tier0OrAll;
+    raw1 = tier1 ?? [];
+    raw2 = tier2 ?? [];
+  }
+
+  const t0 = normalizeTierList(raw0, 0);
+  const t1 = normalizeTierList(raw1, 1);
+  const t2 = normalizeTierList(raw2, 2);
+
+  let bodyBytes = 0;
+  for (const p of t0) bodyBytes += 1 + p.points.length * 2;
+  for (const p of t1) bodyBytes += 1 + p.points.length * 2;
+  for (const p of t2) bodyBytes += 1 + p.points.length * 2;
+
+  const out = new Uint8Array(AKT_HEADER_BYTES + bodyBytes);
+  let cursor = AKT_HEADER_BYTES;
+  cursor = writePolylines(out, cursor, t0);
+  cursor = writePolylines(out, cursor, t1);
+  writePolylines(out, cursor, t2);
+
+  const crc = crc16Ccitt(out, AKT_HEADER_BYTES, bodyBytes);
+
+  out[0] = AKT_MAGIC_0;
+  out[1] = AKT_MAGIC_1;
+  out[2] = AKT_VERSION;
+  out[3] = AKT_FLAG_HAS_ELEVATION;
+  out[4] = t0.length & 0xff;
+  out[5] = (t0.length >> 8) & 0xff;
+  out[6] = t1.length & 0xff;
+  out[7] = (t1.length >> 8) & 0xff;
+  out[8] = t2.length & 0xff;
+  out[9] = (t2.length >> 8) & 0xff;
+  out[10] = crc & 0xff;
+  out[11] = (crc >> 8) & 0xff;
+
+  return out;
+}
+
+export function decodeAktTile(
+  tx: number,
+  ty: number,
+  bytes: Uint8Array
+): DecodedAktTile | null {
+  if (bytes.length < AKT_HEADER_BYTES) return null;
+  if (bytes[0] !== AKT_MAGIC_0 || bytes[1] !== AKT_MAGIC_1) return null;
+  const version = bytes[2];
+  if (version !== AKT_VERSION) return null;
+
+  const flags = bytes[3];
+  const hasElev = (flags & AKT_FLAG_HAS_ELEVATION) !== 0;
+  const tier0Count = bytes[4] | (bytes[5] << 8);
+  const tier1Count = bytes[6] | (bytes[7] << 8);
+  const tier2Count = bytes[8] | (bytes[9] << 8);
+  const expectedCrc = bytes[10] | (bytes[11] << 8);
+
+  const actualCrc = crc16Ccitt(bytes, AKT_HEADER_BYTES, bytes.length - AKT_HEADER_BYTES);
+  if (actualCrc !== expectedCrc) return null;
+
+  const maxPts = hasElev ? AKT_MAX_POLYLINE_POINTS : 64;
+  let cursor = AKT_HEADER_BYTES;
+  const readTier = (count: number, tier: AktRoadTier): AktPolyline[] | null => {
+    const list: AktPolyline[] = [];
+    for (let i = 0; i < count; i++) {
+      if (cursor >= bytes.length) return null;
+      const rawByte = bytes[cursor++];
+      const pointCount = hasElev ? rawByte & 0x3f : rawByte;
+      const elev: RoadElevation = hasElev
+        ? aktWireToElev((rawByte >> 6) & 0x03)
+        : ROAD_ELEV_GROUND;
+      if (pointCount < 2 || pointCount > maxPts) return null;
+      if (cursor + pointCount * 2 > bytes.length) return null;
+      const points: Array<[number, number]> = new Array(pointCount);
+      for (let p = 0; p < pointCount; p++) {
+        const qx = bytes[cursor++];
+        const qy = bytes[cursor++];
+        points[p] = [qx, qy];
+      }
+      list.push({ tier, points, elev });
+    }
+    return list;
+  };
+
+  const tier0 = readTier(tier0Count, 0);
+  if (!tier0) return null;
+  const tier1 = readTier(tier1Count, 1);
+  if (!tier1) return null;
+  const tier2 = readTier(tier2Count, 2);
+  if (!tier2) return null;
+
+  if (cursor !== bytes.length) return null;
+
+  return { tx, ty, version, tier0, tier1, tier2 };
+}
+
+interface ClippedSegment {
+  qx0: number;
+  qy0: number;
+  qx1: number;
+  qy1: number;
+  elev?: RoadElevation;
+}
+
+/**
+ * Liang-Barsky line-box clipping in (lng, lat) coordinates.
+ */
+function clipSegmentToBox(
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  minX: number,
+  maxX: number,
+  minY: number,
+  maxY: number
+): [number, number, number, number] | null {
+  const dx = x1 - x0;
+  const dy = y1 - y0;
+  let t0 = 0;
+  let t1 = 1;
+
+  const tests: Array<[number, number]> = [
+    [-dx, x0 - minX],
+    [dx, maxX - x0],
+    [-dy, y0 - minY],
+    [dy, maxY - y0],
+  ];
+
+  for (let i = 0; i < 4; i++) {
+    const p = tests[i][0];
+    const q = tests[i][1];
+    if (p === 0) {
+      if (q < 0) return null;
+    } else {
+      const r = q / p;
+      if (p < 0) {
+        if (r > t1) return null;
+        if (r > t0) t0 = r;
+      } else {
+        if (r < t0) return null;
+        if (r < t1) t1 = r;
+      }
+    }
+  }
+
+  if (t0 > t1) return null;
+  return [x0 + t0 * dx, y0 + t0 * dy, x0 + t1 * dx, y0 + t1 * dy];
+}
+
+function quantizeInTile(
+  lat: number,
+  lng: number,
+  minLat: number,
+  minLng: number
+): [number, number] {
+  const qx = clampByte(Math.round((lng - minLng) * AKT_GRID_STEPS_PER_DEG * 255));
+  const qy = clampByte(Math.round((lat - minLat) * AKT_GRID_STEPS_PER_DEG * 255));
+  return [qx, qy];
+}
+
+/**
+ * Collects all `(tx, ty)` grid cells intersected by segment `(x0, y0) -> (x1, y1)`.
+ */
+function findCrossedTiles(
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  minTx: number,
+  maxTx: number,
+  minTy: number,
+  maxTy: number
+): TileCoord[] {
+  const spanCount = (maxTx - minTx + 1) * (maxTy - minTy + 1);
+  if (spanCount <= 256) {
+    const cells: TileCoord[] = [];
+    for (let tx = minTx; tx <= maxTx; tx++) {
+      for (let ty = minTy; ty <= maxTy; ty++) {
+        cells.push({ tx, ty });
+      }
+    }
+    return cells;
+  }
+
+  const ts: number[] = [0, 1];
+  const dx = x1 - x0;
+  const dy = y1 - y0;
+  if (dx !== 0) {
+    for (let tx = minTx + 1; tx <= maxTx; tx++) {
+      const t = (tx / AKT_GRID_STEPS_PER_DEG - x0) / dx;
+      if (t > 0 && t < 1) ts.push(t);
+    }
+  }
+  if (dy !== 0) {
+    for (let ty = minTy + 1; ty <= maxTy; ty++) {
+      const t = (ty / AKT_GRID_STEPS_PER_DEG - y0) / dy;
+      if (t > 0 && t < 1) ts.push(t);
+    }
+  }
+  ts.sort((a, b) => a - b);
+
+  const seen = new Set<string>();
+  const cells: TileCoord[] = [];
+  for (let i = 0; i < ts.length - 1; i++) {
+    if (ts[i + 1] - ts[i] < 1e-12) continue;
+    const tMid = (ts[i] + ts[i + 1]) * 0.5;
+    const lng = x0 + dx * tMid;
+    const lat = y0 + dy * tMid;
+    const base = latLngToTile(lat, lng);
+    for (let ox = -1; ox <= 1; ox++) {
+      for (let oy = -1; oy <= 1; oy++) {
+        const tx = base.tx + ox;
+        const ty = base.ty + oy;
+        if (tx < minTx || tx > maxTx || ty < minTy || ty > maxTy) continue;
+        const k = tileKey(tx, ty);
+        if (!seen.has(k)) {
+          seen.add(k);
+          cells.push({ tx, ty });
+        }
+      }
+    }
+  }
+  return cells;
+}
+
+function pointToSegmentDist(
+  p: [number, number],
+  a: [number, number],
+  b: [number, number]
+): number {
+  const dx = b[0] - a[0];
+  const dy = b[1] - a[1];
+  const lenSq = dx * dx + dy * dy;
+  if (lenSq === 0) {
+    return Math.hypot(p[0] - a[0], p[1] - a[1]);
+  }
+  const t = Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / lenSq));
+  return Math.hypot(p[0] - (a[0] + t * dx), p[1] - (a[1] + t * dy));
+}
+
+function simplifyDouglasPeucker(
+  points: Array<[number, number]>,
+  epsilon: number
+): Array<[number, number]> {
+  if (points.length <= 2) return points;
+
+  const keep = new Uint8Array(points.length);
+  keep[0] = 1;
+  keep[points.length - 1] = 1;
+
+  const stack: Array<[number, number]> = [[0, points.length - 1]];
+  while (stack.length > 0) {
+    const [start, end] = stack.pop()!;
+    if (end - start <= 1) continue;
+
+    let maxDist = -1;
+    let maxIdx = -1;
+    const a = points[start];
+    const b = points[end];
+    for (let i = start + 1; i < end; i++) {
+      const d = pointToSegmentDist(points[i], a, b);
+      if (d > maxDist) {
+        maxDist = d;
+        maxIdx = i;
+      }
+    }
+
+    if (maxDist > epsilon && maxIdx !== -1) {
+      keep[maxIdx] = 1;
+      stack.push([start, maxIdx], [maxIdx, end]);
+    }
+  }
+
+  const out: Array<[number, number]> = [];
+  for (let i = 0; i < points.length; i++) {
+    if (keep[i]) out.push(points[i]);
+  }
+  return out;
+}
+
+function chainSegmentsForElev(
+  segments: ClippedSegment[],
+  tier: AktRoadTier,
+  elev: RoadElevation
+): AktPolyline[] {
+  if (segments.length === 0) return [];
+
+  // Deduplicate identical undirected quantized segments within the same tier and elevation.
+  const uniqueSegs: ClippedSegment[] = [];
+  const segSeen = new Set<string>();
+  for (const s of segments) {
+    const k0 = (s.qx0 << 8) | s.qy0;
+    const k1 = (s.qx1 << 8) | s.qy1;
+    if (k0 === k1) continue;
+    const lo = Math.min(k0, k1);
+    const hi = Math.max(k0, k1);
+    const sk = `${lo}:${hi}`;
+    if (!segSeen.has(sk)) {
+      segSeen.add(sk);
+      uniqueSegs.push(s);
+    }
+  }
+
+  if (uniqueSegs.length === 0) return [];
+
+  const adj = new Map<number, number[]>();
+  const addAdj = (vk: number, segIdx: number) => {
+    let list = adj.get(vk);
+    if (!list) {
+      list = [];
+      adj.set(vk, list);
+    }
+    list.push(segIdx);
+  };
+
+  for (let i = 0; i < uniqueSegs.length; i++) {
+    const s = uniqueSegs[i];
+    addAdj((s.qx0 << 8) | s.qy0, i);
+    addAdj((s.qx1 << 8) | s.qy1, i);
+  }
+
+  const used = new Uint8Array(uniqueSegs.length);
+  const polylines: AktPolyline[] = [];
+
+  const otherVertex = (segIdx: number, vk: number): number => {
+    const s = uniqueSegs[segIdx];
+    const v0 = (s.qx0 << 8) | s.qy0;
+    const v1 = (s.qx1 << 8) | s.qy1;
+    return v0 === vk ? v1 : v0;
+  };
+
+  const traceChain = (startVk: number, firstSegIdx: number) => {
+    used[firstSegIdx] = 1;
+    const pts: Array<[number, number]> = [[(startVk >> 8) & 0xff, startVk & 0xff]];
+    let currVk = otherVertex(firstSegIdx, startVk);
+    pts.push([(currVk >> 8) & 0xff, currVk & 0xff]);
+
+    while (true) {
+      const neighbors = adj.get(currVk);
+      if (!neighbors || neighbors.length !== 2) break;
+      const nextSeg = !used[neighbors[0]]
+        ? neighbors[0]
+        : !used[neighbors[1]]
+          ? neighbors[1]
+          : -1;
+      if (nextSeg === -1) break;
+      used[nextSeg] = 1;
+      currVk = otherVertex(nextSeg, currVk);
+      pts.push([(currVk >> 8) & 0xff, currVk & 0xff]);
+    }
+
+    const simplified = simplifyDouglasPeucker(pts, SIMPLIFY_EPSILON_Q);
+    if (simplified.length >= 2) {
+      polylines.push({ tier, points: simplified, elev });
+    }
+  };
+
+  // Pass 1: trace from non-degree-2 vertices (endpoints and junctions).
+  for (const [vk, list] of adj) {
+    if (list.length === 2) continue;
+    for (const segIdx of list) {
+      if (!used[segIdx]) {
+        traceChain(vk, segIdx);
+      }
+    }
+  }
+
+  // Pass 2: trace closed degree-2 loops.
+  for (let i = 0; i < uniqueSegs.length; i++) {
+    if (!used[i]) {
+      const s = uniqueSegs[i];
+      traceChain((s.qx0 << 8) | s.qy0, i);
+    }
+  }
+
+  return polylines;
+}
+
+function chainSegments(
+  segments: ClippedSegment[],
+  tier: AktRoadTier
+): AktPolyline[] {
+  if (segments.length === 0) return [];
+
+  const byElev: [ClippedSegment[], ClippedSegment[], ClippedSegment[], ClippedSegment[]] = [
+    [],
+    [],
+    [],
+    [],
+  ];
+  for (const s of segments) {
+    const elev = s.elev ?? ROAD_ELEV_GROUND;
+    byElev[elev].push(s);
+  }
+
+  const polylines: AktPolyline[] = [];
+  for (let e = 0; e < 4; e++) {
+    if (byElev[e].length > 0) {
+      polylines.push(...chainSegmentsForElev(byElev[e], tier, e as RoadElevation));
+    }
+  }
+  return polylines;
+}
+
+function polylineByteSize(poly: AktPolyline): number {
+  return 1 + poly.points.length * 2;
+}
+
+function trimPolylinesToBudget(
+  tier0: AktPolyline[],
+  tier1: AktPolyline[],
+  tier2: AktPolyline[],
+  maxTileBytes: number
+): { tier0: AktPolyline[]; tier1: AktPolyline[]; tier2: AktPolyline[] } {
+  const t0 = normalizeTierList(tier0, 0);
+  const t1 = normalizeTierList(tier1, 1);
+  const t2 = normalizeTierList(tier2, 2);
+
+  let totalBytes = AKT_HEADER_BYTES;
+  for (const p of t0) totalBytes += polylineByteSize(p);
+  for (const p of t1) totalBytes += polylineByteSize(p);
+  for (const p of t2) totalBytes += polylineByteSize(p);
+
+  if (totalBytes <= maxTileBytes) {
+    return { tier0: t0, tier1: t1, tier2: t2 };
+  }
+
+  const trimTier = (list: AktPolyline[]) => {
+    if (totalBytes <= maxTileBytes || list.length === 0) return list;
+    // Drop shortest minor/medium polylines first to preserve longer roads.
+    const indexed = list.map((poly, idx) => ({ poly, idx, len: poly.points.length }));
+    indexed.sort((a, b) => a.len - b.len);
+    const dropped = new Uint8Array(list.length);
+    for (const item of indexed) {
+      if (totalBytes <= maxTileBytes) break;
+      dropped[item.idx] = 1;
+      totalBytes -= polylineByteSize(item.poly);
+    }
+    return list.filter((_, idx) => !dropped[idx]);
+  };
+
+  const kept2 = trimTier(t2);
+  const kept1 = trimTier(t1);
+  return { tier0: t0, tier1: kept1, tier2: kept2 };
+}
+
+function countSegments(polylines: AktPolyline[]): number {
+  let count = 0;
+  for (const p of polylines) {
+    if (p.points.length >= 2) count += p.points.length - 1;
+  }
+  return count;
+}
+
+function isTileNearGraphBounds(
+  tx: number,
+  ty: number,
+  bounds: [number, number, number, number]
+): boolean {
+  const [minLat, minLng, maxLat, maxLng] = bounds;
+  if (
+    !Number.isFinite(minLat) ||
+    !Number.isFinite(minLng) ||
+    !Number.isFinite(maxLat) ||
+    !Number.isFinite(maxLng) ||
+    maxLat <= minLat ||
+    maxLng <= minLng
+  ) {
+    return true;
+  }
+  const minTile = latLngToTile(minLat, minLng);
+  const maxTile = latLngToTile(maxLat, maxLng);
+  const margin = 2;
+  return (
+    tx >= minTile.tx - margin &&
+    tx <= maxTile.tx + margin &&
+    ty >= minTile.ty - margin &&
+    ty <= maxTile.ty + margin
+  );
+}
+
+export function bakeTilesFromRoadGraph(
+  graph: OfflineRoadGraph,
+  targetTiles?: TileCoord[],
+  options?: { maxTileBytes?: number }
+): Map<string, BakedAktTile> {
+  const maxTileBytes = options?.maxTileBytes ?? AKT_DEFAULT_MAX_TILE_BYTES;
+  const result = new Map<string, BakedAktTile>();
+
+  let targetSet: Set<string> | null = null;
+  if (targetTiles) {
+    targetSet = new Set<string>();
+    for (const t of targetTiles) {
+      targetSet.add(tileKey(t.tx, t.ty));
+    }
+    if (targetSet.size === 0) return result;
+  }
+
+  // Step 1: Deduplicate bidirectional edges per elevation, keeping highest priority (lowest tier number).
+  const dedupEdges = new Map<string, { a: number; b: number; tier: AktRoadTier; elev: RoadElevation }>();
+  const nodeCount = Math.floor(graph.nodes.length / 2);
+
+  for (const edge of graph.edges) {
+    const from = edge[0];
+    const to = edge[1];
+    const speedKmh = edge[3];
+    const elev: RoadElevation = edge[6] ?? ROAD_ELEV_GROUND;
+    if (from === to || from < 0 || to < 0 || from >= nodeCount || to >= nodeCount) {
+      continue;
+    }
+    const a = from < to ? from : to;
+    const b = from < to ? to : from;
+    const ek = `${a}:${b}:${elev}`;
+    const tier = speedKmhToTier(speedKmh);
+    const existing = dedupEdges.get(ek);
+    if (!existing || tier < existing.tier) {
+      dedupEdges.set(ek, { a, b, tier, elev });
+    }
+  }
+
+  // Step 2: Clip each edge against every 0.005° tile it crosses.
+  const tileBuckets = new Map<
+    string,
+    { tx: number; ty: number; tiers: [ClippedSegment[], ClippedSegment[], ClippedSegment[]] }
+  >();
+
+  const getBucket = (tx: number, ty: number) => {
+    const k = tileKey(tx, ty);
+    let bucket = tileBuckets.get(k);
+    if (!bucket) {
+      bucket = { tx, ty, tiers: [[], [], []] };
+      tileBuckets.set(k, bucket);
+    }
+    return bucket;
+  };
+
+  for (const { a, b, tier, elev } of dedupEdges.values()) {
+    const lat0 = graph.nodes[a * 2];
+    const lng0 = graph.nodes[a * 2 + 1];
+    const lat1 = graph.nodes[b * 2];
+    const lng1 = graph.nodes[b * 2 + 1];
+    if (
+      !Number.isFinite(lat0) ||
+      !Number.isFinite(lng0) ||
+      !Number.isFinite(lat1) ||
+      !Number.isFinite(lng1)
+    ) {
+      continue;
+    }
+
+    const tA = latLngToTile(lat0, lng0);
+    const tB = latLngToTile(lat1, lng1);
+    const minTx = Math.min(tA.tx, tB.tx);
+    const maxTx = Math.max(tA.tx, tB.tx);
+    const minTy = Math.min(tA.ty, tB.ty);
+    const maxTy = Math.max(tA.ty, tB.ty);
+
+    let candidates: TileCoord[];
+    const bboxCount = (maxTx - minTx + 1) * (maxTy - minTy + 1);
+    if (targetTiles && targetTiles.length < bboxCount) {
+      candidates = targetTiles.filter(
+        (t) => t.tx >= minTx && t.tx <= maxTx && t.ty >= minTy && t.ty <= maxTy
+      );
+    } else {
+      candidates = findCrossedTiles(lng0, lat0, lng1, lat1, minTx, maxTx, minTy, maxTy);
+    }
+
+    for (const { tx, ty } of candidates) {
+      const k = tileKey(tx, ty);
+      if (targetSet && !targetSet.has(k)) continue;
+
+      const bounds = tileBounds(tx, ty);
+      const clipped = clipSegmentToBox(
+        lng0,
+        lat0,
+        lng1,
+        lat1,
+        bounds.minLng,
+        bounds.maxLng,
+        bounds.minLat,
+        bounds.maxLat
+      );
+      if (!clipped) continue;
+
+      const [qx0, qy0] = quantizeInTile(clipped[1], clipped[0], bounds.minLat, bounds.minLng);
+      const [qx1, qy1] = quantizeInTile(clipped[3], clipped[2], bounds.minLat, bounds.minLng);
+      if (qx0 === qx1 && qy0 === qy1) continue;
+
+      getBucket(tx, ty).tiers[tier].push({ qx0, qy0, qx1, qy1, elev });
+    }
+  }
+
+  // Step 3: Chain, simplify, budget-trim, and encode each tile.
+  for (const [k, bucket] of tileBuckets) {
+    const raw0 = chainSegments(bucket.tiers[0], 0);
+    const raw1 = chainSegments(bucket.tiers[1], 1);
+    const raw2 = chainSegments(bucket.tiers[2], 2);
+
+    const trimmed = trimPolylinesToBudget(raw0, raw1, raw2, maxTileBytes);
+    const segmentCount =
+      countSegments(trimmed.tier0) +
+      countSegments(trimmed.tier1) +
+      countSegments(trimmed.tier2);
+    const bytes = encodeAktTile(trimmed.tier0, trimmed.tier1, trimmed.tier2);
+
+    result.set(k, {
+      tx: bucket.tx,
+      ty: bucket.ty,
+      key: k,
+      bytes,
+      segmentCount,
+    });
+  }
+
+  // Step 4: Emit 12-byte empty tiles for requested targetTiles within/near bounds that had 0 segments.
+  if (targetTiles) {
+    const emptyBytes = encodeAktTile([], [], []);
+    for (const { tx, ty } of targetTiles) {
+      const k = tileKey(tx, ty);
+      if (result.has(k)) continue;
+      if (!isTileNearGraphBounds(tx, ty, graph.bounds)) continue;
+      result.set(k, {
+        tx,
+        ty,
+        key: k,
+        bytes: new Uint8Array(emptyBytes),
+        segmentCount: 0,
+      });
+    }
+  }
+
+  return result;
+}
+
+function buildRingOffsets(radiusCells: number): Array<[number, number]> {
+  const r = Math.max(0, Math.floor(radiusCells));
+  const offsets: Array<[number, number]> = [];
+  for (let dx = -r; dx <= r; dx++) {
+    for (let dy = -r; dy <= r; dy++) {
+      offsets.push([dx, dy]);
+    }
+  }
+  offsets.sort((a, b) => {
+    const ringA = Math.max(Math.abs(a[0]), Math.abs(a[1]));
+    const ringB = Math.max(Math.abs(b[0]), Math.abs(b[1]));
+    if (ringA !== ringB) return ringA - ringB;
+    const distA = a[0] * a[0] + a[1] * a[1];
+    const distB = b[0] * b[0] + b[1] * b[1];
+    if (distA !== distB) return distA - distB;
+    if (a[1] !== b[1]) return a[1] - b[1];
+    return a[0] - b[0];
+  });
+  return offsets;
+}
+
+export function selectStandbyTiles(center: LatLng, radiusCells = 1): TileCoord[] {
+  const origin = latLngToTile(center.lat, center.lng);
+  const offsets = buildRingOffsets(radiusCells);
+  return offsets.map(([dx, dy]) => ({ tx: origin.tx + dx, ty: origin.ty + dy }));
+}
+
+function haversineMeters(lat1: number, lng1: number, lat2: number, lng2: number): number {
+  const toRad = Math.PI / 180;
+  const dLat = (lat2 - lat1) * toRad;
+  const dLng = (lng2 - lng1) * toRad;
+  const a =
+    Math.sin(dLat * 0.5) * Math.sin(dLat * 0.5) +
+    Math.cos(lat1 * toRad) *
+      Math.cos(lat2 * toRad) *
+      Math.sin(dLng * 0.5) *
+      Math.sin(dLng * 0.5);
+  return 2 * EARTH_RADIUS_METERS * Math.asin(Math.min(1, Math.sqrt(a)));
+}
+
+export function selectCorridorTiles(
+  routePoints: LatLng[],
+  bufferCells = 1,
+  maxTiles = 600
+): TileCoord[] {
+  if (routePoints.length === 0 || maxTiles <= 0) return [];
+
+  const offsets = buildRingOffsets(bufferCells);
+  const seen = new Set<string>();
+  const tiles: TileCoord[] = [];
+  let lastCenterKey = '';
+
+  const addNeighborhood = (lat: number, lng: number): boolean => {
+    const center = latLngToTile(lat, lng);
+    const ck = tileKey(center.tx, center.ty);
+    if (ck === lastCenterKey) return false;
+    lastCenterKey = ck;
+
+    for (let i = 0; i < offsets.length; i++) {
+      const tx = center.tx + offsets[i][0];
+      const ty = center.ty + offsets[i][1];
+      const k = tileKey(tx, ty);
+      if (!seen.has(k)) {
+        seen.add(k);
+        tiles.push({ tx, ty });
+        if (tiles.length >= maxTiles) return true;
+      }
+    }
+    return false;
+  };
+
+  if (addNeighborhood(routePoints[0].lat, routePoints[0].lng)) {
+    return tiles;
+  }
+
+  for (let i = 0; i < routePoints.length - 1; i++) {
+    const p0 = routePoints[i];
+    const p1 = routePoints[i + 1];
+    const dist = haversineMeters(p0.lat, p0.lng, p1.lat, p1.lng);
+    const steps = Math.max(1, Math.ceil(dist / CORRIDOR_STEP_METERS));
+    for (let s = 1; s <= steps; s++) {
+      const t = s / steps;
+      const lat = p0.lat + (p1.lat - p0.lat) * t;
+      const lng = p0.lng + (p1.lng - p0.lng) * t;
+      if (addNeighborhood(lat, lng)) {
+        return tiles;
+      }
+    }
+  }
+
+  return tiles;
+}

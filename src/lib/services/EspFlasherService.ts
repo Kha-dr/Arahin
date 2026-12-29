@@ -71,7 +71,10 @@ function parseFlashOffset(offset?: number | string): number | undefined {
 /**
  * Loads the board catalog from boards.json. Throws explicitly on network, HTTP, or schema failure.
  */
-export async function loadBoardsCatalog(url: string = '/firmware/boards.json'): Promise<BoardCatalogEntry[]> {
+export async function loadBoardsCatalog(
+  url: string = '/firmware/boards.json',
+  options?: { includePlanned?: boolean }
+): Promise<BoardCatalogEntry[]> {
   const res = await fetch(url);
   if (!res.ok) {
     throw new Error(`Failed to load board catalog from ${url}: HTTP ${res.status} ${res.statusText}`);
@@ -88,7 +91,11 @@ export async function loadBoardsCatalog(url: string = '/firmware/boards.json'): 
     throw new Error(`Board catalog at ${url} is empty or invalid.`);
   }
 
-  return boards.map((raw: any): BoardCatalogEntry => {
+  const filteredBoards = options?.includePlanned
+    ? boards
+    : boards.filter((raw: any) => raw?.status !== 'planned');
+
+  return filteredBoards.map((raw: any): BoardCatalogEntry => {
     const disp = raw?.display;
     const resolution =
       raw?.resolution ||

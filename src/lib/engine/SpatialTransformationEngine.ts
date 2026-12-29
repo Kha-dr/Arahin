@@ -6,6 +6,7 @@ import type {
   ScreenGhostBranch,
   ScreenPoint,
   RoadIntersection,
+  RoadElevation,
 } from "./types";
 import { GeoMath } from "./GeoMath";
 import { NAVIGATION_CONFIG } from "../config/navigationConfig";
@@ -13,6 +14,26 @@ import { NAVIGATION_CONFIG } from "../config/navigationConfig";
 export interface GhostIntersection {
   center: LatLng;
   branches: LatLng[][];
+}
+
+export function computeHudRiderYRatio(
+  is3D: boolean,
+  tiltDeg: number,
+  showTbt: boolean,
+  tbtHeightPercent?: number
+): number {
+  const clampedTilt = is3D ? Math.min(65, Math.max(0, Number(tiltDeg) || 0)) : 0;
+  const sinTilt = Math.sin((clampedTilt * Math.PI) / 180);
+  if (!showTbt) {
+    return is3D && clampedTilt > 0 ? 0.50 + 0.20 * sinTilt : 0.58;
+  }
+  const tbtFrac = Math.min(0.40, Math.max(0.12, (Number(tbtHeightPercent) || 22) / 100));
+  const usableFrac = 1.0 - tbtFrac;
+  if (!is3D || clampedTilt <= 0) {
+    return Math.min(usableFrac - 0.10, usableFrac * 0.62);
+  }
+  const baseFrac = usableFrac * (0.58 + 0.18 * sinTilt);
+  return Math.min(usableFrac - 0.10, Math.max(0.38, baseFrac));
 }
 
 /**
@@ -95,6 +116,7 @@ export class SpatialTransformationEngine {
    * @param deviceBearing Device azimuth/heading in degrees (0..360).
    * @param config HUD shape, scale factor, road width, and canvas dimensions.
    * @param realIntersections Optional actual road network intersections from OpenStreetMap.
+   * @param segmentElevations Optional per-segment elevation levels (length = nodes.length - 1).
    * @returns SpatialResult with binary byte array and curved intersecting ghost road branches.
    */
   transform(
@@ -103,6 +125,7 @@ export class SpatialTransformationEngine {
     deviceBearing: number = 0,
     config: HudConfig,
     realIntersections?: RoadIntersection[],
+    segmentElevations?: RoadElevation[],
   ): SpatialResult {
     if (!nodes || nodes.length === 0 || !currentLocation || isNaN(currentLocation.lat) || isNaN(currentLocation.lng)) {
       return {
@@ -119,11 +142,16 @@ export class SpatialTransformationEngine {
     }
 
     const safeBearing = Number.isFinite(deviceBearing) ? deviceBearing : 0;
-    const width = Math.max(32, Number(config.shape === "cube" ? config.width : config.diameter) || 240);
-    const height = Math.max(32, Number(config.shape === "cube" ? config.height : config.diameter) || 240);
-    // Keep 2.5D perspective scale identical across 240px and high-res (>255px) displays
+    const isCube = config.shape === "cube";
+    const isQuarterTurn = isCube && (config.displayRotation === 90 || config.displayRotation === 270);
+    const rawW = Math.max(32, Number(isCube ? config.width : config.diameter) || 240);
+    const rawH = Math.max(32, Number(isCube ? config.height : config.diameter) || 240);
+    const width = isQuarterTurn ? rawH : rawW;
+    const height = isQuarterTurn ? rawW : rawH;
+    // Keep 2.5D perspective scale consistent across all display sizes
     const baseScaleFactor = Math.max(0.1, Number(config.scaleFactor) || 2.0);
-    const safeScaleFactor = width > 255 ? baseScaleFactor * (width / 240) : baseScaleFactor;
+    const minDim = Math.min(width, height);
+    const safeScaleFactor = baseScaleFactor * (minDim / 240);
     const centerX = width / 2;
     const centerY = height / 2;
     const radius = width / 2;
@@ -134,6 +162,11 @@ export class SpatialTransformationEngine {
     const outerRadiusSq = outerRadius * outerRadius;
 
     const coords: number[] = [];
+    const hasSegmentElevations = Boolean(
+      segmentElevations && nodes.length >= 2 && segmentElevations.length === nodes.length - 1
+    );
+    const routeSegmentElevations: RoadElevation[] | undefined = hasSegmentElevations ? [] : undefined;
+    let prevSrcIdx = -1;
     let minDistanceSq = Infinity;
     let nearestIndex = 0;
 
@@ -162,7 +195,8 @@ export class SpatialTransformationEngine {
     const tiltRad = (tiltDeg * Math.PI) / 180;
     const sinTilt = Math.sin(tiltRad);
     const cosTiltHalf = Math.cos(tiltRad * 0.5);
-    const riderY = is3D && tiltDeg > 0 ? centerY + (height * 0.20) * sinTilt : centerY;
+    const showTbt = config.showTurnByTurn !== false;
+    const riderY = height * computeHudRiderYRatio(is3D, tiltDeg, showTbt, config.tbtHeightPercent);
 
     for (let i = startIndex; i < endIndex; i++) {
       const node = nodes[i];
@@ -190,7 +224,7 @@ export class SpatialTransformationEngine {
         }
       } else {
         rawX = centerX + dx * safeScaleFactor;
-        rawY = centerY - dy * safeScaleFactor;
+        rawY = riderY - dy * safeScaleFactor;
       }
 
       if (!Number.isFinite(rawX) || !Number.isFinite(rawY)) continue;
@@ -204,7 +238,7 @@ export class SpatialTransformationEngine {
           rawY <= height + padding;
       } else {
         const dx2 = rawX - centerX;
-        const dy2 = rawY - (is3D ? riderY : centerY);
+        const dy2 = rawY - riderY;
         isInside = dx2 * dx2 + dy2 * dy2 <= outerRadiusSq;
       }
 
@@ -215,6 +249,14 @@ export class SpatialTransformationEngine {
         const x = Math.min(255, Math.max(0, Math.round(wireX)));
         const y = Math.min(255, Math.max(0, Math.round(wireY)));
         coords.push(x, y);
+        if (routeSegmentElevations !== undefined) {
+          if (prevSrcIdx >= 0) {
+            routeSegmentElevations.push(
+              segmentElevations![Math.min(prevSrcIdx, segmentElevations!.length - 1)]
+            );
+          }
+          prevSrcIdx = i;
+        }
       }
     }
 
@@ -348,6 +390,7 @@ export class SpatialTransformationEngine {
       isOffRoute,
       ghostSegments,
       ghostBranches,
+      ...(routeSegmentElevations !== undefined ? { routeSegmentElevations } : {}),
     };
   }
 

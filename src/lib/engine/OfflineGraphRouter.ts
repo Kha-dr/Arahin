@@ -1,5 +1,16 @@
 import { GeoMath } from './GeoMath';
-import type { LatLng, ManeuverType, RoadIntersection, RouteInfo, RouteStep } from './types';
+import {
+  ROAD_ELEV_BRIDGE,
+  ROAD_ELEV_GROUND,
+  ROAD_ELEV_TUNNEL,
+  ROAD_ELEV_UPPER,
+  type LatLng,
+  type ManeuverType,
+  type RoadElevation,
+  type RoadIntersection,
+  type RouteInfo,
+  type RouteStep,
+} from './types';
 
 export interface OfflineRoadGraph {
   version: 1;
@@ -8,8 +19,8 @@ export interface OfflineRoadGraph {
   createdAt: number;
   bounds: [number, number, number, number]; // [minLat, minLng, maxLat, maxLng]
   nodes: number[]; // flat [lat0, lng0, lat1, lng1, ...]
-  // [fromNodeIdx, toNodeIdx, distMeters, speedKmh, nameIdx, oneway(0|1)]
-  edges: Array<[number, number, number, number, number, number]>;
+  // [fromNodeIdx, toNodeIdx, distMeters, speedKmh, nameIdx, oneway(0|1), elev?]
+  edges: Array<[number, number, number, number, number, number, RoadElevation?]>;
   names: string[];
 }
 
@@ -51,6 +62,49 @@ function parseOneway(value: unknown): 'forward' | 'reverse' | 'both' {
     if (v === '-1') return 'reverse';
   }
   return 'both';
+}
+
+function isTruthyOsmTag(value: unknown): boolean {
+  if (value === true) return true;
+  if (typeof value === 'string') {
+    const v = value.trim().toLowerCase();
+    return v !== 'no' && v !== 'false' && v !== '0' && v !== '';
+  }
+  if (typeof value === 'number') {
+    return Number.isFinite(value) && value !== 0;
+  }
+  return false;
+}
+
+/**
+ * Maps OSM `layer`, `bridge`, and `tunnel` tags to the 4-level road elevation scale.
+ */
+export function parseOsmElevation(tags: Record<string, any> | undefined | null): RoadElevation {
+  if (!tags) return ROAD_ELEV_GROUND;
+
+  const rawLayer = tags.layer;
+  let layerInt: number | null = null;
+  if (typeof rawLayer === 'number' && Number.isFinite(rawLayer)) {
+    layerInt = Math.trunc(rawLayer);
+  } else if (typeof rawLayer === 'string') {
+    const trimmed = rawLayer.trim();
+    if (trimmed !== '') {
+      const parsed = Number(trimmed);
+      if (Number.isFinite(parsed)) {
+        layerInt = Math.trunc(parsed);
+      }
+    }
+  }
+
+  if (layerInt !== null && layerInt !== 0) {
+    if (layerInt >= 2) return ROAD_ELEV_UPPER;
+    if (layerInt === 1) return ROAD_ELEV_BRIDGE;
+    return ROAD_ELEV_TUNNEL;
+  }
+
+  if (isTruthyOsmTag(tags.bridge)) return ROAD_ELEV_BRIDGE;
+  if (isTruthyOsmTag(tags.tunnel)) return ROAD_ELEV_TUNNEL;
+  return ROAD_ELEV_GROUND;
 }
 
 function getOrAddName(nameMap: Map<string, number>, names: string[], rawName: unknown): number {
@@ -106,7 +160,7 @@ export function buildGraphFromOverpassJson(
 
   const osmToGraphIdx = new Map<number | string, number>();
   const nodes: number[] = [];
-  const edges: Array<[number, number, number, number, number, number]> = [];
+  const edges: OfflineRoadGraph['edges'] = [];
   const names: string[] = [];
   const nameMap = new Map<string, number>();
 
@@ -130,6 +184,7 @@ export function buildGraphFromOverpassJson(
     const speedKmh = getHighwaySpeedKmh(el.tags.highway);
     const nameIdx = getOrAddName(nameMap, names, el.tags.name ?? el.tags.ref ?? '');
     const direction = parseOneway(el.tags.oneway);
+    const elev = parseOsmElevation(el.tags);
 
     for (let j = 0; j < el.nodes.length - 1; j++) {
       const u = ensureNode(el.nodes[j]);
@@ -138,11 +193,11 @@ export function buildGraphFromOverpassJson(
 
       const dist = GeoMath.calculateDistance(nodeLatLng(nodes, u), nodeLatLng(nodes, v));
       if (direction === 'forward') {
-        edges.push([u, v, dist, speedKmh, nameIdx, 1]);
+        edges.push([u, v, dist, speedKmh, nameIdx, 1, elev]);
       } else if (direction === 'reverse') {
-        edges.push([v, u, dist, speedKmh, nameIdx, 1]);
+        edges.push([v, u, dist, speedKmh, nameIdx, 1, elev]);
       } else {
-        edges.push([u, v, dist, speedKmh, nameIdx, 0]);
+        edges.push([u, v, dist, speedKmh, nameIdx, 0, elev]);
       }
     }
   }
@@ -176,7 +231,7 @@ export function buildGraphFromGeoJson(
 
   const coordToIdx = new Map<string, number>();
   const nodes: number[] = [];
-  const edges: Array<[number, number, number, number, number, number]> = [];
+  const edges: OfflineRoadGraph['edges'] = [];
   const names: string[] = [];
   const nameMap = new Map<string, number>();
 
@@ -200,7 +255,8 @@ export function buildGraphFromGeoJson(
     coords: any[],
     speedKmh: number,
     nameIdx: number,
-    direction: 'forward' | 'reverse' | 'both'
+    direction: 'forward' | 'reverse' | 'both',
+    elev: RoadElevation
   ) => {
     for (let j = 0; j < coords.length - 1; j++) {
       const u = ensureCoordNode(coords[j]);
@@ -209,11 +265,11 @@ export function buildGraphFromGeoJson(
 
       const dist = GeoMath.calculateDistance(nodeLatLng(nodes, u), nodeLatLng(nodes, v));
       if (direction === 'forward') {
-        edges.push([u, v, dist, speedKmh, nameIdx, 1]);
+        edges.push([u, v, dist, speedKmh, nameIdx, 1, elev]);
       } else if (direction === 'reverse') {
-        edges.push([v, u, dist, speedKmh, nameIdx, 1]);
+        edges.push([v, u, dist, speedKmh, nameIdx, 1, elev]);
       } else {
-        edges.push([u, v, dist, speedKmh, nameIdx, 0]);
+        edges.push([u, v, dist, speedKmh, nameIdx, 0, elev]);
       }
     }
   };
@@ -230,13 +286,14 @@ export function buildGraphFromGeoJson(
         : getHighwaySpeedKmh(props.highway);
     const nameIdx = getOrAddName(nameMap, names, props.name ?? props.ref ?? '');
     const direction = parseOneway(props.oneway);
+    const elev = parseOsmElevation(props);
 
     if (geom.type === 'LineString' && Array.isArray(geom.coordinates)) {
-      addLineCoords(geom.coordinates, speedKmh, nameIdx, direction);
+      addLineCoords(geom.coordinates, speedKmh, nameIdx, direction, elev);
     } else if (geom.type === 'MultiLineString' && Array.isArray(geom.coordinates)) {
       for (let k = 0; k < geom.coordinates.length; k++) {
         if (Array.isArray(geom.coordinates[k])) {
-          addLineCoords(geom.coordinates[k], speedKmh, nameIdx, direction);
+          addLineCoords(geom.coordinates[k], speedKmh, nameIdx, direction, elev);
         }
       }
     }
@@ -318,6 +375,7 @@ interface AdjEdge {
   dist: number;
   timeSec: number;
   nameIdx: number;
+  elev: RoadElevation;
 }
 
 interface BuiltAdjacency {
@@ -341,15 +399,16 @@ function buildAdjacency(graph: OfflineRoadGraph): BuiltAdjacency {
   let maxSpeedKmh = 0;
 
   for (let i = 0; i < graph.edges.length; i++) {
-    const [from, to, dist, speedKmh, nameIdx, oneway] = graph.edges[i];
+    const [from, to, dist, speedKmh, nameIdx, oneway, rawElev] = graph.edges[i];
     if (from < 0 || from >= nodeCount || to < 0 || to >= nodeCount) continue;
     const safeSpeed = speedKmh > 0 ? speedKmh : 35;
     if (safeSpeed > maxSpeedKmh) maxSpeedKmh = safeSpeed;
     const timeSec = dist / (safeSpeed / 3.6);
+    const elev: RoadElevation = rawElev ?? ROAD_ELEV_GROUND;
 
-    adj[from].push({ to, dist, timeSec, nameIdx });
+    adj[from].push({ to, dist, timeSec, nameIdx, elev });
     if (oneway === 0) {
-      adj[to].push({ to: from, dist, timeSec, nameIdx });
+      adj[to].push({ to: from, dist, timeSec, nameIdx, elev });
     }
   }
 
@@ -398,6 +457,7 @@ interface LegResult {
   edgeDists: number[];
   edgeTimes: number[];
   edgeNameIndices: number[];
+  edgeElevs: RoadElevation[];
 }
 
 function runAStarLeg(
@@ -414,6 +474,7 @@ function runAStarLeg(
       edgeDists: [],
       edgeTimes: [],
       edgeNameIndices: [],
+      edgeElevs: [],
     };
   }
 
@@ -426,6 +487,8 @@ function runAStarLeg(
   const cameTime = new Float64Array(nodeCount);
   const cameNameIdx = new Int32Array(nodeCount);
   cameNameIdx.fill(-1);
+  const cameElev = new Uint8Array(nodeCount);
+  cameElev.fill(ROAD_ELEV_GROUND);
   const closed = new Uint8Array(nodeCount);
 
   const goalCoord = nodeLatLng(graph.nodes, goalIdx);
@@ -447,6 +510,7 @@ function runAStarLeg(
       const revDists: number[] = [];
       const revTimes: number[] = [];
       const revNames: number[] = [];
+      const revElevs: RoadElevation[] = [];
 
       let curr = goalIdx;
       while (curr !== -1) {
@@ -456,6 +520,7 @@ function runAStarLeg(
           revDists.push(cameDist[curr]);
           revTimes.push(cameTime[curr]);
           revNames.push(cameNameIdx[curr]);
+          revElevs.push(cameElev[curr] as RoadElevation);
         }
         curr = prev;
       }
@@ -464,12 +529,14 @@ function runAStarLeg(
       revDists.reverse();
       revTimes.reverse();
       revNames.reverse();
+      revElevs.reverse();
 
       return {
         nodeIndices: revNodes,
         edgeDists: revDists,
         edgeTimes: revTimes,
         edgeNameIndices: revNames,
+        edgeElevs: revElevs,
       };
     }
 
@@ -505,6 +572,7 @@ function runAStarLeg(
         cameDist[next] = edge.dist;
         cameTime[next] = edge.timeSec;
         cameNameIdx[next] = edge.nameIdx;
+        cameElev[next] = edge.elev;
 
         const h = GeoMath.calculateDistanceFast(nextCoord, goalCoord) / maxSpeedMs;
         heap.push(next, tentativeG + h);
@@ -732,6 +800,7 @@ export function routeOffline(
   const combinedEdgeDists: number[] = [];
   const combinedEdgeTimes: number[] = [];
   const combinedEdgeNames: number[] = [];
+  const combinedEdgeElevs: RoadElevation[] = [];
 
   for (let i = 0; i < snappedIndices.length - 1; i++) {
     const leg = runAStarLeg(
@@ -752,6 +821,7 @@ export function routeOffline(
     combinedEdgeDists.push(...leg.edgeDists);
     combinedEdgeTimes.push(...leg.edgeTimes);
     combinedEdgeNames.push(...leg.edgeNameIndices);
+    combinedEdgeElevs.push(...leg.edgeElevs);
   }
 
   const points: LatLng[] = combinedNodeIndices.map((idx) => nodeLatLng(graph.nodes, idx));
@@ -779,5 +849,165 @@ export function routeOffline(
     intersections,
     steps,
     waypoints: waypoints && waypoints.length > 0 ? waypoints : undefined,
+    segmentElevations:
+      combinedEdgeElevs.length === points.length - 1 ? combinedEdgeElevs : undefined,
   };
+}
+
+/**
+ * Infers per-segment road elevations for an external route polyline against local road graphs.
+ * Returns null if no non-ground edges exist or no route segments match non-ground infrastructure.
+ */
+export function inferRouteSegmentElevations(
+  points: LatLng[],
+  graphs: OfflineRoadGraph[]
+): RoadElevation[] | null {
+  if (points.length < 2 || graphs.length === 0) return null;
+
+  const activeSeeds = new Set<string>();
+  for (let g = 0; g < graphs.length; g++) {
+    const graph = graphs[g];
+    const nodeCount = Math.floor(graph.nodes.length / 2);
+    for (let i = 0; i < graph.edges.length; i++) {
+      const edge = graph.edges[i];
+      const elev: RoadElevation = edge[6] ?? ROAD_ELEV_GROUND;
+      if (elev === ROAD_ELEV_GROUND) continue;
+      const u = edge[0];
+      const v = edge[1];
+      if (u < 0 || u >= nodeCount || v < 0 || v >= nodeCount) continue;
+      const aLat = graph.nodes[u * 2];
+      const aLng = graph.nodes[u * 2 + 1];
+      const bLat = graph.nodes[v * 2];
+      const bLng = graph.nodes[v * 2 + 1];
+      activeSeeds.add(`${Math.floor(aLat * 1000)}:${Math.floor(aLng * 1000)}`);
+      activeSeeds.add(`${Math.floor(bLat * 1000)}:${Math.floor(bLng * 1000)}`);
+    }
+  }
+
+  if (activeSeeds.size === 0) return null;
+
+  const activeCells = new Set<string>();
+  for (const seed of activeSeeds) {
+    const colon = seed.indexOf(':');
+    const cLat = Number(seed.slice(0, colon));
+    const cLng = Number(seed.slice(colon + 1));
+    for (let dLat = -1; dLat <= 1; dLat++) {
+      for (let dLng = -1; dLng <= 1; dLng++) {
+        activeCells.add(`${cLat + dLat}:${cLng + dLng}`);
+      }
+    }
+  }
+
+  interface IndexedEdge {
+    aLat: number;
+    aLng: number;
+    bLat: number;
+    bLng: number;
+    elev: RoadElevation;
+  }
+
+  const cellEdges = new Map<string, IndexedEdge[]>();
+  const pushCellEdge = (cellKey: string, item: IndexedEdge) => {
+    let list = cellEdges.get(cellKey);
+    if (!list) {
+      list = [];
+      cellEdges.set(cellKey, list);
+    }
+    list.push(item);
+  };
+
+  for (let g = 0; g < graphs.length; g++) {
+    const graph = graphs[g];
+    const nodeCount = Math.floor(graph.nodes.length / 2);
+    for (let i = 0; i < graph.edges.length; i++) {
+      const edge = graph.edges[i];
+      const u = edge[0];
+      const v = edge[1];
+      if (u < 0 || u >= nodeCount || v < 0 || v >= nodeCount) continue;
+      const aLat = graph.nodes[u * 2];
+      const aLng = graph.nodes[u * 2 + 1];
+      const bLat = graph.nodes[v * 2];
+      const bLng = graph.nodes[v * 2 + 1];
+      const keyA = `${Math.floor(aLat * 1000)}:${Math.floor(aLng * 1000)}`;
+      const keyB = `${Math.floor(bLat * 1000)}:${Math.floor(bLng * 1000)}`;
+      const inA = activeCells.has(keyA);
+      const inB = activeCells.has(keyB);
+      if (!inA && !inB) continue;
+      const item: IndexedEdge = {
+        aLat,
+        aLng,
+        bLat,
+        bLng,
+        elev: edge[6] ?? ROAD_ELEV_GROUND,
+      };
+      if (inA) pushCellEdge(keyA, item);
+      if (inB && keyB !== keyA) pushCellEdge(keyB, item);
+    }
+  }
+
+  const METERS_PER_DEG = (Math.PI / 180) * 6371000;
+  const result: RoadElevation[] = new Array(points.length - 1);
+  let hasNonGround = false;
+
+  for (let i = 0; i < points.length - 1; i++) {
+    const p0 = points[i];
+    const p1 = points[i + 1];
+    const mLat = (p0.lat + p1.lat) * 0.5;
+    const mLng = (p0.lng + p1.lng) * 0.5;
+    const cellKey = `${Math.floor(mLat * 1000)}:${Math.floor(mLng * 1000)}`;
+    const candidates = cellEdges.get(cellKey);
+
+    if (!candidates || candidates.length === 0) {
+      result[i] = ROAD_ELEV_GROUND;
+      continue;
+    }
+
+    const cosLat = Math.cos((mLat * Math.PI) / 180);
+    const sdx = (p1.lng - p0.lng) * METERS_PER_DEG * cosLat;
+    const sdy = (p1.lat - p0.lat) * METERS_PER_DEG;
+    const sLen = Math.hypot(sdx, sdy);
+
+    if (sLen < 1e-6) {
+      result[i] = ROAD_ELEV_GROUND;
+      continue;
+    }
+
+    const usx = sdx / sLen;
+    const usy = sdy / sLen;
+
+    let bestDist = Infinity;
+    let bestElev: RoadElevation = ROAD_ELEV_GROUND;
+
+    for (let j = 0; j < candidates.length; j++) {
+      const c = candidates[j];
+      const ax = (c.aLng - mLng) * METERS_PER_DEG * cosLat;
+      const ay = (c.aLat - mLat) * METERS_PER_DEG;
+      const bx = (c.bLng - mLng) * METERS_PER_DEG * cosLat;
+      const by = (c.bLat - mLat) * METERS_PER_DEG;
+      const edx = bx - ax;
+      const edy = by - ay;
+      const eLen = Math.hypot(edx, edy);
+      if (eLen < 1e-6) continue;
+
+      const alignment = Math.abs((usx * edx + usy * edy) / eLen);
+      if (alignment < 0.85) continue;
+
+      const t = Math.max(0, Math.min(1, -(ax * edx + ay * edy) / (eLen * eLen)));
+      const px = ax + t * edx;
+      const py = ay + t * edy;
+      const distMeters = Math.hypot(px, py);
+
+      if (distMeters <= 14 && distMeters < bestDist) {
+        bestDist = distMeters;
+        bestElev = c.elev;
+      }
+    }
+
+    result[i] = bestElev;
+    if (bestElev !== ROAD_ELEV_GROUND) {
+      hasNonGround = true;
+    }
+  }
+
+  return hasNonGround ? result : null;
 }
