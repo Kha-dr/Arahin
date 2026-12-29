@@ -468,3 +468,60 @@ void hud_screen_dash_set_dimmed(bool dimmed)
         lv_obj_set_style_opa(s_hero_lbl, hero_opa, LV_PART_MAIN);
     }
 }
+
+#if HUD_ANIM_ENABLED
+static void dash_anim_y_cb(void *obj, int32_t val)
+{
+    lv_obj_set_style_translate_y((lv_obj_t *)obj, val, LV_PART_MAIN);
+}
+
+static void dash_anim_opa_cb(void *obj, int32_t val)
+{
+    lv_obj_set_style_opa((lv_obj_t *)obj, (lv_opa_t)val, LV_PART_MAIN);
+}
+#endif
+
+void hud_screen_dash_play_enter_anim(int dir)
+{
+#if !HUD_ANIM_ENABLED
+    (void)dir;
+    return;
+#else
+    if (s_root == NULL) {
+        return;
+    }
+
+    int32_t offset_y = (dir < 0) ? -HUD_SCALE(22) : HUD_SCALE(22);
+    lv_obj_t *const objs[4] = { s_hero_lbl, s_hero_sub_lbl, s_trip_lbl, s_time_lbl };
+    static const uint32_t delays[4] = { 0U, 20U, 40U, 55U };
+
+    for (size_t i = 0; i < 4; i++) {
+        lv_obj_t *obj = objs[i];
+        if (obj == NULL) {
+            continue;
+        }
+        lv_anim_delete(obj, NULL);
+        lv_obj_set_style_translate_y(obj, offset_y, LV_PART_MAIN);
+        lv_obj_set_style_opa(obj, 0, LV_PART_MAIN);
+
+        lv_anim_t a;
+        lv_anim_init(&a);
+        lv_anim_set_var(&a, obj);
+        lv_anim_set_exec_cb(&a, dash_anim_y_cb);
+        lv_anim_set_values(&a, offset_y, 0);
+        lv_anim_set_delay(&a, delays[i]);
+        lv_anim_set_duration(&a, 180U);
+        lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+        lv_anim_start(&a);
+
+        lv_anim_init(&a);
+        lv_anim_set_var(&a, obj);
+        lv_anim_set_exec_cb(&a, dash_anim_opa_cb);
+        lv_anim_set_values(&a, 0, 255);
+        lv_anim_set_delay(&a, delays[i]);
+        lv_anim_set_duration(&a, 160U);
+        lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+        lv_anim_start(&a);
+    }
+#endif
+}
