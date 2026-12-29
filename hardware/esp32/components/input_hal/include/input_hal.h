@@ -16,6 +16,8 @@ typedef enum {
     INPUT_EVT_SIGNAL = 0,
     INPUT_EVT_SLEEP_REQ,
     INPUT_EVT_WAKE_REQ,
+    INPUT_EVT_EXPLORE_PAN,
+    INPUT_EVT_EXPLORE_ZOOM,
 } arahin_input_event_type_t;
 
 typedef struct {
@@ -36,6 +38,12 @@ esp_err_t input_hal_init(QueueHandle_t event_queue);
  * @param enable True to emit single-tap immediately on touch-up; false for normal double-tap detection.
  */
 void input_hal_set_instant_tap(bool enable);
+
+/**
+ * @brief Toggle Explore Mode touch capture (bezel/right-edge zoom slider + free 2D pan).
+ * @param enable True to capture explore pan/zoom events; false for normal touch gestures.
+ */
+void input_hal_set_explore_mode(bool enable);
 
 /**
  * @brief Emit an input event to the registered event queue.

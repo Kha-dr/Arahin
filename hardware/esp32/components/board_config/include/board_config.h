@@ -598,6 +598,32 @@ void board_display_round_area(int32_t *x1, int32_t *y1, int32_t *x2, int32_t *y2
 #endif
 #endif
 
+// MicroSD & Map Storage Defaults
+#ifndef BOARD_HAS_SDCARD
+#define BOARD_HAS_SDCARD 0
+#endif
+#ifndef BOARD_SD_BUS_SDMMC
+#define BOARD_SD_BUS_SDMMC 0
+#endif
+#ifndef BOARD_SDMMC_CMD_PIN
+#define BOARD_SDMMC_CMD_PIN -1
+#endif
+#ifndef BOARD_SDMMC_CLK_PIN
+#define BOARD_SDMMC_CLK_PIN -1
+#endif
+#ifndef BOARD_SDMMC_D0_PIN
+#define BOARD_SDMMC_D0_PIN -1
+#endif
+#ifndef BOARD_HAS_FLASH_STORAGE
+#define BOARD_HAS_FLASH_STORAGE 1
+#endif
+#ifndef BOARD_MAP_MAX_SEGMENTS
+#define BOARD_MAP_MAX_SEGMENTS 240
+#endif
+#ifndef BOARD_ROUTE_MAX_POINTS
+#define BOARD_ROUTE_MAX_POINTS 768
+#endif
+
 #ifdef __cplusplus
 }
 #endif

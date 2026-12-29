@@ -14,9 +14,11 @@
 #include "freertos/task.h"
 #include "hud_ui.h"
 #include "input_hal.h"
+#include "map_store.h"
 #include "nvs_flash.h"
 #include "ota_mgr.h"
 #include "power_mgr.h"
+#include "route_store.h"
 
 static const char *TAG = "arahin_main";
 
@@ -56,6 +58,7 @@ static TickType_t s_last_activity_tick = 0;
 static bool s_is_dimmed = false;
 static bool s_display_sleeping = false;
 static bool s_ble_session_ready = false;
+static bool s_last_explore_input = false;
 
 static void note_activity(void)
 {
@@ -97,6 +100,9 @@ static void sync_input_mode_for_screen(void)
 {
     /* Always use double-tap confirmation (including Options) to prevent accidental single-tap changes */
     input_hal_set_instant_tap(false);
+    bool explore = (hud_ui_get_screen() == HUD_SCREEN_NAV && hud_ui_is_look_ahead_active());
+    s_last_explore_input = explore;
+    input_hal_set_explore_mode(explore);
 }
 
 static uint8_t next_brightness_step(uint8_t curr)
@@ -170,6 +176,17 @@ static void execute_option_action(hud_option_action_t act)
         hud_ui_show_toast(hud_ui_is_tbt_visible() ? "TBT: ON" : "TBT: OFF");
         send_signal_if_connected(ARAHIN_SIGNAL_TOGGLE_TBT, 0U, 0U);
         break;
+    case HUD_OPT_TOGGLE_ENGINE:
+        hud_ui_toggle_map_engine();
+        break;
+    case HUD_OPT_STEP_ZOOM: {
+        uint16_t z = hud_ui_step_zoom();
+        send_signal_if_connected(ARAHIN_SIGNAL_SET_ZOOM, z, 0U);
+        snprintf(s_toast_buf, sizeof(s_toast_buf), "ZOOM %u.%ux",
+                 (unsigned)(z / 100U), (unsigned)((z % 100U) / 10U));
+        hud_ui_show_toast(s_toast_buf);
+        break;
+    }
     case HUD_OPT_STEP_BRIGHTNESS:
         action_step_brightness(0U, 0U);
         break;
@@ -231,6 +248,39 @@ static void process_pending_nav_update(void)
     }
 }
 
+static void flush_pending_explore_pan(int32_t dx, int32_t dy)
+{
+    if (ota_mgr_is_active() || s_display_sleeping) {
+        note_activity();
+        return;
+    }
+    note_activity();
+    if (dx > INT16_MAX) {
+        dx = INT16_MAX;
+    } else if (dx < INT16_MIN) {
+        dx = INT16_MIN;
+    }
+    if (dy > INT16_MAX) {
+        dy = INT16_MAX;
+    } else if (dy < INT16_MIN) {
+        dy = INT16_MIN;
+    }
+    hud_ui_explore_pan((int16_t)dx, (int16_t)dy);
+}
+
+static void flush_pending_explore_zoom(uint16_t norm, bool released)
+{
+    if (ota_mgr_is_active() || s_display_sleeping) {
+        note_activity();
+        return;
+    }
+    note_activity();
+    hud_ui_explore_set_zoom_norm(norm, !released);
+    if (released) {
+        send_signal_if_connected(ARAHIN_SIGNAL_SET_ZOOM, hud_ui_get_scale_100(), 0U);
+    }
+}
+
 static void handle_ble_event(const arahin_ble_event_t *evt)
 {
     switch (evt->type) {
@@ -256,6 +306,14 @@ static void handle_ble_event(const arahin_ble_event_t *evt)
         activate_ble_session_if_needed();
         ble_arahin_get_latest_nav(&s_latest_nav);
         hud_ui_update_nav(&s_latest_nav);
+        break;
+
+    case ARAHIN_BLE_EVT_ROUTE_UPDATE:
+        if (ota_mgr_is_active()) {
+            break;
+        }
+        activate_ble_session_if_needed();
+        hud_ui_on_route_updated();
         break;
 
     case ARAHIN_BLE_EVT_CONTROL_CMD:
@@ -289,13 +347,11 @@ static void handle_ble_event(const arahin_ble_event_t *evt)
             break;
         case ARAHIN_CTRL_OP_HUD_VIEW: {
             s_rot_idx = (uint8_t)((evt->control.hud_view.flags >> 6) & 0x03U);
-            ble_arahin_set_vector_compressed((evt->control.hud_view.flags & 0x01U) != 0U);
             hud_ui_set_view(
                 evt->control.hud_view.rider_y_240,
                 evt->control.hud_view.arrow_size_px,
                 (evt->control.hud_view.flags & 0x02U) != 0U,
                 (evt->control.hud_view.flags & 0x04U) != 0U,
-                (uint8_t)((evt->control.hud_view.flags >> 4) & 0x03U),
                 (evt->control.hud_view.flags & 0x08U) != 0U,
                 evt->control.hud_view.heading_deg,
                 evt->control.hud_view.tilt_deg);
@@ -318,6 +374,9 @@ static void handle_ble_event(const arahin_ble_event_t *evt)
                                 evt->control.mode_state.dest_name);
             break;
         }
+        case ARAHIN_CTRL_OP_MAP_POSE:
+            hud_ui_update_map_pose(&evt->control.map_pose);
+            break;
         default:
             break;
         }
@@ -342,14 +401,14 @@ static void handle_nav_input(const arahin_input_event_t *evt)
         case ARAHIN_SIGNAL_LOOK_AHEAD_FORWARD:
         case ARAHIN_SIGNAL_LOOK_AHEAD_BACK: {
             int delta = (evt->signal == ARAHIN_SIGNAL_LOOK_AHEAD_FORWARD) ? 1 : -1;
-            hud_ui_set_look_ahead(delta);
-            send_signal_if_connected(evt->signal, evt->param1, evt->param2);
+            hud_ui_scrub_look_ahead(delta, evt->param1);
             break;
         }
         case ARAHIN_SIGNAL_RECENTER_GPS:
             hud_ui_set_look_ahead_mode(false);
+            s_last_explore_input = false;
+            input_hal_set_explore_mode(false);
             hud_ui_show_toast("LIVE GPS");
-            send_signal_if_connected(ARAHIN_SIGNAL_RECENTER_GPS, evt->param1, evt->param2);
             break;
         default:
             break;
@@ -363,12 +422,13 @@ static void handle_nav_input(const arahin_input_event_t *evt)
         action_switch_screen(evt);
         break;
     case ARAHIN_SIGNAL_RECENTER_GPS:
-        if (hud_ui_is_compass_mode()) {
-            break; /* Look-Ahead is disabled in Off-Road Compass mode */
+        if (!hud_ui_can_explore()) {
+            break;
         }
         hud_ui_set_look_ahead_mode(true);
-        hud_ui_show_toast("LOOK AHEAD");
-        send_signal_if_connected(ARAHIN_SIGNAL_RECENTER_GPS, evt->param1, evt->param2);
+        s_last_explore_input = true;
+        input_hal_set_explore_mode(true);
+        hud_ui_show_toast("EXPLORE");
         break;
     case ARAHIN_SIGNAL_CYCLE_THEME:
         action_cycle_theme(evt->param1, evt->param2);
@@ -501,6 +561,27 @@ static void handle_input_event(const arahin_input_event_t *evt)
         }
         break;
 
+    case INPUT_EVT_EXPLORE_PAN:
+        if (s_display_sleeping) {
+            note_activity();
+            break;
+        }
+        note_activity();
+        hud_ui_explore_pan((int16_t)evt->param1, (int16_t)evt->param2);
+        break;
+
+    case INPUT_EVT_EXPLORE_ZOOM:
+        if (s_display_sleeping) {
+            note_activity();
+            break;
+        }
+        note_activity();
+        hud_ui_explore_set_zoom_norm(evt->param1, evt->param2 != 0U);
+        if (evt->param2 == 0U) {
+            send_signal_if_connected(ARAHIN_SIGNAL_SET_ZOOM, hud_ui_get_scale_100(), 0U);
+        }
+        break;
+
     case INPUT_EVT_SLEEP_REQ:
         if (s_display_sleeping) {
             note_activity();
@@ -547,6 +628,14 @@ void app_main(void)
 
     /* 5. Light-sleep GPIO wakeup pins */
     board_light_sleep_pins_init();
+
+    /* 5b. Offline tile map store (initialized before HUD & BLE so HW capabilities report readiness) */
+    esp_err_t map_err = map_store_init();
+    if (map_err != ESP_OK) {
+        ESP_LOGW(TAG, "map_store_init returned %s (continuing without map storage)",
+                 esp_err_to_name(map_err));
+    }
+    (void)route_store_init();
 
     /* 6. Resolution-independent HUD UI */
     ESP_ERROR_CHECK(hud_ui_init(disp));
@@ -608,11 +697,40 @@ void app_main(void)
         QueueSetMemberHandle_t active = xQueueSelectFromSet(qset, pdMS_TO_TICKS(LOOP_POLL_MS));
         if (active != NULL) {
             bool has_nav_update = false;
+            bool has_explore_pan = false;
+            int32_t pan_dx = 0;
+            int32_t pan_dy = 0;
+            bool has_explore_zoom = false;
+            uint16_t zoom_norm = 0U;
+            bool zoom_released = false;
 
             do {
                 if (active == s_input_queue) {
                     if (xQueueReceive(s_input_queue, &s_input_evt, 0) == pdTRUE) {
-                        handle_input_event(&s_input_evt);
+                        if (s_input_evt.type == INPUT_EVT_EXPLORE_PAN) {
+                            has_explore_pan = true;
+                            pan_dx += (int32_t)(int16_t)s_input_evt.param1;
+                            pan_dy += (int32_t)(int16_t)s_input_evt.param2;
+                        } else if (s_input_evt.type == INPUT_EVT_EXPLORE_ZOOM) {
+                            has_explore_zoom = true;
+                            zoom_norm = s_input_evt.param1;
+                            if (s_input_evt.param2 == 0U) {
+                                zoom_released = true;
+                            }
+                        } else {
+                            if (has_explore_pan) {
+                                flush_pending_explore_pan(pan_dx, pan_dy);
+                                has_explore_pan = false;
+                                pan_dx = 0;
+                                pan_dy = 0;
+                            }
+                            if (has_explore_zoom) {
+                                flush_pending_explore_zoom(zoom_norm, zoom_released);
+                                has_explore_zoom = false;
+                                zoom_released = false;
+                            }
+                            handle_input_event(&s_input_evt);
+                        }
                     }
                 } else if (active == s_ble_queue) {
                     if (xQueueReceive(s_ble_queue, &s_ble_evt, 0) == pdTRUE) {
@@ -629,6 +747,12 @@ void app_main(void)
                 }
             } while ((active = xQueueSelectFromSet(qset, 0)) != NULL);
 
+            if (has_explore_pan) {
+                flush_pending_explore_pan(pan_dx, pan_dy);
+            }
+            if (has_explore_zoom) {
+                flush_pending_explore_zoom(zoom_norm, zoom_released);
+            }
             if (has_nav_update) {
                 process_pending_nav_update();
             }
@@ -636,6 +760,12 @@ void app_main(void)
 
         if (ota_mgr_is_active()) {
             note_activity();
+        }
+
+        bool explore_now = (hud_ui_get_screen() == HUD_SCREEN_NAV && hud_ui_is_look_ahead_active());
+        if (explore_now != s_last_explore_input) {
+            s_last_explore_input = explore_now;
+            input_hal_set_explore_mode(explore_now);
         }
 
         TickType_t now = xTaskGetTickCount();

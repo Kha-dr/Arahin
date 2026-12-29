@@ -10,6 +10,7 @@
 #error "Unsupported BOARD_TOUCH_CONTROLLER: only BOARD_TOUCH_CTRL_CST9217 is supported"
 #endif
 
+#include <math.h>
 #include "display_hal.h"
 #include "driver/gpio.h"
 #include "driver/i2c_master.h"
@@ -33,6 +34,7 @@ static const char *TAG = "input_touch";
 #define TOUCH_SWIPE_THRESH_PX      (((BOARD_DISPLAY_HEIGHT / 10) > 24) ? (BOARD_DISPLAY_HEIGHT / 10) : 24)
 #define TOUCH_DRAG_STEP_PX         (((BOARD_DISPLAY_HEIGHT / 40) > 6) ? (BOARD_DISPLAY_HEIGHT / 40) : 6)
 #define TOUCH_DRAG_MIN_INTERVAL_US 75000LL
+#define TOUCH_EXPLORE_MIN_INTERVAL_US 33000LL
 #define TOUCH_TAP_MAX_TRAVEL_PX    (((BOARD_DISPLAY_WIDTH / 14) > 14) ? (BOARD_DISPLAY_WIDTH / 14) : 14)
 #define TOUCH_AXIS_LOCK_PX         (((BOARD_DISPLAY_WIDTH / 16) > 12) ? (BOARD_DISPLAY_WIDTH / 16) : 12)
 #define TOUCH_TASK_STACK_SIZE      4096
@@ -46,6 +48,7 @@ enum {
 };
 
 static volatile bool s_instant_tap = false;
+static volatile bool s_explore_mode = false;
 static i2c_master_bus_handle_t s_touch_bus = NULL;
 static esp_lcd_touch_handle_t s_tp = NULL;
 static TaskHandle_t s_touch_task = NULL;
@@ -53,6 +56,66 @@ static TaskHandle_t s_touch_task = NULL;
 void input_hal_set_instant_tap(bool enable)
 {
     s_instant_tap = enable;
+}
+
+void input_hal_set_explore_mode(bool enable)
+{
+    s_explore_mode = enable;
+}
+
+static uint16_t eval_zoom_slider_norm(uint16_t x, uint16_t y)
+{
+#if (BOARD_DISPLAY_SHAPE == BOARD_SHAPE_CIRCLE)
+    float cx = (float)BOARD_DISPLAY_WIDTH * 0.5f;
+    float cy = (float)BOARD_DISPLAY_HEIGHT * 0.5f;
+    float rx = (float)x - cx;
+    float ry = cy - (float)y;
+    float ang_deg = atan2f(ry, rx) * (180.0f / 3.14159265f);
+    float norm_f = (ang_deg + 48.0f) * (1000.0f / 96.0f);
+    if (norm_f < 0.0f) {
+        norm_f = 0.0f;
+    } else if (norm_f > 1000.0f) {
+        norm_f = 1000.0f;
+    }
+    return (uint16_t)(norm_f + 0.5f);
+#else
+    float y_bot = (float)BOARD_DISPLAY_HEIGHT * 0.82f;
+    float y_top = (float)BOARD_DISPLAY_HEIGHT * 0.18f;
+    float span = y_bot - y_top;
+    float norm_f = (span > 0.0f) ? (((y_bot - (float)y) / span) * 1000.0f) : 500.0f;
+    if (norm_f < 0.0f) {
+        norm_f = 0.0f;
+    } else if (norm_f > 1000.0f) {
+        norm_f = 1000.0f;
+    }
+    return (uint16_t)(norm_f + 0.5f);
+#endif
+}
+
+static bool hit_test_zoom_slider(uint16_t x, uint16_t y, uint16_t *out_norm)
+{
+#if (BOARD_DISPLAY_SHAPE == BOARD_SHAPE_CIRCLE)
+    float cx = (float)BOARD_DISPLAY_WIDTH * 0.5f;
+    float cy = (float)BOARD_DISPLAY_HEIGHT * 0.5f;
+    float R = ((BOARD_DISPLAY_WIDTH < BOARD_DISPLAY_HEIGHT) ? BOARD_DISPLAY_WIDTH : BOARD_DISPLAY_HEIGHT) * 0.5f;
+    float rx = (float)x - cx;
+    float ry = cy - (float)y;
+    float dist = hypotf(rx, ry);
+    if (dist < (R * 0.72f) || rx < (R * 0.35f)) {
+        return false;
+    }
+#else
+    int32_t edge_w = (BOARD_DISPLAY_WIDTH / 6 > 36) ? (BOARD_DISPLAY_WIDTH / 6) : 36;
+    if ((int32_t)x < (BOARD_DISPLAY_WIDTH - edge_w) ||
+        (int32_t)y < (BOARD_DISPLAY_HEIGHT * 12 / 100) ||
+        (int32_t)y > (BOARD_DISPLAY_HEIGHT * 88 / 100)) {
+        return false;
+    }
+#endif
+    if (out_norm != NULL) {
+        *out_norm = eval_zoom_slider_norm(x, y);
+    }
+    return true;
 }
 
 static void IRAM_ATTR touch_isr_callback(esp_lcd_touch_handle_t tp)
@@ -90,6 +153,11 @@ static void touch_task(void *arg)
     uint16_t last_x = 0;
     uint16_t last_y = 0;
     uint16_t max_travel = 0;
+    bool explore_zoom_active = false;
+    uint16_t explore_last_norm = 500;
+    uint16_t pan_anchor_x = 0;
+    uint16_t pan_anchor_y = 0;
+    int64_t last_explore_emit_us = 0;
 
     for (;;) {
         TickType_t wait_ticks;
@@ -166,6 +234,18 @@ static void touch_task(void *arg)
                 last_y = y;
                 max_travel = 0;
                 ESP_LOGD(TAG, "Touch down (%u, %u)", (unsigned)x, (unsigned)y);
+                if (s_explore_mode) {
+                    pan_anchor_x = x;
+                    pan_anchor_y = y;
+                    explore_zoom_active = hit_test_zoom_slider(x, y, &explore_last_norm);
+                    if (explore_zoom_active) {
+                        tap_pending = false;
+                        last_explore_emit_us = now_us;
+                        input_hal_emit(INPUT_EVT_EXPLORE_ZOOM, ARAHIN_SIGNAL_NONE, explore_last_norm, 1);
+                    }
+                } else {
+                    explore_zoom_active = false;
+                }
             } else {
                 last_x = x;
                 last_y = y;
@@ -173,7 +253,31 @@ static void touch_task(void *arg)
                 if (travel > max_travel) {
                     max_travel = travel;
                 }
-                if (!long_press_handled) {
+                if (s_explore_mode) {
+                    if (explore_zoom_active) {
+                        if ((now_us - last_explore_emit_us) >= TOUCH_EXPLORE_MIN_INTERVAL_US) {
+                            uint16_t norm = eval_zoom_slider_norm(x, y);
+                            if (abs((int)norm - (int)explore_last_norm) >= 8) {
+                                explore_last_norm = norm;
+                                last_explore_emit_us = now_us;
+                                input_hal_emit(INPUT_EVT_EXPLORE_ZOOM, ARAHIN_SIGNAL_NONE, norm, 1);
+                            }
+                        }
+                    } else if (max_travel >= TOUCH_TAP_MAX_TRAVEL_PX) {
+                        tap_pending = false;
+                        axis = TOUCH_AXIS_DIAGONAL;
+                        if ((now_us - last_explore_emit_us) >= TOUCH_EXPLORE_MIN_INTERVAL_US &&
+                            (abs((int)x - (int)pan_anchor_x) >= 4 || abs((int)y - (int)pan_anchor_y) >= 4)) {
+                            int16_t dx = (int16_t)((int)x - (int)pan_anchor_x);
+                            int16_t dy = (int16_t)((int)y - (int)pan_anchor_y);
+                            pan_anchor_x = x;
+                            pan_anchor_y = y;
+                            last_explore_emit_us = now_us;
+                            input_hal_emit(INPUT_EVT_EXPLORE_PAN, ARAHIN_SIGNAL_NONE,
+                                           (uint16_t)dx, (uint16_t)dy);
+                        }
+                    }
+                } else if (!long_press_handled) {
                     int adx = abs((int)x - (int)start_x);
                     int ady = abs((int)y - (int)start_y);
                     if (axis == TOUCH_AXIS_NONE &&
@@ -224,7 +328,11 @@ static void touch_task(void *arg)
             }
             release_ts_us = 0;
             touch_active = false;
-            if (!long_press_handled) {
+            if (explore_zoom_active) {
+                input_hal_emit(INPUT_EVT_EXPLORE_ZOOM, ARAHIN_SIGNAL_NONE, explore_last_norm, 0);
+                explore_zoom_active = false;
+                cooldown_until_us = now_us + (TOUCH_ACTION_COOLDOWN_US / 2);
+            } else if (!long_press_handled) {
                 if (axis == TOUCH_AXIS_HORIZ) {
                     int32_t dx = (int32_t)last_x - (int32_t)start_x;
                     if (dx <= -TOUCH_SWIPE_THRESH_PX) {
@@ -354,6 +462,11 @@ void *input_hal_get_touch_i2c_bus(void)
 }
 #else
 void input_hal_set_instant_tap(bool enable)
+{
+    (void)enable;
+}
+
+void input_hal_set_explore_mode(bool enable)
 {
     (void)enable;
 }

@@ -1,8 +1,14 @@
 #include "ble_arahin.h"
+#include "map_store.h"
+#include "route_store.h"
 
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 
+#ifdef CONFIG_SPIRAM
+#include "esp_heap_caps.h"
+#endif
 #include "esp_log.h"
 #include "host/ble_att.h"
 #include "host/ble_hs.h"
@@ -27,18 +33,6 @@ static const ble_uuid128_t s_combined_chr_uuid =
     BLE_UUID128_INIT(0x14, 0x12, 0x8a, 0x76, 0x04, 0xd1, 0x6c, 0x4f,
                      0x7e, 0x53, 0xf2, 0xe8, 0x01, 0x00, 0xb1, 0x19);
 
-static const ble_uuid128_t s_vector_chr_uuid =
-    BLE_UUID128_INIT(0x14, 0x12, 0x8a, 0x76, 0x04, 0xd1, 0x6c, 0x4f,
-                     0x7e, 0x53, 0xf2, 0xe8, 0x02, 0x00, 0xb1, 0x19);
-
-static const ble_uuid128_t s_intersection_chr_uuid =
-    BLE_UUID128_INIT(0x14, 0x12, 0x8a, 0x76, 0x04, 0xd1, 0x6c, 0x4f,
-                     0x7e, 0x53, 0xf2, 0xe8, 0x03, 0x00, 0xb1, 0x19);
-
-static const ble_uuid128_t s_tbt_chr_uuid =
-    BLE_UUID128_INIT(0x14, 0x12, 0x8a, 0x76, 0x04, 0xd1, 0x6c, 0x4f,
-                     0x7e, 0x53, 0xf2, 0xe8, 0x04, 0x00, 0xb1, 0x19);
-
 static const ble_uuid128_t s_control_chr_uuid =
     BLE_UUID128_INIT(0x14, 0x12, 0x8a, 0x76, 0x04, 0xd1, 0x6c, 0x4f,
                      0x7e, 0x53, 0xf2, 0xe8, 0x05, 0x00, 0xb1, 0x19);
@@ -47,13 +41,15 @@ static const ble_uuid128_t s_ota_chr_uuid =
     BLE_UUID128_INIT(0x14, 0x12, 0x8a, 0x76, 0x04, 0xd1, 0x6c, 0x4f,
                      0x7e, 0x53, 0xf2, 0xe8, 0x06, 0x00, 0xb1, 0x19);
 
+static const ble_uuid128_t s_map_sync_chr_uuid =
+    BLE_UUID128_INIT(0x14, 0x12, 0x8a, 0x76, 0x04, 0xd1, 0x6c, 0x4f,
+                     0x7e, 0x53, 0xf2, 0xe8, 0x07, 0x00, 0xb1, 0x19);
+
 typedef enum {
     ARAHIN_CHR_COMBINED = 1,
-    ARAHIN_CHR_VECTOR,
-    ARAHIN_CHR_INTERSECTION,
-    ARAHIN_CHR_TBT,
     ARAHIN_CHR_CONTROL,
     ARAHIN_CHR_OTA,
+    ARAHIN_CHR_MAP_SYNC,
 } arahin_chr_id_t;
 
 /* -------------------------------------------------------------------------- */
@@ -68,6 +64,8 @@ static uint16_t s_control_val_handle = 0;
 static bool s_notify_enabled = false;
 static uint16_t s_ota_val_handle = 0;
 static bool s_ota_notify_enabled = false;
+static uint16_t s_map_sync_val_handle = 0;
+static bool s_map_sync_notify_enabled = false;
 static uint16_t s_conn_mtu = 23U;
 static ble_arahin_ota_rx_cb_t s_ota_rx_cb = NULL;
 static portMUX_TYPE s_state_mux = portMUX_INITIALIZER_UNLOCKED;
@@ -77,6 +75,19 @@ static uint32_t s_ble_drop_count = 0U;
 
 /* Static buffers used strictly on the single NimBLE host task */
 static uint8_t s_rx_buf[ARAHIN_BLE_MAX_PACKET_LEN];
+static uint8_t s_map_rx_buf[AKT_MAX_TILE_BYTES];
+static int32_t s_map_rx_tx = 0;
+static int32_t s_map_rx_ty = 0;
+static uint16_t s_map_rx_expected_len = 0;
+static bool s_map_rx_active = false;
+#ifdef CONFIG_SPIRAM
+static uint8_t *s_route_rx_buf = NULL;
+#else
+static uint8_t s_route_rx_buf[AKR_MAX_ROUTE_BYTES];
+#endif
+static uint16_t s_route_rx_id = 0U;
+static uint16_t s_route_rx_expected_len = 0U;
+static bool s_route_rx_active = false;
 static arahin_nav_state_t s_rx_nav_state;
 static arahin_nav_state_t s_nav_state;
 static arahin_ble_event_t s_tx_event;
@@ -105,6 +116,9 @@ static uint8_t build_board_cap_flags(void)
 #if (BOARD_DISP_BRIGHTNESS_STEPS >= 16)
     flags |= ARAHIN_HW_CAP_SMOOTH_FADE;
 #endif
+    if (map_store_is_ready()) {
+        flags |= ARAHIN_HW_CAP_MAP_STORE;
+    }
     return flags;
 }
 
@@ -155,6 +169,361 @@ static esp_err_t send_control_notify(const uint8_t *payload, size_t len)
     }
 
     return ESP_OK;
+}
+
+static esp_err_t send_map_sync_notify(const uint8_t *buf, size_t len)
+{
+    if (!s_initialized || buf == NULL || len == 0U) {
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    uint16_t conn_handle;
+    bool notify_enabled;
+    uint16_t val_handle;
+
+    taskENTER_CRITICAL(&s_state_mux);
+    conn_handle = s_conn_handle;
+    notify_enabled = s_map_sync_notify_enabled;
+    val_handle = s_map_sync_val_handle;
+    taskEXIT_CRITICAL(&s_state_mux);
+
+    if (conn_handle == BLE_HS_CONN_HANDLE_NONE || !notify_enabled || val_handle == 0U) {
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    struct os_mbuf *om = ble_hs_mbuf_from_flat(buf, (uint16_t)len);
+    if (om == NULL) {
+        return ESP_ERR_NO_MEM;
+    }
+
+    int rc = ble_gatts_notify_custom(conn_handle, val_handle, om);
+    if (rc != 0) {
+        ESP_LOGW(TAG, "MAP_SYNC ble_gatts_notify_custom failed rc=%d", rc);
+        return ESP_FAIL;
+    }
+
+    return ESP_OK;
+}
+
+static inline uint16_t read_u16_le(const uint8_t *p)
+{
+    return (uint16_t)(((uint16_t)p[0]) | ((uint16_t)p[1] << 8));
+}
+
+static inline int32_t read_i32_le(const uint8_t *p)
+{
+    uint32_t u = ((uint32_t)p[0]) |
+                 ((uint32_t)p[1] << 8) |
+                 ((uint32_t)p[2] << 16) |
+                 ((uint32_t)p[3] << 24);
+    return (int32_t)u;
+}
+
+static inline void write_u16_le(uint8_t *p, uint16_t v)
+{
+    p[0] = (uint8_t)(v & 0xFFU);
+    p[1] = (uint8_t)((v >> 8) & 0xFFU);
+}
+
+static inline void write_u32_le(uint8_t *p, uint32_t v)
+{
+    p[0] = (uint8_t)(v & 0xFFU);
+    p[1] = (uint8_t)((v >> 8) & 0xFFU);
+    p[2] = (uint8_t)((v >> 16) & 0xFFU);
+    p[3] = (uint8_t)((v >> 24) & 0xFFU);
+}
+
+static uint8_t map_err_to_status(esp_err_t err)
+{
+    if (err == ESP_OK) {
+        return 0U;
+    }
+    if (err == ESP_ERR_INVALID_ARG || err == ESP_ERR_INVALID_CRC) {
+        return 1U;
+    }
+    if (err == ESP_ERR_INVALID_SIZE) {
+        return 3U;
+    }
+    if (err == ESP_ERR_NOT_SUPPORTED || err == ESP_ERR_INVALID_STATE) {
+        return 4U;
+    }
+    return 2U;
+}
+
+static void send_map_tile_ack(uint8_t status, int32_t tx, int32_t ty)
+{
+    map_store_stats_t stats;
+    map_store_get_stats(&stats);
+
+    uint8_t ack[19];
+    ack[0] = 0x82U;
+    ack[1] = status;
+    write_u32_le(ack + 2, (uint32_t)tx);
+    write_u32_le(ack + 6, (uint32_t)ty);
+    ack[10] = stats.backend;
+    write_u32_le(ack + 11, stats.cached_tiles);
+    write_u32_le(ack + 15, stats.free_kb);
+    (void)send_map_sync_notify(ack, sizeof(ack));
+}
+
+static void send_map_stats(void)
+{
+    map_store_stats_t stats;
+    map_store_get_stats(&stats);
+
+    uint8_t pkt[14];
+    pkt[0] = 0x83U;
+    pkt[1] = stats.backend;
+    write_u32_le(pkt + 2, stats.cached_tiles);
+    write_u32_le(pkt + 6, stats.free_kb);
+    write_u32_le(pkt + 10, stats.total_kb);
+    (void)send_map_sync_notify(pkt, sizeof(pkt));
+}
+
+#ifdef CONFIG_SPIRAM
+static uint8_t *ensure_route_rx_buf(void)
+{
+    if (s_route_rx_buf == NULL) {
+        s_route_rx_buf = (uint8_t *)heap_caps_malloc(
+            AKR_MAX_ROUTE_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (s_route_rx_buf == NULL) {
+            s_route_rx_buf = (uint8_t *)malloc(AKR_MAX_ROUTE_BYTES);
+        }
+    }
+    return s_route_rx_buf;
+}
+#endif
+
+static void send_route_ack(uint8_t status, uint16_t route_id, uint16_t point_count)
+{
+    uint8_t ack[6];
+    ack[0] = 0x84U;
+    ack[1] = status;
+    write_u16_le(ack + 2, route_id);
+    write_u16_le(ack + 4, point_count);
+    (void)send_map_sync_notify(ack, sizeof(ack));
+}
+
+static void post_route_update_event(void)
+{
+    s_tx_event.type = ARAHIN_BLE_EVT_ROUTE_UPDATE;
+    s_tx_event.updated_mask = 0U;
+    post_event_nonblocking(&s_tx_event);
+}
+
+static int handle_map_sync_write(const uint8_t *data, size_t len)
+{
+    if (len == 0U) {
+        return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
+    }
+
+    switch (data[0]) {
+        case 0x01U: { /* QUERY_TILES */
+            if (len < 2U) {
+                return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
+            }
+            uint8_t count = data[1];
+            if (count > 40U) {
+                count = 40U;
+            }
+            if (len < (2U + (size_t)count * 10U)) {
+                return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
+            }
+            uint8_t resp[2U + 6U + 9U];
+            memset(resp, 0, sizeof(resp));
+            resp[0] = 0x81U;
+            resp[1] = count;
+            for (uint8_t i = 0U; i < count; i++) {
+                size_t entry_off = 2U + (size_t)i * 10U;
+                int32_t tx = read_i32_le(data + entry_off);
+                int32_t ty = read_i32_le(data + entry_off + 4U);
+                uint16_t expected_crc = (uint16_t)((uint16_t)data[entry_off + 8U] |
+                                                   ((uint16_t)data[entry_off + 9U] << 8));
+                if (map_store_has_tile_crc(tx, ty, expected_crc)) {
+                    resp[2U + (i >> 3)] |= (uint8_t)(1U << (i & 7U));
+                }
+            }
+            size_t mask_bytes = ((size_t)count + 7U) / 8U;
+            map_store_stats_t stats;
+            map_store_get_stats(&stats);
+            size_t off = 2U + mask_bytes;
+            resp[off++] = stats.backend;
+            write_u32_le(resp + off, stats.cached_tiles);
+            off += 4U;
+            write_u32_le(resp + off, stats.free_kb);
+            off += 4U;
+            (void)send_map_sync_notify(resp, off);
+            return 0;
+        }
+
+        case 0x05U: { /* PUT_TILE_SINGLE */
+            if (len < 11U) {
+                return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
+            }
+            int32_t tx = read_i32_le(data + 1U);
+            int32_t ty = read_i32_le(data + 5U);
+            uint16_t tile_len = read_u16_le(data + 9U);
+            if (tile_len > AKT_MAX_TILE_BYTES || len < (11U + (size_t)tile_len)) {
+                send_map_tile_ack(3U, tx, ty);
+                return 0;
+            }
+            esp_err_t err = map_store_put_tile(tx, ty, data + 11U, tile_len);
+            send_map_tile_ack(map_err_to_status(err), tx, ty);
+            return 0;
+        }
+
+        case 0x02U: { /* PUT_TILE_START */
+            if (len < 11U) {
+                return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
+            }
+            int32_t tx = read_i32_le(data + 1U);
+            int32_t ty = read_i32_le(data + 5U);
+            uint16_t total_len = read_u16_le(data + 9U);
+            if (total_len < AKT_HEADER_BYTES || total_len > AKT_MAX_TILE_BYTES) {
+                s_map_rx_active = false;
+                send_map_tile_ack(3U, tx, ty);
+                return 0;
+            }
+            memset(s_map_rx_buf, 0, total_len);
+            s_map_rx_tx = tx;
+            s_map_rx_ty = ty;
+            s_map_rx_expected_len = total_len;
+            s_map_rx_active = true;
+            return 0;
+        }
+
+        case 0x03U: { /* PUT_TILE_CHUNK */
+            if (len < 3U) {
+                return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
+            }
+            uint16_t offset = read_u16_le(data + 1U);
+            size_t chunk_len = len - 3U;
+            if (s_map_rx_active && ((size_t)offset + chunk_len) <= (size_t)s_map_rx_expected_len) {
+                if (chunk_len > 0U) {
+                    memcpy(s_map_rx_buf + offset, data + 3U, chunk_len);
+                }
+            }
+            return 0;
+        }
+
+        case 0x04U: { /* PUT_TILE_COMMIT */
+            if (len < 9U) {
+                return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
+            }
+            int32_t tx = read_i32_le(data + 1U);
+            int32_t ty = read_i32_le(data + 5U);
+            if (!s_map_rx_active || tx != s_map_rx_tx || ty != s_map_rx_ty) {
+                s_map_rx_active = false;
+                send_map_tile_ack(1U, tx, ty);
+                return 0;
+            }
+            s_map_rx_active = false;
+            esp_err_t err = map_store_put_tile(tx, ty, s_map_rx_buf, s_map_rx_expected_len);
+            send_map_tile_ack(map_err_to_status(err), tx, ty);
+            return 0;
+        }
+
+        case 0x06U: { /* GET_STATS */
+            send_map_stats();
+            return 0;
+        }
+
+        case 0x07U: { /* CLEAR_MAPS */
+            (void)map_store_clear_all();
+            send_map_stats();
+            return 0;
+        }
+
+        case 0x10U: { /* ROUTE_PUT_START */
+            if (len < 5U) {
+                return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
+            }
+            uint16_t route_id = read_u16_le(data + 1U);
+            uint16_t total_len = read_u16_le(data + 3U);
+            if (total_len < AKR_HEADER_BYTES || total_len > AKR_MAX_ROUTE_BYTES) {
+                s_route_rx_active = false;
+                send_route_ack(3U, route_id, 0U);
+                return 0;
+            }
+#ifdef CONFIG_SPIRAM
+            if (ensure_route_rx_buf() == NULL) {
+                s_route_rx_active = false;
+                send_route_ack(3U, route_id, 0U);
+                return 0;
+            }
+#endif
+            memset(s_route_rx_buf, 0, total_len);
+            s_route_rx_id = route_id;
+            s_route_rx_expected_len = total_len;
+            s_route_rx_active = true;
+            return 0;
+        }
+
+        case 0x11U: { /* ROUTE_PUT_CHUNK */
+            if (len < 3U) {
+                return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
+            }
+            uint16_t offset = read_u16_le(data + 1U);
+            size_t chunk_len = len - 3U;
+            if (s_route_rx_active && ((size_t)offset + chunk_len) <= (size_t)s_route_rx_expected_len) {
+                if (chunk_len > 0U) {
+                    memcpy(s_route_rx_buf + offset, data + 3U, chunk_len);
+                }
+            }
+            return 0;
+        }
+
+        case 0x12U: { /* ROUTE_PUT_COMMIT */
+            if (len < 3U) {
+                return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
+            }
+            uint16_t route_id = read_u16_le(data + 1U);
+            if (!s_route_rx_active || route_id != s_route_rx_id) {
+                s_route_rx_active = false;
+                send_route_ack(1U, route_id, 0U);
+                return 0;
+            }
+            s_route_rx_active = false;
+            uint16_t pt_count = 0U;
+            esp_err_t err = route_store_put_akr(route_id, s_route_rx_buf, s_route_rx_expected_len, &pt_count);
+            send_route_ack(map_err_to_status(err), route_id, pt_count);
+            if (err == ESP_OK) {
+                post_route_update_event();
+            }
+            return 0;
+        }
+
+        case 0x13U: { /* ROUTE_PUT_SINGLE */
+            if (len < 5U) {
+                return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
+            }
+            uint16_t route_id = read_u16_le(data + 1U);
+            uint16_t total_len = read_u16_le(data + 3U);
+            if (total_len < AKR_HEADER_BYTES || total_len > AKR_MAX_ROUTE_BYTES ||
+                len < (5U + (size_t)total_len)) {
+                send_route_ack(3U, route_id, 0U);
+                return 0;
+            }
+            uint16_t pt_count = 0U;
+            esp_err_t err = route_store_put_akr(route_id, data + 5U, total_len, &pt_count);
+            send_route_ack(map_err_to_status(err), route_id, pt_count);
+            if (err == ESP_OK) {
+                post_route_update_event();
+            }
+            return 0;
+        }
+
+        case 0x14U: { /* ROUTE_CLEAR */
+            s_route_rx_active = false;
+            route_store_clear();
+            send_route_ack(0U, 0U, 0U);
+            post_route_update_event();
+            return 0;
+        }
+
+        default:
+            return BLE_ATT_ERR_UNLIKELY;
+    }
 }
 
 static int ble_arahin_gatt_access(uint16_t conn_handle, uint16_t attr_handle,
@@ -217,62 +586,10 @@ static int ble_arahin_gatt_access(uint16_t conn_handle, uint16_t attr_handle,
             return 0;
         }
 
-        case ARAHIN_CHR_VECTOR: {
-            if (!arahin_proto_decode_vector(s_rx_buf, copied_len, &s_rx_nav_state.vector)) {
-                return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
-            }
-            taskENTER_CRITICAL(&s_state_mux);
-            s_nav_state.vector = s_rx_nav_state.vector;
-            taskEXIT_CRITICAL(&s_state_mux);
-            s_tx_event.type = ARAHIN_BLE_EVT_NAV_UPDATE;
-            s_tx_event.updated_mask = ARAHIN_UPDATE_VECTOR;
-            post_event_nonblocking(&s_tx_event);
-            return 0;
-        }
-
-        case ARAHIN_CHR_INTERSECTION: {
-            if (!arahin_proto_decode_intersections(s_rx_buf, copied_len, &s_rx_nav_state.intersections)) {
-                return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
-            }
-            taskENTER_CRITICAL(&s_state_mux);
-            s_nav_state.intersections = s_rx_nav_state.intersections;
-            taskEXIT_CRITICAL(&s_state_mux);
-            s_tx_event.type = ARAHIN_BLE_EVT_NAV_UPDATE;
-            s_tx_event.updated_mask = ARAHIN_UPDATE_INTERSECTIONS;
-            post_event_nonblocking(&s_tx_event);
-            return 0;
-        }
-
-        case ARAHIN_CHR_TBT: {
-            if (!arahin_proto_decode_tbt_delta(s_rx_buf, copied_len, &s_rx_nav_state.tbt)) {
-                return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
-            }
-            uint8_t updated_mask = ARAHIN_UPDATE_TBT;
-            if (copied_len == 1U && s_rx_buf[0] == 0x00U) {
-                memset(&s_rx_nav_state.vector, 0, sizeof(s_rx_nav_state.vector));
-                memset(&s_rx_nav_state.intersections, 0, sizeof(s_rx_nav_state.intersections));
-                updated_mask = ARAHIN_UPDATE_VECTOR | ARAHIN_UPDATE_INTERSECTIONS | ARAHIN_UPDATE_TBT;
-                taskENTER_CRITICAL(&s_state_mux);
-                s_nav_state = s_rx_nav_state;
-                taskEXIT_CRITICAL(&s_state_mux);
-            } else {
-                taskENTER_CRITICAL(&s_state_mux);
-                s_nav_state.tbt = s_rx_nav_state.tbt;
-                taskEXIT_CRITICAL(&s_state_mux);
-            }
-            s_tx_event.type = ARAHIN_BLE_EVT_NAV_UPDATE;
-            s_tx_event.updated_mask = updated_mask;
-            post_event_nonblocking(&s_tx_event);
-            return 0;
-        }
-
         case ARAHIN_CHR_CONTROL: {
             arahin_control_cmd_t cmd;
             if (!arahin_proto_decode_control(s_rx_buf, copied_len, &cmd)) {
                 return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
-            }
-            if (cmd.opcode == ARAHIN_CTRL_OP_HUD_VIEW) {
-                arahin_proto_set_vector_compressed((cmd.hud_view.flags & 0x01U) != 0U);
             }
             s_tx_event.type = ARAHIN_BLE_EVT_CONTROL_CMD;
             s_tx_event.updated_mask = 0U;
@@ -292,6 +609,9 @@ static int ble_arahin_gatt_access(uint16_t conn_handle, uint16_t attr_handle,
             return 0;
         }
 
+        case ARAHIN_CHR_MAP_SYNC:
+            return handle_map_sync_write(s_rx_buf, copied_len);
+
         default:
             return BLE_ATT_ERR_UNLIKELY;
     }
@@ -302,24 +622,6 @@ static const struct ble_gatt_chr_def s_gatt_chars[] = {
         .uuid = &s_combined_chr_uuid.u,
         .access_cb = ble_arahin_gatt_access,
         .arg = (void *)(uintptr_t)ARAHIN_CHR_COMBINED,
-        .flags = BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_WRITE_NO_RSP,
-    },
-    {
-        .uuid = &s_vector_chr_uuid.u,
-        .access_cb = ble_arahin_gatt_access,
-        .arg = (void *)(uintptr_t)ARAHIN_CHR_VECTOR,
-        .flags = BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_WRITE_NO_RSP,
-    },
-    {
-        .uuid = &s_intersection_chr_uuid.u,
-        .access_cb = ble_arahin_gatt_access,
-        .arg = (void *)(uintptr_t)ARAHIN_CHR_INTERSECTION,
-        .flags = BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_WRITE_NO_RSP,
-    },
-    {
-        .uuid = &s_tbt_chr_uuid.u,
-        .access_cb = ble_arahin_gatt_access,
-        .arg = (void *)(uintptr_t)ARAHIN_CHR_TBT,
         .flags = BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_WRITE_NO_RSP,
     },
     {
@@ -337,6 +639,14 @@ static const struct ble_gatt_chr_def s_gatt_chars[] = {
         .flags = BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_WRITE_NO_RSP |
                  BLE_GATT_CHR_F_NOTIFY,
         .val_handle = &s_ota_val_handle,
+    },
+    {
+        .uuid = &s_map_sync_chr_uuid.u,
+        .access_cb = ble_arahin_gatt_access,
+        .arg = (void *)(uintptr_t)ARAHIN_CHR_MAP_SYNC,
+        .flags = BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_WRITE_NO_RSP |
+                 BLE_GATT_CHR_F_NOTIFY,
+        .val_handle = &s_map_sync_val_handle,
     },
     { 0 },
 };
@@ -401,11 +711,11 @@ static int ble_arahin_gap_event(struct ble_gap_event *event, void *arg)
                 s_conn_handle = event->connect.conn_handle;
                 s_notify_enabled = false;
                 s_ota_notify_enabled = false;
+                s_map_sync_notify_enabled = false;
                 s_conn_mtu = 23U;
                 memset(&s_nav_state, 0, sizeof(s_nav_state));
                 taskEXIT_CRITICAL(&s_state_mux);
 
-                arahin_proto_set_vector_compressed(false);
                 s_tx_event.type = ARAHIN_BLE_EVT_CONNECTED;
                 s_tx_event.updated_mask = 0U;
                 post_event_nonblocking(&s_tx_event);
@@ -430,15 +740,17 @@ static int ble_arahin_gap_event(struct ble_gap_event *event, void *arg)
 
         case BLE_GAP_EVENT_DISCONNECT:
             memset(&s_rx_nav_state, 0, sizeof(s_rx_nav_state));
+            s_map_rx_active = false;
+            s_route_rx_active = false;
             taskENTER_CRITICAL(&s_state_mux);
             s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
             s_notify_enabled = false;
             s_ota_notify_enabled = false;
+            s_map_sync_notify_enabled = false;
             s_conn_mtu = 23U;
             memset(&s_nav_state, 0, sizeof(s_nav_state));
             taskEXIT_CRITICAL(&s_state_mux);
 
-            arahin_proto_set_vector_compressed(false);
             s_tx_event.type = ARAHIN_BLE_EVT_DISCONNECTED;
             s_tx_event.updated_mask = 0U;
             post_event_nonblocking(&s_tx_event);
@@ -479,6 +791,12 @@ static int ble_arahin_gap_event(struct ble_gap_event *event, void *arg)
                 s_ota_notify_enabled = enabled;
                 taskEXIT_CRITICAL(&s_state_mux);
                 ESP_LOGI(TAG, "OTA notify %s", enabled ? "enabled" : "disabled");
+            } else if (event->subscribe.attr_handle == s_map_sync_val_handle) {
+                bool enabled = (event->subscribe.cur_notify != 0);
+                taskENTER_CRITICAL(&s_state_mux);
+                s_map_sync_notify_enabled = enabled;
+                taskEXIT_CRITICAL(&s_state_mux);
+                ESP_LOGI(TAG, "MAP_SYNC notify %s", enabled ? "enabled" : "disabled");
             }
             return 0;
 
@@ -537,6 +855,9 @@ esp_err_t ble_arahin_init(QueueHandle_t event_queue)
     memset(&s_rx_nav_state, 0, sizeof(s_rx_nav_state));
     memset(&s_nav_state, 0, sizeof(s_nav_state));
     memset(&s_tx_event, 0, sizeof(s_tx_event));
+#ifdef CONFIG_SPIRAM
+    (void)ensure_route_rx_buf();
+#endif
 
     esp_err_t err = nimble_port_init();
     if (err != ESP_OK) {
@@ -593,11 +914,6 @@ void ble_arahin_get_latest_nav(arahin_nav_state_t *out)
     taskENTER_CRITICAL(&s_state_mux);
     *out = s_nav_state;
     taskEXIT_CRITICAL(&s_state_mux);
-}
-
-void ble_arahin_set_vector_compressed(bool compressed)
-{
-    arahin_proto_set_vector_compressed(compressed);
 }
 
 esp_err_t ble_arahin_send_signal(uint8_t signal, uint16_t p1, uint16_t p2)

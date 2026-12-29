@@ -60,6 +60,16 @@ extern "C" {
 #define BOARD_HAS_BATTERY_ADC           0
 #define BOARD_HAS_CHARGE_DETECT         0
 
+// MicroSD (1-bit SDMMC) & Map Store
+#define BOARD_HAS_SDCARD                1
+#define BOARD_SD_BUS_SDMMC              1
+#define BOARD_SDMMC_CMD_PIN             1
+#define BOARD_SDMMC_CLK_PIN             2
+#define BOARD_SDMMC_D0_PIN              3
+#define BOARD_HAS_FLASH_STORAGE         1
+#define BOARD_MAP_MAX_SEGMENTS          400
+#define BOARD_ROUTE_MAX_POINTS          2048
+
 // Pins whose output/wake configuration must remain untouched during light sleep
 #define BOARD_LIGHT_SLEEP_KEEP_PINS { \
     BOARD_DISP_CS_PIN,                \

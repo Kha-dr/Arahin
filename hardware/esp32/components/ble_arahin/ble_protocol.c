@@ -29,81 +29,6 @@ static const arahin_prefix_entry_t *find_prefix_token(uint8_t token)
     return NULL;
 }
 
-static uint8_t clamp_u8_from_i32(int32_t v)
-{
-    if (v < 0) {
-        return 0U;
-    }
-    if (v > 255) {
-        return 255U;
-    }
-    return (uint8_t)v;
-}
-
-static bool s_vector_compressed = false;
-
-void arahin_proto_set_vector_compressed(bool compressed)
-{
-    s_vector_compressed = compressed;
-}
-
-bool arahin_proto_decode_vector(const uint8_t *data, size_t len, arahin_vector_state_t *out)
-{
-    if (out == NULL || (data == NULL && len > 0U)) {
-        return false;
-    }
-
-    if (len == 0U) {
-        out->count = 0U;
-        return true;
-    }
-
-    if (len < 2U) {
-        return false;
-    }
-
-    if (!s_vector_compressed) {
-        /* Raw absolute [x0, y0, x1, y1, ...] coordinate pairs (ignore trailing odd byte) */
-        size_t point_count = len / 2U;
-        if (point_count > ARAHIN_MAX_VECTOR_POINTS) {
-            point_count = ARAHIN_MAX_VECTOR_POINTS;
-        }
-        for (size_t i = 0U; i < point_count; i++) {
-            out->points[i].x = data[i * 2U];
-            out->points[i].y = data[i * 2U + 1U];
-        }
-        out->count = (uint8_t)point_count;
-        return true;
-    }
-
-    /* 4-bit nibble relative delta encoding (2B anchor + 1B/point, bleCompression == true) */
-    size_t point_count = 1U + (len - 2U);
-    if (point_count > ARAHIN_MAX_VECTOR_POINTS) {
-        point_count = ARAHIN_MAX_VECTOR_POINTS;
-    }
-
-    int32_t cur_x = (int32_t)data[0];
-    int32_t cur_y = (int32_t)data[1];
-
-    out->points[0].x = (uint8_t)cur_x;
-    out->points[0].y = (uint8_t)cur_y;
-
-    for (size_t i = 1U; i < point_count; i++) {
-        uint8_t b = data[1U + i];
-        int32_t dx = (int32_t)((b >> 4) & 0x0FU) - 8;
-        int32_t dy = (int32_t)(b & 0x0FU) - 8;
-
-        cur_x = (int32_t)clamp_u8_from_i32(cur_x + dx);
-        cur_y = (int32_t)clamp_u8_from_i32(cur_y + dy);
-
-        out->points[i].x = (uint8_t)cur_x;
-        out->points[i].y = (uint8_t)cur_y;
-    }
-
-    out->count = (uint8_t)point_count;
-    return true;
-}
-
 bool arahin_proto_decode_intersections(const uint8_t *data, size_t len, arahin_intersection_state_t *out)
 {
     if (out == NULL || (data == NULL && len > 0U)) {
@@ -257,67 +182,53 @@ bool arahin_proto_decode_tbt_delta(const uint8_t *data, size_t len, arahin_tbt_s
 
 bool arahin_proto_decode_combined(const uint8_t *data, size_t len, arahin_nav_state_t *nav_state, uint8_t *out_updated_mask)
 {
-    if (data == NULL || nav_state == NULL || len < 3U) {
+    if (data == NULL || nav_state == NULL || len < 2U) {
         return false;
     }
 
-    uint8_t len_a = data[0];
-    uint8_t len_b = data[1];
-    uint8_t len_c = data[2];
+    uint8_t len_b = data[0];
+    uint8_t len_c = data[1];
 
-    size_t expected_min = 3U + (size_t)len_a + (size_t)len_b + (size_t)len_c;
-    if (len < expected_min) {
+    if ((2U + (size_t)len_b + (size_t)len_c) != len) {
         return false;
     }
 
-    const uint8_t *sec_a = data + 3U;
-    const uint8_t *sec_b = sec_a + len_a;
+    const uint8_t *sec_b = data + 2U;
     const uint8_t *sec_c = sec_b + len_b;
 
     /* Validate all present sections before mutating nav_state */
-    arahin_vector_state_t tmp_vec;
     arahin_intersection_state_t tmp_int;
     arahin_tbt_state_t tmp_tbt = nav_state->tbt;
 
     uint8_t updated = 0U;
 
-    const bool is_route_clear = (len_a == 0U && len_b == 0U &&
-                                 ((len_c == 1U && sec_c[0] == 0x00U) || len_c == 0U));
+    const bool is_route_clear = (len_b == 0U &&
+                                 (len_c == 0U || (len_c == 1U && sec_c[0] == 0x00U)));
 
-    if (len_a > 0U) {
-        if (!arahin_proto_decode_vector(sec_a, len_a, &tmp_vec)) {
-            return false;
-        }
-        updated |= ARAHIN_UPDATE_VECTOR;
-    } else if (is_route_clear) {
-        memset(&tmp_vec, 0, sizeof(tmp_vec));
-        updated |= ARAHIN_UPDATE_VECTOR;
-    }
-
-    if (len_b > 0U) {
-        if (!arahin_proto_decode_intersections(sec_b, len_b, &tmp_int)) {
-            return false;
-        }
-        updated |= ARAHIN_UPDATE_INTERSECTIONS;
-    } else if (len_a > 0U || is_route_clear) {
-        /* Active road frame with 0 branches, or explicit route clear, clears prior branches */
+    if (is_route_clear) {
         memset(&tmp_int, 0, sizeof(tmp_int));
-        updated |= ARAHIN_UPDATE_INTERSECTIONS;
-    }
-
-    if (len_c > 0U) {
-        if (!arahin_proto_decode_tbt_delta(sec_c, len_c, &tmp_tbt)) {
-            return false;
-        }
-        updated |= ARAHIN_UPDATE_TBT;
-    } else if (is_route_clear) {
         memset(&tmp_tbt, 0, sizeof(tmp_tbt));
-        updated |= ARAHIN_UPDATE_TBT;
+        updated = ARAHIN_UPDATE_INTERSECTIONS | ARAHIN_UPDATE_TBT;
+    } else {
+        if (len_b > 0U) {
+            if (!arahin_proto_decode_intersections(sec_b, len_b, &tmp_int)) {
+                return false;
+            }
+            updated |= ARAHIN_UPDATE_INTERSECTIONS;
+        } else if (nav_state->intersections.count > 0U) {
+            /* Clear stale branches when a non-empty frame omits section B */
+            memset(&tmp_int, 0, sizeof(tmp_int));
+            updated |= ARAHIN_UPDATE_INTERSECTIONS;
+        }
+
+        if (len_c > 0U) {
+            if (!arahin_proto_decode_tbt_delta(sec_c, len_c, &tmp_tbt)) {
+                return false;
+            }
+            updated |= ARAHIN_UPDATE_TBT;
+        }
     }
 
-    if (updated & ARAHIN_UPDATE_VECTOR) {
-        nav_state->vector = tmp_vec;
-    }
     if (updated & ARAHIN_UPDATE_INTERSECTIONS) {
         nav_state->intersections = tmp_int;
     }
@@ -446,6 +357,28 @@ bool arahin_proto_decode_control(const uint8_t *data, size_t len, arahin_control
                 }
             }
             return true;
+
+        case ARAHIN_CTRL_OP_MAP_POSE: {
+            if (len < 15U) {
+                return false;
+            }
+            uint32_t raw_lat = ((uint32_t)data[2]) |
+                               ((uint32_t)data[3] << 8) |
+                               ((uint32_t)data[4] << 16) |
+                               ((uint32_t)data[5] << 24);
+            uint32_t raw_lng = ((uint32_t)data[6]) |
+                               ((uint32_t)data[7] << 8) |
+                               ((uint32_t)data[8] << 16) |
+                               ((uint32_t)data[9] << 24);
+            uint16_t raw_hdg = (uint16_t)(((uint16_t)data[10]) | ((uint16_t)data[11] << 8));
+            uint16_t raw_scale = (uint16_t)(((uint16_t)data[12]) | ((uint16_t)data[13] << 8));
+            out_cmd->map_pose.lat_e7 = (int32_t)raw_lat;
+            out_cmd->map_pose.lng_e7 = (int32_t)raw_lng;
+            out_cmd->map_pose.heading_deg = (uint16_t)(raw_hdg % 360U);
+            out_cmd->map_pose.scale_px_per_100m = (raw_scale < 10U) ? 10U : raw_scale;
+            out_cmd->map_pose.flags = data[14];
+            return true;
+        }
 
         default:
             return false;

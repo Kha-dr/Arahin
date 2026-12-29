@@ -10,6 +10,7 @@ idf_component_register(
         display_hal
         input_hal
         ble_arahin
+        map_store
         hud_ui
         ota_mgr
         app_update
