@@ -32,6 +32,41 @@ describe('Kilas Arahin Global Signal Protocol & Scale-Aware Look-Ahead Tests', (
     assert.equal(event.signal, KilasSignal.RECENTER_GPS);
   });
 
+  test('should decode SWITCH_DASHBOARD and PREV_SCREEN carousel signals', () => {
+    const swRaw = new Uint8Array([0xBB, 0x03, 0x00, 0x00, 0x00, 0x00]);
+    const swEvent = BlePacketProtocol.decodeSignalPacket(swRaw);
+    assert.ok(swEvent);
+    assert.equal(swEvent.signal, KilasSignal.SWITCH_DASHBOARD);
+
+    const prevRaw = new Uint8Array([0xBB, 0x04, 0x00, 0x00, 0x00, 0x00]);
+    const prevEvent = BlePacketProtocol.decodeSignalPacket(prevRaw);
+    assert.ok(prevEvent);
+    assert.equal(prevEvent.signal, KilasSignal.PREV_SCREEN);
+  });
+
+  test('should decode SELECT_OPTION, NEXT_OPTION, PREV_OPTION, and TOGGLE_REC signals', () => {
+    const selRaw = new Uint8Array([0xBB, 0x07, 0x00, 0x00, 0x00, 0x00]);
+    const selEvent = BlePacketProtocol.decodeSignalPacket(selRaw);
+    assert.ok(selEvent);
+    assert.equal(selEvent.signal, KilasSignal.SELECT_OPTION);
+
+    const recRaw = new Uint8Array([0xBB, 0x0A, 0x00, 0x01, 0x00, 0x00]);
+    const recEvent = BlePacketProtocol.decodeSignalPacket(recRaw);
+    assert.ok(recEvent);
+    assert.equal(recEvent.signal, KilasSignal.TOGGLE_REC);
+    assert.equal(recEvent.param1, 1);
+
+    const nextRaw = new Uint8Array([0xBB, 0x0B, 0x00, 0x00, 0x00, 0x00]);
+    const nextEvent = BlePacketProtocol.decodeSignalPacket(nextRaw);
+    assert.ok(nextEvent);
+    assert.equal(nextEvent.signal, KilasSignal.NEXT_OPTION);
+
+    const prevOptRaw = new Uint8Array([0xBB, 0x0C, 0x00, 0x00, 0x00, 0x00]);
+    const prevOptEvent = BlePacketProtocol.decodeSignalPacket(prevOptRaw);
+    assert.ok(prevOptEvent);
+    assert.equal(prevOptEvent.signal, KilasSignal.PREV_OPTION);
+  });
+
   test('should decode LOOK_AHEAD_FORWARD and LOOK_AHEAD_BACK signals', () => {
     const forward = new Uint8Array([0xBB, 0x05, 0x00, 0x1E, 0x00, 0x00]); // +30m
     const fEvent = BlePacketProtocol.decodeSignalPacket(forward);

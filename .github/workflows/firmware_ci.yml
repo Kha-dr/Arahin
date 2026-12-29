@@ -1,0 +1,155 @@
+name: Firmware Builder
+
+on:
+  push:
+    branches:
+      - main
+      - development
+    paths:
+      - "hardware/esp32/**"
+      - ".github/workflows/firmware_ci.yml"
+    tags:
+      - "v*"
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "hardware/esp32/**"
+      - ".github/workflows/firmware_ci.yml"
+  workflow_dispatch:
+    inputs:
+      board_id:
+        description: "Board ID to build"
+        required: true
+        default: "waveshare_s3_amoled_175"
+        type: string
+      flash_size:
+        description: "Flash size (4MB, 8MB, 16MB, 32MB)"
+        required: true
+        default: "16MB"
+        type: string
+      extra_idf_args:
+        description: "Extra IDF Build Args / Compiler Macros"
+        required: true
+        default: "-DBOARD_PROFILE=waveshare_s3_amoled_175"
+        type: string
+      output_bin:
+        description: "Output Factory Binary Name"
+        required: true
+        default: "arahin_waveshare_s3_amoled_175.bin"
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  prepare-matrix:
+    name: Generate Board Target
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.set-matrix.outputs.matrix }}
+    env:
+      EVENT_NAME: ${{ github.event_name }}
+      GITHUB_REF: ${{ github.ref }}
+      INPUT_BOARD_ID: ${{ inputs.board_id }}
+      INPUT_FLASH_SIZE: ${{ inputs.flash_size }}
+      INPUT_EXTRA_ARGS: ${{ inputs.extra_idf_args }}
+      INPUT_OUTPUT_BIN: ${{ inputs.output_bin }}
+    steps:
+      - name: Checkout repository
+        if: github.event_name != 'workflow_dispatch'
+        uses: actions/checkout@v4
+
+      - name: Parse boards.json
+        id: set-matrix
+        run: |
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            MATRIX_JSON=$(jq -nc --arg id "$INPUT_BOARD_ID" --arg fsize "$INPUT_FLASH_SIZE" --arg args "$INPUT_EXTRA_ARGS" --arg bin "$INPUT_OUTPUT_BIN" '[{id: $id, chip: "esp32s3", flash_size: $fsize, output_bin: $bin, extra_args: $args}]')
+          elif [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            MATRIX_JSON=$(jq -c '[.boards[] | {id: .id, name: .name, chip: .chip, flash_size: .flash_size, output_bin: .output_bin, extra_args: (.extra_idf_args // ("-DBOARD_PROFILE=" + .id))}]' hardware/esp32/boards/boards.json)
+          else
+            MATRIX_JSON=$(jq -c '[.boards[] | select(.id == "waveshare_s3_amoled_175") | {id: .id, name: .name, chip: .chip, flash_size: .flash_size, output_bin: .output_bin, extra_args: (.extra_idf_args // ("-DBOARD_PROFILE=" + .id))}]' hardware/esp32/boards/boards.json)
+          fi
+          echo "matrix={\"board\":$MATRIX_JSON}" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build & Package Firmware (${{ matrix.board.id }})
+    needs: prepare-matrix
+    runs-on: ubuntu-latest
+    container:
+      image: espressif/idf:v5.3.1
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix: ${{ fromJson(needs.prepare-matrix.outputs.matrix) }}
+    env:
+      BOARD_ID: ${{ matrix.board.id }}
+      CHIP_TARGET: ${{ matrix.board.chip || 'esp32s3' }}
+      FLASH_SIZE: ${{ inputs.flash_size || matrix.board.flash_size || '16MB' }}
+      EXTRA_IDF_ARGS: ${{ inputs.extra_idf_args || matrix.board.extra_args }}
+      FACTORY_BIN: ${{ inputs.output_bin || matrix.board.output_bin }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set Git Safe Directory
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - name: Resolve Version and Binary Names
+        id: resolve-bin
+        working-directory: hardware/esp32
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            VERSION="${GITHUB_REF_NAME}"
+          else
+            VERSION="$(git describe --tags --always --dirty 2>/dev/null || echo "${GITHUB_SHA::7}")"
+          fi
+          BASE_BIN="${FACTORY_BIN}"
+          if [[ "${BASE_BIN}" == *.bin ]]; then
+            TARGET_BIN="${BASE_BIN%.bin}_${VERSION}.bin"
+          else
+            TARGET_BIN="${BASE_BIN}_${VERSION}.bin"
+          fi
+          OTA_BIN="arahin_${BOARD_ID}_ota.bin"
+          echo "target_bin=${TARGET_BIN}" >> "$GITHUB_OUTPUT"
+          echo "ota_bin=${OTA_BIN}" >> "$GITHUB_OUTPUT"
+          echo "TARGET_BIN=${TARGET_BIN}" >> "$GITHUB_ENV"
+          echo "OTA_BIN=${OTA_BIN}" >> "$GITHUB_ENV"
+
+      - name: Build & Package Firmware (USB 0x0 + BLE OTA)
+        working-directory: hardware/esp32
+        run: |
+          if [ -f "$IDF_PATH/export.sh" ]; then
+            . "$IDF_PATH/export.sh"
+          fi
+          python3 package_firmware.py \
+            --build \
+            --board "${BOARD_ID}" \
+            --chip "${CHIP_TARGET}" \
+            --flash-size "${FLASH_SIZE}" \
+            -o "${TARGET_BIN}"
+
+      - name: Upload Build Artifacts
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: arahin-firmware-${{ matrix.board.id }}
+          path: |
+            hardware/esp32/build/${{ steps.resolve-bin.outputs.target_bin }}
+            hardware/esp32/build/${{ steps.resolve-bin.outputs.ota_bin }}
+            hardware/esp32/build/ota_manifest.json
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            hardware/esp32/build/${{ steps.resolve-bin.outputs.target_bin }}
+            hardware/esp32/build/${{ steps.resolve-bin.outputs.ota_bin }}
+            hardware/esp32/build/ota_manifest.json
+          generate_release_notes: true

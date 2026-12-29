@@ -1,6 +1,9 @@
-import type { LatLng, ManeuverType, TbtGuidanceState } from './types';
+import type { BoardCapabilities, LatLng, ManeuverType, TbtGuidanceState } from './types';
 import { GeoMath } from './GeoMath';
 import { NAVIGATION_CONFIG } from '../config/navigationConfig';
+
+const TEXT_ENCODER = new TextEncoder();
+const TEXT_DECODER = new TextDecoder();
 
 export const MANEUVER_OPCODES: Record<ManeuverType, number> = {
   STRAIGHT: 0x01,
@@ -83,8 +86,7 @@ export class BlePacketProtocol {
     for (const { prefix, token } of PREFIX_TOKENS) {
       if (cleanName.startsWith(prefix)) {
         const remaining = cleanName.slice(prefix.length);
-        const encoder = new TextEncoder();
-        const remBytes = encoder.encode(remaining);
+        const remBytes = TEXT_ENCODER.encode(remaining);
         const tokenized = new Uint8Array(1 + remBytes.length);
         tokenized[0] = token;
         tokenized.set(remBytes, 1);
@@ -92,8 +94,7 @@ export class BlePacketProtocol {
       }
     }
 
-    const encoder = new TextEncoder();
-    return encoder.encode(cleanName);
+    return TEXT_ENCODER.encode(cleanName);
   }
 
   /**
@@ -104,11 +105,9 @@ export class BlePacketProtocol {
     const first = bytes[0];
     const match = PREFIX_TOKENS.find(p => p.token === first);
     if (match) {
-      const decoder = new TextDecoder();
-      return match.prefix + decoder.decode(bytes.slice(1));
+      return match.prefix + TEXT_DECODER.decode(bytes.slice(1));
     }
-    const decoder = new TextDecoder();
-    return decoder.decode(bytes);
+    return TEXT_DECODER.decode(bytes);
   }
 
   /**
@@ -126,30 +125,44 @@ export class BlePacketProtocol {
       return new Uint8Array(coords);
     }
 
-    // 2 bytes for Point 0 + 1 byte for each subsequent point
-    const compressed = new Uint8Array(2 + (pointCount - 1));
-    compressed[0] = coords[0];
-    compressed[1] = coords[1];
+    // 2 bytes for Point 0 + 1 byte per delta step (subdivide segments > [-8..+7] to preserve sharp 90° turns)
+    const MAX_POINTS = 128;
+    const out: number[] = [coords[0], coords[1]];
 
     let prevX = coords[0];
     let prevY = coords[1];
 
-    for (let i = 1; i < pointCount; i++) {
+    for (let i = 1; i < pointCount && (out.length - 1) < MAX_POINTS; i++) {
       const currX = coords[i * 2];
       const currY = coords[i * 2 + 1];
 
-      // Calculate delta and clamp to signed 4-bit range [-8..+7]
-      const dx = Math.min(7, Math.max(-8, currX - prevX));
-      const dy = Math.min(7, Math.max(-8, currY - prevY));
+      const totalDx = currX - prevX;
+      const totalDy = currY - prevY;
 
-      const nibbleByte = (((dx + 8) & 0x0F) << 4) | ((dy + 8) & 0x0F);
-      compressed[1 + i] = nibbleByte;
+      if (totalDx >= -8 && totalDx <= 7 && totalDy >= -8 && totalDy <= 7) {
+        out.push((((totalDx + 8) & 0x0F) << 4) | ((totalDy + 8) & 0x0F));
+        prevX += totalDx;
+        prevY += totalDy;
+      } else {
+        const stepsX = totalDx < 0 ? Math.ceil(-totalDx / 8) : Math.ceil(totalDx / 7);
+        const stepsY = totalDy < 0 ? Math.ceil(-totalDy / 8) : Math.ceil(totalDy / 7);
+        const steps = Math.max(stepsX, stepsY, 1);
+        const startX = prevX;
+        const startY = prevY;
 
-      prevX = currX;
-      prevY = currY;
+        for (let s = 1; s <= steps && (out.length - 1) < MAX_POINTS; s++) {
+          const targetX = s === steps ? currX : Math.round(startX + (totalDx * s) / steps);
+          const targetY = s === steps ? currY : Math.round(startY + (totalDy * s) / steps);
+          const dx = Math.min(7, Math.max(-8, targetX - prevX));
+          const dy = Math.min(7, Math.max(-8, targetY - prevY));
+          out.push((((dx + 8) & 0x0F) << 4) | ((dy + 8) & 0x0F));
+          prevX += dx;
+          prevY += dy;
+        }
+      }
     }
 
-    return compressed;
+    return new Uint8Array(out);
   }
 
   /**
@@ -213,7 +226,8 @@ export class BlePacketProtocol {
     current: TbtGuidanceState | null,
     previous: CachedTbtState | null,
     forceFullSync: boolean = false,
-    useUltraCompression: boolean = false
+    useUltraCompression: boolean = false,
+    alwaysIncludeOpcode: boolean = false
   ): DeltaPacketResult {
     if (!current || !current.currentStep) {
       if (previous !== null) {
@@ -291,6 +305,11 @@ export class BlePacketProtocol {
       };
     }
 
+    if (alwaysIncludeOpcode && !(flags & TBT_DELTA_FLAGS.HAS_OPCODE)) {
+      flags |= TBT_DELTA_FLAGS.HAS_OPCODE;
+      changedFields.push('OPCODE');
+    }
+
     // Ultra Compression: 1-byte distance when distance <= 255m
     const is8BitDist = useUltraCompression && (flags & TBT_DELTA_FLAGS.HAS_DISTANCE) && distanceMeters <= 255;
     if (is8BitDist) {
@@ -299,7 +318,7 @@ export class BlePacketProtocol {
 
     // Ultra Compression: Tokenize road name prefix
     const roadNameBytes = (flags & TBT_DELTA_FLAGS.HAS_ROAD_NAME)
-      ? (useUltraCompression ? this.tokenizeRoadName(cleanRoadName) : new TextEncoder().encode(cleanRoadName))
+      ? (useUltraCompression ? this.tokenizeRoadName(cleanRoadName) : TEXT_ENCODER.encode(cleanRoadName))
       : new Uint8Array(0);
 
     // Calculate dynamic buffer size
@@ -367,8 +386,7 @@ export class BlePacketProtocol {
     }
 
     const cleanRoadName = this.getCleanRoadName(state.currentStep.streetName);
-    const encoder = new TextEncoder();
-    const roadNameBytes = encoder.encode(cleanRoadName);
+    const roadNameBytes = TEXT_ENCODER.encode(cleanRoadName);
 
     const packet = new Uint8Array(5 + roadNameBytes.length);
     packet[0] = maneuverOpcode;
@@ -462,6 +480,85 @@ export class BlePacketProtocol {
   }
 
   /**
+   * Encodes HUD View & Perspective settings (Opcode 0x06 on Control Characteristic).
+   * Format: [0xFF, 0x06, riderY240 (60..200), arrowSizePx (6..28), flags, heading_H, heading_L, tiltDeg (0..65)]
+   */
+  static encodeControlHudView(params: {
+    riderY240: number;
+    arrowSizePx: number;
+    bleCompression: boolean;
+    showTurnByTurn: boolean;
+    showGhostRoads: boolean;
+    is3D: boolean;
+    headingDeg: number;
+    ghostRoadStyle?: 'solid' | 'outline' | 'dashed';
+    displayRotation?: 0 | 90 | 180 | 270;
+    tiltAngle?: number;
+  }): Uint8Array {
+    const riderY = Math.min(200, Math.max(60, Math.round(params.riderY240)));
+    const arrowSize = Math.min(28, Math.max(6, Math.round(params.arrowSizePx)));
+    const ghostStyleBits =
+      params.ghostRoadStyle === 'outline' ? 1 :
+      params.ghostRoadStyle === 'dashed' ? 2 : 0;
+    const rotBits = ((Math.round((params.displayRotation || 0) / 90)) & 0x03);
+    const flags =
+      (params.bleCompression ? 1 : 0) |
+      (params.showTurnByTurn ? 2 : 0) |
+      (params.showGhostRoads ? 4 : 0) |
+      (params.is3D ? 8 : 0) |
+      ((ghostStyleBits & 0x03) << 4) |
+      (rotBits << 6);
+    const heading = ((Math.round(params.headingDeg) % 360) + 360) % 360;
+    const tiltByte = params.is3D ? Math.min(65, Math.max(0, Math.round(params.tiltAngle ?? 45))) : 0;
+
+    return new Uint8Array([
+      0xFF,
+      0x06,
+      riderY,
+      arrowSize,
+      flags,
+      (heading >> 8) & 0xFF,
+      heading & 0xFF,
+      tiltByte
+    ]);
+  }
+
+  /**
+   * Encodes Dashboard & Navigation Mode State + Destination Compass Vector (Opcode 0x07).
+   * Format: [0xFF, 0x07, dashCode, navCode, brg_H, brg_L, dist_H, dist_L, (optional) nameLen, ...nameUtf8]
+   */
+  static encodeControlModeState(params: {
+    dashboardMode?: 'hud' | 'bike_computer' | 'options';
+    navigationMode?: 'route' | 'compass';
+    destBearingDeg?: number;
+    destDistMeters?: number;
+    destName?: string;
+  }): Uint8Array {
+    const dashCode = params.dashboardMode === 'bike_computer' ? 1 : params.dashboardMode === 'options' ? 2 : 0;
+    const navCode = params.navigationMode === 'compass' ? 1 : 0;
+    const brg = ((Math.round(params.destBearingDeg || 0) % 360) + 360) % 360;
+    const dist = Math.min(65535, Math.max(0, Math.round(params.destDistMeters || 0)));
+    const rawName = (params.destName || '').trim();
+    const encodedName = rawName ? TEXT_ENCODER.encode(rawName).slice(0, 47) : null;
+
+    const totalLen = encodedName && encodedName.length > 0 ? 9 + encodedName.length : 8;
+    const out = new Uint8Array(totalLen);
+    out[0] = 0xFF;
+    out[1] = 0x07;
+    out[2] = dashCode;
+    out[3] = navCode;
+    out[4] = (brg >> 8) & 0xFF;
+    out[5] = brg & 0xFF;
+    out[6] = (dist >> 8) & 0xFF;
+    out[7] = dist & 0xFF;
+    if (encodedName && encodedName.length > 0) {
+      out[8] = encodedName.length;
+      out.set(encodedName, 9);
+    }
+    return out;
+  }
+
+  /**
    * Encodes Screen Geometry (Opcode 0x04) to dynamically configure ESP32 HUD clipping and bezel.
    * Format: [0xFF, 0x04, Shape (0=Circle, 1=Cube), Width_H, Width_L, Height_H, Height_L, Diameter_H, Diameter_L]
    */
@@ -490,7 +587,7 @@ export class BlePacketProtocol {
   }
 
   /**
-   * Decodes incoming Hardware Descriptor Packet [0xAA, TypeByte, Width_H, Width_L, Height_H, Height_L, (Opt) ProtoVer, FwMajor, FwMinor, FwPatch]
+   * Decodes incoming Hardware Descriptor Packet [0xAA, TypeByte, Width_H, Width_L, Height_H, Height_L, (Opt) ProtoVer, FwMajor, FwMinor, FwPatch, (Opt) CapFlags]
    */
   static decodeHardwareDescriptor(bytes: Uint8Array): HardwareDisplayDescriptor | null {
     if (!bytes || bytes.length < 2 || bytes[0] !== 0xAA) {
@@ -508,17 +605,29 @@ export class BlePacketProtocol {
       firmwareVersion = `${bytes[7]}.${bytes[8]}.${bytes[9]}`;
     }
 
+    const capFlags = bytes.length >= 11 ? bytes[10] : undefined;
+    const capabilities: BoardCapabilities | undefined =
+      capFlags !== undefined
+        ? {
+            supportsColorTheme: (capFlags & 0x01) !== 0,
+            supportsBrightness: (capFlags & 0x02) !== 0,
+            supportsRotation: (capFlags & 0x04) !== 0
+          }
+        : undefined;
+
     const transmittedWidth = bytes.length >= 6 ? ((bytes[2] << 8) | bytes[3]) : 0;
     const transmittedHeight = bytes.length >= 6 ? ((bytes[4] << 8) | bytes[5]) : 0;
 
     if (known) {
       return {
         ...known,
+        hardwareTypeId: typeCode,
         width: transmittedWidth > 0 ? transmittedWidth : known.width,
         height: transmittedHeight > 0 ? transmittedHeight : known.height,
         protocolVersion,
         firmwareVersion,
-        isCompatible: true
+        isCompatible: true,
+        ...(capFlags !== undefined ? { capFlags, capabilities } : {})
       };
     }
 
@@ -527,6 +636,7 @@ export class BlePacketProtocol {
       const height = (bytes[4] << 8) | bytes[5];
       return {
         displayType: 'CUSTOM',
+        hardwareTypeId: typeCode,
         shape: width === height ? 'circle' : 'cube',
         width,
         height,
@@ -535,7 +645,8 @@ export class BlePacketProtocol {
         hasTouch: false,
         protocolVersion,
         firmwareVersion,
-        isCompatible: true
+        isCompatible: true,
+        ...(capFlags !== undefined ? { capFlags, capabilities } : {})
       };
     }
 
@@ -595,6 +706,557 @@ export class BlePacketProtocol {
   static encodeTouchEvent(gesture: KilasSignal, x: number = 0, y: number = 0): Uint8Array {
     return BlePacketProtocol.encodeSignalPacket(gesture, x, y);
   }
+
+  /**
+   * Encodes periodic live Telemetry & Battery synchronization packet (Opcode 0x05 on Control Characteristic).
+   * Format: [0xFF, 0x05, PhoneBat, HudBat, Spd_H, Spd_L, Dist_B3..B0, Time_B3..B0, Accu_H, Accu_L, Hr, Min]
+   */
+  static encodeTelemetrySync(data: TelemetrySyncData): Uint8Array {
+    const packet = new Uint8Array(18);
+    packet[0] = 0xFF;
+    packet[1] = 0x05;
+    packet[2] = Math.min(100, Math.max(0, Math.round(data.phoneBattery)));
+    packet[3] = Math.min(100, Math.max(0, Math.round(data.hudBattery ?? 100)));
+
+    const spdX10 = Math.min(65535, Math.max(0, Math.round(data.speedKmh * 10)));
+    packet[4] = (spdX10 >> 8) & 0xFF;
+    packet[5] = spdX10 & 0xFF;
+
+    const dist = Math.min(0xFFFFFFFF, Math.max(0, Math.round(data.tripDistMeters)));
+    packet[6] = (dist >> 24) & 0xFF;
+    packet[7] = (dist >> 16) & 0xFF;
+    packet[8] = (dist >> 8) & 0xFF;
+    packet[9] = dist & 0xFF;
+
+    const elapsed = Math.min(0xFFFFFFFF, Math.max(0, Math.round(data.elapsedSeconds)));
+    packet[10] = (elapsed >> 24) & 0xFF;
+    packet[11] = (elapsed >> 16) & 0xFF;
+    packet[12] = (elapsed >> 8) & 0xFF;
+    packet[13] = elapsed & 0xFF;
+
+    const accuX10 = Math.min(65535, Math.max(0, Math.round((data.accuVolts ?? 0) * 10)));
+    packet[14] = (accuX10 >> 8) & 0xFF;
+    packet[15] = accuX10 & 0xFF;
+
+    const d = new Date();
+    packet[16] = data.clockHour !== undefined ? data.clockHour : d.getHours();
+    packet[17] = data.clockMinute !== undefined ? data.clockMinute : d.getMinutes();
+
+    return packet;
+  }
+
+  /**
+   * Decodes live Telemetry & Battery synchronization packet (Opcode 0x05).
+   */
+  static decodeTelemetrySync(bytes: Uint8Array): TelemetrySyncData | null {
+    if (!bytes || bytes.length < 16 || bytes[0] !== 0xFF || bytes[1] !== 0x05) {
+      return null;
+    }
+
+    const phoneBattery = bytes[2];
+    const hudBattery = bytes[3];
+    const speedKmh = ((bytes[4] << 8) | bytes[5]) / 10;
+    const tripDistMeters = ((bytes[6] << 24) | (bytes[7] << 16) | (bytes[8] << 8) | bytes[9]) >>> 0;
+    const elapsedSeconds = ((bytes[10] << 24) | (bytes[11] << 16) | (bytes[12] << 8) | bytes[13]) >>> 0;
+    const accuVolts = ((bytes[14] << 8) | bytes[15]) / 10;
+    const clockHour = bytes.length >= 18 ? bytes[16] : undefined;
+    const clockMinute = bytes.length >= 18 ? bytes[17] : undefined;
+
+    return {
+      phoneBattery,
+      hudBattery,
+      speedKmh,
+      tripDistMeters,
+      elapsedSeconds,
+      accuVolts: accuVolts > 0 ? accuVolts : undefined,
+      clockHour,
+      clockMinute
+    };
+  }
+
+  /**
+   * Encodes Track Upload Header packet (Opcode 0xFD 0x01) for standalone GPX storage in ESP32 Flash.
+   */
+  static encodeTrackUploadHeader(
+    routeId: number,
+    name: string,
+    totalDistanceMeters: number,
+    pointCount: number
+  ): Uint8Array {
+    const cleanName = name.slice(0, 31);
+    const nameBytes = TEXT_ENCODER.encode(cleanName);
+
+    const packet = new Uint8Array(11 + nameBytes.length);
+    packet[0] = 0xFD;
+    packet[1] = 0x01;
+    packet[2] = (routeId >> 8) & 0xFF;
+    packet[3] = routeId & 0xFF;
+    packet[4] = (pointCount >> 8) & 0xFF;
+    packet[5] = pointCount & 0xFF;
+
+    const dist = Math.round(totalDistanceMeters);
+    packet[6] = (dist >> 24) & 0xFF;
+    packet[7] = (dist >> 16) & 0xFF;
+    packet[8] = (dist >> 8) & 0xFF;
+    packet[9] = dist & 0xFF;
+
+    packet[10] = nameBytes.length;
+    packet.set(nameBytes, 11);
+
+    return packet;
+  }
+
+  /**
+   * Decodes Track Upload Header packet (Opcode 0xFD 0x01).
+   */
+  static decodeTrackUploadHeader(bytes: Uint8Array): {
+    routeId: number;
+    pointCount: number;
+    totalDistanceMeters: number;
+    name: string;
+  } | null {
+    if (!bytes || bytes.length < 11 || bytes[0] !== 0xFD || bytes[1] !== 0x01) {
+      return null;
+    }
+
+    const routeId = (bytes[2] << 8) | bytes[3];
+    const pointCount = (bytes[4] << 8) | bytes[5];
+    const totalDistanceMeters = ((bytes[6] << 24) | (bytes[7] << 16) | (bytes[8] << 8) | bytes[9]) >>> 0;
+    const nameLen = bytes[10];
+    const nameBytes = bytes.slice(11, 11 + nameLen);
+    const name = TEXT_DECODER.decode(nameBytes);
+
+    return { routeId, pointCount, totalDistanceMeters, name };
+  }
+
+  /**
+   * Encodes a chunk of route coordinates for Track Upload (Opcode 0xFD 0x02).
+   * 8 bytes per point: Lat * 1e6 (4B int32 BE), Lng * 1e6 (4B int32 BE)
+   */
+  static encodeTrackPointChunk(
+    routeId: number,
+    chunkIndex: number,
+    points: Array<{ lat: number; lng: number }>
+  ): Uint8Array {
+    const ptCount = points.length;
+    const packet = new Uint8Array(7 + ptCount * 8);
+
+    packet[0] = 0xFD;
+    packet[1] = 0x02;
+    packet[2] = (routeId >> 8) & 0xFF;
+    packet[3] = routeId & 0xFF;
+    packet[4] = (chunkIndex >> 8) & 0xFF;
+    packet[5] = chunkIndex & 0xFF;
+    packet[6] = ptCount;
+
+    const view = new DataView(packet.buffer, packet.byteOffset, packet.byteLength);
+    for (let i = 0; i < ptCount; i++) {
+      const offset = 7 + i * 8;
+      view.setInt32(offset, Math.round(points[i].lat * 1e6), false); // Big-endian
+      view.setInt32(offset + 4, Math.round(points[i].lng * 1e6), false);
+    }
+
+    return packet;
+  }
+
+  /**
+   * Decodes a chunk of route coordinates for Track Upload (Opcode 0xFD 0x02).
+   */
+  static decodeTrackPointChunk(bytes: Uint8Array): {
+    routeId: number;
+    chunkIndex: number;
+    points: Array<{ lat: number; lng: number }>;
+  } | null {
+    if (!bytes || bytes.length < 7 || bytes[0] !== 0xFD || bytes[1] !== 0x02) {
+      return null;
+    }
+
+    const routeId = (bytes[2] << 8) | bytes[3];
+    const chunkIndex = (bytes[4] << 8) | bytes[5];
+    const ptCount = bytes[6];
+    const points: Array<{ lat: number; lng: number }> = [];
+
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    for (let i = 0; i < ptCount; i++) {
+      const offset = 7 + i * 8;
+      if (offset + 8 <= bytes.length) {
+        const lat = view.getInt32(offset, false) / 1e6;
+        const lng = view.getInt32(offset + 4, false) / 1e6;
+        points.push({ lat, lng });
+      }
+    }
+
+    return { routeId, chunkIndex, points };
+  }
+
+  /**
+   * Encodes Track Upload Finalize packet (Opcode 0xFD 0x03).
+   */
+  static encodeTrackUploadFinalize(routeId: number): Uint8Array {
+    return new Uint8Array([0xFD, 0x03, (routeId >> 8) & 0xFF, routeId & 0xFF]);
+  }
+
+  /**
+   * Encodes a request to list available ride logs on ESP32 Flash (Opcode 0xFE 0x01).
+   */
+  static encodeQueryLogsRequest(): Uint8Array {
+    return new Uint8Array([0xFE, 0x01]);
+  }
+
+  /**
+   * Decodes the list of available ride logs from ESP32 Flash (Opcode 0xFE 0x01 response).
+   */
+  static decodeQueryLogsResponse(bytes: Uint8Array): Array<{
+    filename: string;
+    startTimestamp: number;
+    pointCount: number;
+    totalDistanceMeters: number;
+    isSynced: boolean;
+  }> {
+    if (!bytes || bytes.length < 3 || bytes[0] !== 0xFE || bytes[1] !== 0x01) {
+      return [];
+    }
+
+    const count = bytes[2];
+    const list: Array<{
+      filename: string;
+      startTimestamp: number;
+      pointCount: number;
+      totalDistanceMeters: number;
+      isSynced: boolean;
+    }> = [];
+
+    let offset = 3;
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+
+    for (let i = 0; i < count; i++) {
+      if (offset + 1 >= bytes.length) break;
+      const fnLen = bytes[offset++];
+      if (offset + fnLen + 13 > bytes.length) break;
+
+      const fnBytes = bytes.slice(offset, offset + fnLen);
+      const filename = TEXT_DECODER.decode(fnBytes);
+      offset += fnLen;
+
+      const startTimestamp = view.getUint32(offset, false);
+      const pointCount = view.getUint32(offset + 4, false);
+      const totalDistanceMeters = view.getUint32(offset + 8, false);
+      const isSynced = bytes[offset + 12] === 1;
+      offset += 13;
+
+      list.push({
+        filename,
+        startTimestamp,
+        pointCount,
+        totalDistanceMeters,
+        isSynced
+      });
+    }
+
+    return list;
+  }
+
+  /**
+   * Encodes a request to read a chunk from a specific ride log (Opcode 0xFE 0x02).
+   */
+  static encodeReadLogChunkRequest(filename: string, byteOffset: number, maxLen = 256): Uint8Array {
+    const fnBytes = TEXT_ENCODER.encode(filename);
+    const packet = new Uint8Array(9 + fnBytes.length);
+
+    packet[0] = 0xFE;
+    packet[1] = 0x02;
+    packet[2] = (byteOffset >> 24) & 0xFF;
+    packet[3] = (byteOffset >> 16) & 0xFF;
+    packet[4] = (byteOffset >> 8) & 0xFF;
+    packet[5] = byteOffset & 0xFF;
+    packet[6] = (maxLen >> 8) & 0xFF;
+    packet[7] = maxLen & 0xFF;
+    packet[8] = fnBytes.length;
+    packet.set(fnBytes, 9);
+
+    return packet;
+  }
+
+  /**
+   * Encodes a response chunk containing binary log data from ESP32 (Opcode 0xFE 0x02).
+   */
+  static encodeReadLogChunkResponse(offset: number, data: Uint8Array): Uint8Array {
+    const packet = new Uint8Array(8 + data.length);
+    packet[0] = 0xFE;
+    packet[1] = 0x02;
+    packet[2] = (offset >> 24) & 0xFF;
+    packet[3] = (offset >> 16) & 0xFF;
+    packet[4] = (offset >> 8) & 0xFF;
+    packet[5] = offset & 0xFF;
+    packet[6] = (data.length >> 8) & 0xFF;
+    packet[7] = data.length & 0xFF;
+    packet.set(data, 8);
+    return packet;
+  }
+
+  /**
+   * Decodes a response chunk containing binary log data from ESP32 (Opcode 0xFE 0x02).
+   */
+  static decodeReadLogChunkResponse(bytes: Uint8Array): { offset: number; data: Uint8Array } | null {
+    if (!bytes || bytes.length < 8 || bytes[0] !== 0xFE || bytes[1] !== 0x02) {
+      return null;
+    }
+
+    const offset = ((bytes[2] << 24) | (bytes[3] << 16) | (bytes[4] << 8) | bytes[5]) >>> 0;
+    const len = (bytes[6] << 8) | bytes[7];
+    const data = bytes.slice(8, 8 + len);
+
+    return { offset, data };
+  }
+
+  /**
+   * Encodes a request to mark a ride log as synced on the ESP32 (Opcode 0xFE 0x03).
+   */
+  static encodeMarkLogSyncedRequest(filename: string): Uint8Array {
+    const fnBytes = TEXT_ENCODER.encode(filename);
+    const packet = new Uint8Array(3 + fnBytes.length);
+    packet[0] = 0xFE;
+    packet[1] = 0x03;
+    packet[2] = fnBytes.length;
+    packet.set(fnBytes, 3);
+    return packet;
+  }
+
+  /**
+   * Encodes a request to wipe all ride logs from ESP32 Flash (Opcode 0xFE 0x04).
+   */
+  static encodeWipeLogsRequest(): Uint8Array {
+    return new Uint8Array([0xFE, 0x04]);
+  }
+
+  /**
+   * Unpacks a 24-byte binary GpsLogFileHeader struct directly from ESP32 Flash LittleFS log files.
+   */
+  static decodeGpsLogHeader(buffer: ArrayBuffer | Uint8Array): GpsLogFileHeaderRecord | null {
+    const bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
+    if (bytes.length < 24) return null;
+
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const magic = view.getUint16(0, true); // Little-endian (ESP32)
+    if (magic !== 0x4B4C) {
+      return null;
+    }
+
+    return {
+      magic,
+      version: view.getUint8(2),
+      isSynced: view.getUint8(3) === 1,
+      startTimestamp: view.getUint32(4, true),
+      endTimestamp: view.getUint32(8, true),
+      pointCount: view.getUint32(12, true),
+      totalDistanceMeters: view.getUint32(16, true),
+      maxSpeedKmh: view.getUint16(20, true) / 10.0
+    };
+  }
+
+  /**
+   * Unpacks an array of 16-byte packed GpsLogPoint structs directly from binary log streams.
+   */
+  static decodeGpsLogPoints(
+    buffer: ArrayBuffer | Uint8Array,
+    byteOffset = 24
+  ): Array<{ timestamp: number; lat: number; lng: number; altitude: number; speedKmh: number }> {
+    const bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
+    const points: Array<{ timestamp: number; lat: number; lng: number; altitude: number; speedKmh: number }> = [];
+
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const totalBytes = bytes.byteLength;
+
+    for (let offset = byteOffset; offset + 16 <= totalBytes; offset += 16) {
+      const timestamp = view.getUint32(offset, true);
+      const lat = view.getInt32(offset + 4, true) / 1e6;
+      const lng = view.getInt32(offset + 8, true) / 1e6;
+      const altitude = view.getInt16(offset + 12, true);
+      const speedKmh = view.getUint16(offset + 14, true) / 10.0;
+
+      points.push({ timestamp, lat, lng, altitude, speedKmh });
+    }
+
+    return points;
+  }
+
+  /**
+   * Unpacks a 42-byte SavedRouteHeader struct from ESP32 Flash `/tracks/` binary files.
+   */
+  static decodeSavedRouteHeader(buffer: ArrayBuffer | Uint8Array): SavedRouteHeaderRecord | null {
+    const bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
+    if (bytes.length < 42) return null;
+
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const magic = view.getUint16(0, true);
+    if (magic !== 0x5452) {
+      return null;
+    }
+
+    const routeId = view.getUint16(2, true);
+    const pointCount = view.getUint16(4, true);
+    const totalDistanceMeters = view.getUint32(6, true);
+    const nameBytes = bytes.slice(10, 42);
+
+    // Find null terminator
+    let nullIdx = nameBytes.indexOf(0);
+    if (nullIdx === -1) nullIdx = nameBytes.length;
+    const name = TEXT_DECODER.decode(nameBytes.slice(0, nullIdx));
+
+    return {
+      magic,
+      routeId,
+      pointCount,
+      totalDistanceMeters,
+      name
+    };
+  }
+
+  /**
+   * Encodes BLE OTA BEGIN command (39 bytes):
+   * [0x01, total_size_u32_be(4), chunk_size_u16_be(2), sha256(32)]
+   */
+  static encodeOtaBegin(totalSize: number, chunkSize: number, sha256: Uint8Array): Uint8Array {
+    if (!sha256 || sha256.length !== 32) {
+      throw new RangeError('OTA SHA-256 digest must be exactly 32 bytes');
+    }
+    const packet = new Uint8Array(39);
+    const size = Math.max(0, Math.floor(totalSize)) >>> 0;
+    const chunk = Math.max(0, Math.min(0xFFFF, Math.floor(chunkSize)));
+    packet[0] = OTA_CMD.BEGIN;
+    packet[1] = (size >>> 24) & 0xFF;
+    packet[2] = (size >>> 16) & 0xFF;
+    packet[3] = (size >>> 8) & 0xFF;
+    packet[4] = size & 0xFF;
+    packet[5] = (chunk >>> 8) & 0xFF;
+    packet[6] = chunk & 0xFF;
+    packet.set(sha256, 7);
+    return packet;
+  }
+
+  /**
+   * Encodes BLE OTA DATA command (3..512 bytes):
+   * [0x02, seq_u16_be(2), payload(1..N)]
+   */
+  static encodeOtaData(seq: number, payload: Uint8Array): Uint8Array {
+    const seqNum = Math.max(0, Math.floor(seq)) & 0xFFFF;
+    const packet = new Uint8Array(3 + payload.length);
+    packet[0] = OTA_CMD.DATA;
+    packet[1] = (seqNum >>> 8) & 0xFF;
+    packet[2] = seqNum & 0xFF;
+    packet.set(payload, 3);
+    return packet;
+  }
+
+  /**
+   * Encodes BLE OTA END command (1 byte): [0x03]
+   */
+  static encodeOtaEnd(): Uint8Array {
+    return new Uint8Array([OTA_CMD.END]);
+  }
+
+  /**
+   * Encodes BLE OTA ABORT command (1 byte): [0x04]
+   */
+  static encodeOtaAbort(): Uint8Array {
+    return new Uint8Array([OTA_CMD.ABORT]);
+  }
+
+  /**
+   * Decodes inbound BLE OTA notification packet from ESP32 on OTA_CHAR.
+   */
+  static decodeOtaResponse(bytes: Uint8Array): OtaResponse | null {
+    if (!bytes || bytes.length < 2) {
+      return null;
+    }
+    switch (bytes[0]) {
+      case OTA_RSP.BEGIN_ACK:
+        if (bytes.length < 4) return null;
+        return {
+          type: 'begin_ack',
+          status: bytes[1],
+          maxChunk: (bytes[2] << 8) | bytes[3]
+        };
+      case OTA_RSP.PROGRESS_ACK:
+        if (bytes.length < 6) return null;
+        return {
+          type: 'progress_ack',
+          status: bytes[1],
+          receivedBytes: (((bytes[2] << 24) | (bytes[3] << 16) | (bytes[4] << 8) | bytes[5]) >>> 0)
+        };
+      case OTA_RSP.END_ACK:
+        return {
+          type: 'end_ack',
+          status: bytes[1]
+        };
+      case OTA_RSP.ABORT_ACK:
+        return {
+          type: 'abort_ack',
+          status: bytes[1]
+        };
+      default:
+        return null;
+    }
+  }
+
+  /**
+   * Compares two semantic version strings (e.g. "1.2.3", "v1.10.0").
+   * Returns -1 if a < b, 0 if a === b, 1 if a > b.
+   */
+  static compareSemver(a: string, b: string): number {
+    const parse = (v: string): number[] =>
+      v
+        .trim()
+        .replace(/^v/i, '')
+        .split('-')[0]
+        .split('+')[0]
+        .split('.')
+        .map((part) => {
+          const n = parseInt(part, 10);
+          return Number.isFinite(n) && n >= 0 ? n : 0;
+        });
+
+    const pa = parse(a || '0.0.0');
+    const pb = parse(b || '0.0.0');
+    const len = Math.max(pa.length, pb.length, 3);
+    for (let i = 0; i < len; i++) {
+      const na = pa[i] ?? 0;
+      const nb = pb[i] ?? 0;
+      if (na < nb) return -1;
+      if (na > nb) return 1;
+    }
+    return 0;
+  }
+}
+
+export interface TelemetrySyncData {
+  phoneBattery: number;
+  hudBattery?: number;
+  speedKmh: number;
+  tripDistMeters: number;
+  elapsedSeconds: number;
+  accuVolts?: number;
+  clockHour?: number;
+  clockMinute?: number;
+}
+
+export interface GpsLogFileHeaderRecord {
+  magic: number;
+  version: number;
+  isSynced: boolean;
+  startTimestamp: number;
+  endTimestamp: number;
+  pointCount: number;
+  totalDistanceMeters: number;
+  maxSpeedKmh: number;
+}
+
+export interface SavedRouteHeaderRecord {
+  magic: number;
+  routeId: number;
+  pointCount: number;
+  totalDistanceMeters: number;
+  name: string;
 }
 
 /**
@@ -604,11 +1266,18 @@ export class BlePacketProtocol {
 export enum KilasSignal {
   NONE = 0x00,
   TOGGLE_TBT = 0x01,          // Button 1 / Single Tap: Toggle TBT / Lane card
-  RECENTER_GPS = 0x02,        // Button 2 / Double Tap: Instant snap back to live GPS
-  LOOK_AHEAD_FORWARD = 0x05,  // Rotary Right / Swipe Up: Scale-Aware Look-Ahead (+50% Viewport)
-  LOOK_AHEAD_BACK = 0x06,     // Rotary Left / Swipe Down: Scale-Aware Pan Back (-50% Viewport)
+  RECENTER_GPS = 0x02,        // Button 2 / Double Tap: Toggle Look-Ahead mode / Snap back to center
+  SWITCH_DASHBOARD = 0x03,    // Swipe Up / Button 1: Advance Carousel (HUD -> Dash -> Options)
+  PREV_SCREEN = 0x04,         // Swipe Down: Reverse Carousel (Options -> Dash -> HUD)
+  LOOK_AHEAD_FORWARD = 0x05,  // Rotary Right / Swipe Up (Look-Ahead Mode): Scale-Aware Forward (+50%)
+  LOOK_AHEAD_BACK = 0x06,     // Rotary Left / Swipe Down (Look-Ahead Mode): Scale-Aware Back (-50%)
+  SELECT_OPTION = 0x07,       // Tap / Click: Select / Toggle active row in Options
   CYCLE_THEME = 0x08,         // Button Long-Press: Cycle 5 optical color themes
   STEP_BRIGHTNESS = 0x09,     // Rotary Click: Step PWM screen brightness
+  TOGGLE_REC = 0x0A,          // Long Press / Menu: Toggle manual flash GPX ride recording
+  NEXT_OPTION = 0x0B,         // Rotary Down: Next option item
+  PREV_OPTION = 0x0C,         // Rotary Up: Previous option item
+  DISCONNECT = 0x0D,          // Options Menu: Intentional hardware-initiated BLE disconnect
   CUSTOM_SIGNAL = 0x0F
 }
 
@@ -629,7 +1298,8 @@ export interface KilasSignalPacket {
 export type TouchEventPacket = KilasSignalPacket;
 
 export interface HardwareDisplayDescriptor {
-  displayType: 'GC9A01_ROUND' | 'GC9A01_TOUCH' | 'SSD1306_OLED' | 'ST7789_RECT' | 'CUSTOM';
+  displayType: 'GC9A01_ROUND' | 'GC9A01_TOUCH' | 'SSD1306_OLED' | 'ST7789_RECT' | 'WAVESHARE_AMOLED_175' | 'CUSTOM';
+  hardwareTypeId?: number;
   shape: 'circle' | 'cube';
   width: number;
   height: number;
@@ -639,11 +1309,14 @@ export interface HardwareDisplayDescriptor {
   protocolVersion?: string;
   firmwareVersion?: string;
   isCompatible?: boolean;
+  capFlags?: number;
+  capabilities?: BoardCapabilities;
 }
 
 export const HARDWARE_DISPLAY_TYPES: Record<number, HardwareDisplayDescriptor> = {
   0x00: {
     displayType: 'GC9A01_ROUND',
+    hardwareTypeId: 0x00,
     shape: 'circle',
     width: 240,
     height: 240,
@@ -653,6 +1326,7 @@ export const HARDWARE_DISPLAY_TYPES: Record<number, HardwareDisplayDescriptor> =
   },
   0x01: {
     displayType: 'SSD1306_OLED',
+    hardwareTypeId: 0x01,
     shape: 'cube',
     width: 128,
     height: 64,
@@ -662,6 +1336,7 @@ export const HARDWARE_DISPLAY_TYPES: Record<number, HardwareDisplayDescriptor> =
   },
   0x02: {
     displayType: 'ST7789_RECT',
+    hardwareTypeId: 0x02,
     shape: 'cube',
     width: 240,
     height: 240,
@@ -671,14 +1346,55 @@ export const HARDWARE_DISPLAY_TYPES: Record<number, HardwareDisplayDescriptor> =
   },
   0x03: {
     displayType: 'GC9A01_TOUCH',
+    hardwareTypeId: 0x03,
     shape: 'circle',
     width: 240,
     height: 240,
     diameter: 240,
     displayName: '1.28" Circular GC9A01 + CST816S Touch (240×240)',
     hasTouch: true
+  },
+  0x04: {
+    displayType: 'WAVESHARE_AMOLED_175',
+    hardwareTypeId: 0x04,
+    shape: 'circle',
+    width: 466,
+    height: 466,
+    diameter: 466,
+    displayName: '1.75" Round AMOLED CO5300 + Touch (466×466)',
+    hasTouch: true
   }
 };
+
+export const OTA_CMD = {
+  BEGIN: 0x01,
+  DATA: 0x02,
+  END: 0x03,
+  ABORT: 0x04,
+} as const;
+
+export const OTA_RSP = {
+  BEGIN_ACK: 0x81,
+  PROGRESS_ACK: 0x82,
+  END_ACK: 0x83,
+  ABORT_ACK: 0x84,
+} as const;
+
+export const OTA_STATUS = {
+  OK: 0x00,
+  ERR_STATE: 0x01,
+  ERR_SIZE: 0x02,
+  ERR_SEQ: 0x03,
+  ERR_FLASH: 0x04,
+  ERR_SHA256: 0x05,
+  ERR_FINALIZE: 0x06,
+} as const;
+
+export type OtaResponse =
+  | { type: 'begin_ack'; status: number; maxChunk: number }
+  | { type: 'progress_ack'; status: number; receivedBytes: number }
+  | { type: 'end_ack'; status: number }
+  | { type: 'abort_ack'; status: number };
 
 export const BLE_GATT_UUIDS = {
   SERVICE: '19b10000-e8f2-537e-4f6c-d104768a1214',
@@ -687,5 +1403,6 @@ export const BLE_GATT_UUIDS = {
   INTERSECTION_CHAR: '19b10003-e8f2-537e-4f6c-d104768a1214',
   TBT_CHAR: '19b10004-e8f2-537e-4f6c-d104768a1214',
   CONTROL_CHAR: '19b10005-e8f2-537e-4f6c-d104768a1214',
+  OTA_CHAR: '19b10006-e8f2-537e-4f6c-d104768a1214',
 } as const;
 

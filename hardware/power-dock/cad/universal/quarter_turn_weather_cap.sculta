@@ -1,0 +1,63 @@
+# Twist-Lock Waterproof Weather Cap (for riding with HUD unmounted)
+# Solid 33.5 mm OD rain-shedding cap with exact Garmin quarter-turn male bayonet + tether eyelet lug.
+# No magnet, no pogo cutout, no wire holes -> 100% watertight over dock cavity & keeps reed switch OPEN (0.00V).
+units("mm")
+
+# Cap & tether eyelet parameters (mm)
+od_cap = 33.5         # matches quarter_turn_gopro_dock & quarter_turn_band_dock OD
+t_cap = 2.4           # solid rain-shedding cap thickness (z = 0..2.4)
+lug_x = 19.8          # tether eyelet center (+X side)
+lug_r = 3.5           # outer lug radius around eyelet (2.0 mm wall around 3.0 mm hole)
+eyelet_d = 3.0        # lanyard / paracord tether hole diameter
+n_flutes = 18         # perimeter grip flutes (skipped around eyelet lug)
+
+# Exact Garmin quarter-turn male bayonet matching universal_quarter_turn_puck
+od_neck = 22.0
+h_proud = 3.0         # z = 2.4..5.4 (seats flush in 3.3 mm dock cavity)
+span_wing = 29.4
+w_wing = 7.6
+t_wing = 1.8          # z = 3.6..5.4 (leaves 1.2 mm undercut for 1.0 mm female retaining ring)
+
+# 1. Rain-shedding cap disc (beveled bottom_rim = top outer rain bevel when mounted on dock)
+_cap_disc = (
+    cyl(od_cap * 0.5, t_cap, segs=96, z0=0)
+    | bevel("bottom_rim", 0.9, segs=3)
+)
+
+# 2. Tether / lanyard eyelet lug on +X side (3.0 mm hole, blended tangentially into 33.5 mm cap)
+_lug_2d = (
+    circle2d(lug_r, at=(lug_x, 0), segs=36)
+    | union2d(rect2d(lug_x - 12.0, lug_r * 2.0, at=((lug_x + 12.0) * 0.5, 0)))
+    | intersect2d(circle2d(lug_x + lug_r + 0.1, segs=64))
+)
+_lug_body = (
+    (_lug_2d | extrude2d(0, t_cap))
+    | bevel("bottom_rim", 0.4, segs=1)
+)
+_eyelet_hole = cyl(eyelet_d * 0.5, t_cap + 1.0, segs=32, at=(lug_x, 0, t_cap * 0.5))
+
+# 3. Subtle perimeter grip flutes (skipping +/- 28 deg around +X lanyard lug)
+_grip_flutes = [
+    cyl(0.55, t_cap - 0.9, segs=12, at=(od_cap * 0.5 + 0.15, 0, t_cap * 0.5 + 0.45))
+    | rot(0, 0, i * 360.0 / n_flutes)
+    for i in range(n_flutes)
+    if (i * 360.0 / n_flutes > 28.0) and (i * 360.0 / n_flutes < 332.0)
+]
+
+# 4. Solid Garmin quarter-turn male bayonet (no pogo cutout, no wire holes, no magnet)
+_neck = cyl(od_neck * 0.5, h_proud + 0.5, segs=64, z0=t_cap - 0.5)
+_wings = (
+    rect2d(span_wing + 2.0, w_wing)
+    | intersect2d(circle2d(span_wing * 0.5, segs=64))
+    | extrude2d(t_cap + h_proud - t_wing, t_cap + h_proud)
+)
+
+quarter_turn_weather_cap = (
+    _cap_disc
+    | add(_lug_body)
+    | cut(_eyelet_hole)
+    | cut(_grip_flutes)
+    | add(_neck)
+    | add(_wings)
+    | mat("asa_slate", color=(0.24, 0.27, 0.30), roughness=0.45)
+)

@@ -1,0 +1,23 @@
+idf_component_register(
+    SRCS
+        "main.c"
+        "dev_metrics.c"
+    INCLUDE_DIRS
+        "."
+    REQUIRES
+        board_config
+        power_mgr
+        display_hal
+        input_hal
+        ble_arahin
+        hud_ui
+        ota_mgr
+        app_update
+        nvs_flash
+        freertos
+        esp_common
+    PRIV_REQUIRES
+        log
+        esp_driver_usb_serial_jtag
+        esp_timer
+)

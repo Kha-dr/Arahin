@@ -1,0 +1,73 @@
+# Ultra-Minimal Garmin-Style Quarter-Turn Male Puck (HUD-Side Adapter)
+# Slim 32.0 mm OD x 5.8 mm circular profile matching quarter_turn_band_dock & quarter_turn_gopro_dock.
+units("mm")
+
+# Parametric dimensions (mm)
+od_flange = 32.0
+t_flange = 1.8
+hole_bc = 26.8        # 4x M2 bolt circle (clean of 22.0 mm neck and 32.0 mm rim)
+m2_d = 2.2            # M2 clearance hole
+
+od_neck = 22.0
+h_proud = 3.0         # total bayonet height proud of flange (total puck = 4.8 mm; seats flush in 3.3 mm dock)
+span_wing = 29.4
+w_wing = 7.6
+t_wing = 1.8          # leaves 1.2 mm neck undercut gap for 1.0 mm female retaining ring (+0.20 mm clearance)
+
+pogo_w = 11.5
+pogo_h = 5.0
+pogo_d = 1.8
+wire_d = 2.0
+wire_pitch = 4.0
+
+# Blind trigger magnet recess (5.2 x 1.6 mm for 5 x 1.5 mm N52 magnet)
+# Located at (0, +6.9) perpendicular to wings -> aligns over dock reed pocket (x = +6.9) when locked 90 deg CW
+mag_d = 5.2
+mag_depth = 1.6
+mag_x = 0.0
+mag_y = 6.9
+
+# 1. Circular mounting flange (32.0 mm OD, z = 0..1.8) + 4x M2 holes at 45/135/225/315 deg
+_hp = (hole_bc * 0.5) * 0.70710678
+_bolt_holes_2d = [
+    circle2d(m2_d * 0.5, at=(hx, hy), segs=24)
+    for hx in [-_hp, _hp]
+    for hy in [-_hp, _hp]
+]
+_flange = (
+    circle2d(od_flange * 0.5, segs=96)
+    | extrude2d(0, t_flange, holes=_bolt_holes_2d)
+    | bevel("bottom_rim", 0.4, segs=1)
+)
+
+# 2. Quarter-turn male bayonet neck (z = 1.8..5.8) + opposing locking wings (z = 4.0..5.8)
+_neck = cyl(od_neck * 0.5, h_proud + 0.5, segs=64, z0=t_flange - 0.5)
+_wings = (
+    rect2d(span_wing + 2.0, w_wing)
+    | intersect2d(circle2d(span_wing * 0.5, segs=64))
+    | extrude2d(t_flange + h_proud - t_wing, t_flange + h_proud)
+)
+
+# 3. Centered 2-pin pogo pad recess (11.5 x 5.0 x 1.8 mm) + wire pass-throughs + blind magnet recess
+_z_top = t_flange + h_proud
+_pogo_recess = box(pogo_w, pogo_h, pogo_d + 0.5, at=(0, 0, _z_top - pogo_d + (pogo_d + 0.5) * 0.5))
+_wire_holes = [
+    cyl(wire_d * 0.5, _z_top - pogo_d + 1.0, segs=24, at=(x, 0, (_z_top - pogo_d) * 0.5))
+    for x in [-wire_pitch * 0.5, wire_pitch * 0.5]
+]
+_mag_recess = cyl(
+    mag_d * 0.5,
+    mag_depth + 0.5,
+    segs=36,
+    at=(mag_x, mag_y, _z_top - mag_depth + (mag_depth + 0.5) * 0.5),
+)
+
+universal_quarter_turn_puck = (
+    _flange
+    | add(_neck)
+    | add(_wings)
+    | cut(_pogo_recess)
+    | cut(_wire_holes)
+    | cut(_mag_recess)
+    | mat("asa_charcoal", color=(0.18, 0.20, 0.22), roughness=0.44)
+)

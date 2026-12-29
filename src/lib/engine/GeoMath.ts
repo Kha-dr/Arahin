@@ -2,6 +2,27 @@ import type { LatLng } from './types';
 
 export class GeoMath {
   static readonly EARTH_RADIUS = 6371000.0;
+  private static readonly DEG_TO_RAD = Math.PI / 180;
+
+  /**
+   * Fast equirectangular squared distance (in meters^2) for short-range local comparisons (<5 km).
+   * Avoids sin/atan2/sqrt overhead when only relative ordering or threshold checks are needed.
+   */
+  static calculateDistanceFastSq(p1: LatLng, p2: LatLng): number {
+    const dLat = (p2.lat - p1.lat) * this.DEG_TO_RAD;
+    const dLon = (p2.lng - p1.lng) * this.DEG_TO_RAD;
+    const midLat = (p1.lat + p2.lat) * 0.5 * this.DEG_TO_RAD;
+    const x = dLon * Math.cos(midLat);
+    const r = this.EARTH_RADIUS;
+    return (x * x + dLat * dLat) * (r * r);
+  }
+
+  /**
+   * Fast equirectangular distance (in meters) for short-range local approximations (<5 km).
+   */
+  static calculateDistanceFast(p1: LatLng, p2: LatLng): number {
+    return Math.sqrt(this.calculateDistanceFastSq(p1, p2));
+  }
 
   /**
    * Calculates Haversine great-circle distance between two coordinates in meters.
@@ -134,7 +155,22 @@ export class GeoMath {
         const remaining = offsetMeters - accumulated;
         const fraction = segDist > 0 ? remaining / segDist : 0;
         const location = this.interpolate(p1, p2, fraction);
-        const bearing = this.calculateBearing(p1, p2);
+        const segBearing = this.calculateBearing(p1, p2);
+        const TURN_BLEND_METERS = 12;
+        const distToEnd = segDist - remaining;
+        let bearing = segBearing;
+
+        // C0-continuous corner bearing blend (0->0.5 approaching vertex, 0.5->1.0 leaving vertex)
+        if (remaining < TURN_BLEND_METERS && i > 0) {
+          const prevBearing = this.calculateBearing(points[i - 1], p1);
+          const t = 0.5 + 0.5 * (remaining / TURN_BLEND_METERS);
+          bearing = this.lerpAngle(prevBearing, segBearing, t);
+        } else if (distToEnd < TURN_BLEND_METERS && i < points.length - 2) {
+          const nextBearing = this.calculateBearing(p2, points[i + 2]);
+          const t = 0.5 * (1 - distToEnd / TURN_BLEND_METERS);
+          bearing = this.lerpAngle(segBearing, nextBearing, t);
+        }
+
         return { location, bearing };
       }
 

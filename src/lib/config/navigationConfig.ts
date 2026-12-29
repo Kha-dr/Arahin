@@ -13,6 +13,14 @@ export const NAVIGATION_CONFIG = {
   OFF_ROUTE_THRESHOLD_METERS: 45,
 
   /**
+   * Tolerance in meters to consider the vehicle already at the shared start location.
+   * If distance between live GPS and shared origin <= threshold, route starts directly from GPS.
+   * If distance > threshold, the shared origin is inserted as Stop 1 (Waypoint).
+   * Default: 100 meters
+   */
+  SHARED_ORIGIN_TOLERANCE_METERS: 100,
+
+  /**
    * Number of consecutive GPS samples/ticks the vehicle must remain off-route
    * before triggering an automatic recalculation (prevents GPS jitter from false triggers).
    * Default: 3 ticks (approx. 3 seconds during standard 1Hz GPS tracking)

@@ -22,6 +22,8 @@ export class TelemetryService {
   private watchId: number | null = null;
   private orientationHandler: ((event: Event) => void) | null = null;
   private simulationTimer: number | null = null;
+  private simulationWorker: Worker | null = null;
+  private simulationWorkerUrl: string | null = null;
 
   constructor() {
     if (typeof window !== 'undefined' && navigator.geolocation) {
@@ -119,16 +121,36 @@ export class TelemetryService {
     );
 
     if (typeof window !== 'undefined' && 'DeviceOrientationEvent' in window) {
+      let lastEmitTime = 0;
+      let lastEmittedHeading: number | null = null;
+
       this.orientationHandler = (e: Event) => {
         const orient = e as DeviceOrientationEvent;
         const webkitHeading = (orient as unknown as { webkitCompassHeading?: number }).webkitCompassHeading;
+        let rawHeading: number | null = null;
         if (typeof webkitHeading === 'number' && !isNaN(webkitHeading)) {
-          this.data.heading = Math.round(webkitHeading);
-          this.notify();
+          rawHeading = webkitHeading;
         } else if (orient.alpha !== null && !isNaN(orient.alpha)) {
-          this.data.heading = Math.round(360 - orient.alpha);
-          this.notify();
+          rawHeading = 360 - orient.alpha;
         }
+        if (rawHeading === null) return;
+
+        const normalized = ((rawHeading % 360) + 360) % 360;
+        const now = Date.now();
+        const elapsed = now - lastEmitTime;
+
+        if (lastEmittedHeading !== null) {
+          let delta = Math.abs(normalized - lastEmittedHeading);
+          if (delta > 180) delta = 360 - delta;
+          if (elapsed < 150 && (elapsed < 45 || delta < 1.5)) {
+            return;
+          }
+        }
+
+        lastEmitTime = now;
+        lastEmittedHeading = normalized;
+        this.data.heading = Math.round(normalized);
+        this.notify();
       };
 
       window.addEventListener('deviceorientation', this.orientationHandler as EventListener, true);
@@ -143,6 +165,9 @@ export class TelemetryService {
 
   stopTracking() {
     this.data.isTracking = false;
+    if (!this.data.isSimulating) {
+      this.data.speed = 0;
+    }
     backgroundKeepAliveService.stop();
     if (this.watchId !== null && navigator.geolocation) {
       navigator.geolocation.clearWatch(this.watchId);
@@ -197,9 +222,10 @@ export class TelemetryService {
     let lastTime = Date.now();
     const TICK_INTERVAL_MS = 25; // 40 FPS
 
-    this.simulationTimer = window.setInterval(() => {
+    const stepTick = () => {
+      if (!this.data.isSimulating) return;
       const now = Date.now();
-      const dt = Math.min(0.1, (now - lastTime) / 1000);
+      const dt = Math.min(1.5, Math.max(0, (now - lastTime) / 1000));
       lastTime = now;
 
       const speedMs = (this.data.simulationSpeed * 1000) / 3600;
@@ -248,11 +274,37 @@ export class TelemetryService {
       this.data.heading = Math.round(currentHeading);
 
       this.notify();
-    }, TICK_INTERVAL_MS);
+    };
+
+    // Use a Web Worker ticker so Chrome does not throttle simulation to 1Hz in background tabs
+    if (typeof Worker !== 'undefined' && typeof Blob !== 'undefined' && typeof URL !== 'undefined') {
+      try {
+        const blob = new Blob([`setInterval(() => postMessage(0), ${TICK_INTERVAL_MS});`], { type: 'application/javascript' });
+        this.simulationWorkerUrl = URL.createObjectURL(blob);
+        this.simulationWorker = new Worker(this.simulationWorkerUrl);
+        this.simulationWorker.onmessage = stepTick;
+        return;
+      } catch {
+        // Fallback to window.setInterval below
+      }
+    }
+
+    this.simulationTimer = window.setInterval(stepTick, TICK_INTERVAL_MS);
   }
 
   stopSimulation() {
     this.data.isSimulating = false;
+    if (!this.data.isTracking) {
+      this.data.speed = 0;
+    }
+    if (this.simulationWorker !== null) {
+      this.simulationWorker.terminate();
+      this.simulationWorker = null;
+    }
+    if (this.simulationWorkerUrl !== null && typeof URL !== 'undefined') {
+      URL.revokeObjectURL(this.simulationWorkerUrl);
+      this.simulationWorkerUrl = null;
+    }
     if (this.simulationTimer !== null) {
       clearInterval(this.simulationTimer);
       this.simulationTimer = null;
@@ -278,6 +330,24 @@ export class TelemetryService {
 
   setLocation(loc: LatLng) {
     this.data.currentLocation = loc;
+    this.notify();
+  }
+
+  /**
+   * Pushes a simulated telemetry sample (e.g. from ArcadeDriveService) while cleanly
+   * stopping any active live GPS watch or scripted route simulation.
+   */
+  pushSimulatedSample(loc: LatLng, speedKmh: number, heading: number) {
+    if (this.data.isTracking) {
+      this.stopTracking();
+    }
+    if (this.data.isSimulating) {
+      this.stopSimulation();
+    }
+    this.data.currentLocation = loc;
+    this.data.speed = Math.max(0, Math.round(speedKmh));
+    this.data.heading = Math.round(((heading % 360) + 360) % 360);
+    this.data.accuracy = 3;
     this.notify();
   }
 }

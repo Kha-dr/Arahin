@@ -1,0 +1,671 @@
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+
+#include "ble_arahin.h"
+#include "board_config.h"
+#include "dev_metrics.h"
+#include "display_hal.h"
+#include "esp_err.h"
+#include "esp_log.h"
+#include "esp_ota_ops.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
+#include "freertos/task.h"
+#include "hud_ui.h"
+#include "input_hal.h"
+#include "nvs_flash.h"
+#include "ota_mgr.h"
+#include "power_mgr.h"
+
+static const char *TAG = "arahin_main";
+
+#define INPUT_EVENT_QUEUE_DEPTH  16U
+#define TELEMETRY_INTERVAL_MS    30000U
+#define LOOP_POLL_MS             200U
+#define IDLE_DIM_DISCONN_MS      15000U   /* 15s disconnected -> progressive dim 15% */
+#define IDLE_SLEEP_DISCONN_MS    30000U   /* 30s disconnected -> display off (BLE alive) */
+#define IDLE_DIM_CONN_MS         120000U  /* 2m parked/idle while connected -> dim 15% */
+#define IDLE_SLEEP_CONN_MS       300000U  /* 5m parked/idle while connected -> display off (BLE alive) */
+#define IDLE_DIM_BRIGHTNESS_PCT  15U
+
+typedef enum {
+    APP_STATE_STANDBY = 0,
+    APP_STATE_NAV_ACTIVE,
+    APP_STATE_LIGHT_SLEEP,
+} app_state_t;
+
+/* Static bounded event queues (zero heap allocation) */
+static StaticQueue_t s_ble_queue_struct;
+static uint8_t s_ble_queue_storage[ARAHIN_BLE_EVENT_QUEUE_DEPTH * sizeof(arahin_ble_event_t)];
+static QueueHandle_t s_ble_queue = NULL;
+
+static StaticQueue_t s_input_queue_struct;
+static uint8_t s_input_queue_storage[INPUT_EVENT_QUEUE_DEPTH * sizeof(arahin_input_event_t)];
+static QueueHandle_t s_input_queue = NULL;
+
+/* Static event scratchpads (keeps app_main stack minimal) */
+static arahin_ble_event_t s_ble_evt;
+static arahin_input_event_t s_input_evt;
+static arahin_nav_state_t s_latest_nav;
+static app_state_t s_app_state = APP_STATE_STANDBY;
+static uint8_t s_brightness_pct = 50U;
+static uint8_t s_rot_idx = (BOARD_DISPLAY_ROTATION / 90U) & 0x03U;
+static char s_toast_buf[32];
+static TickType_t s_last_activity_tick = 0;
+static bool s_is_dimmed = false;
+static bool s_display_sleeping = false;
+static bool s_ble_session_ready = false;
+
+static void note_activity(void)
+{
+    s_last_activity_tick = xTaskGetTickCount();
+    if (s_display_sleeping) {
+        s_display_sleeping = false;
+        s_is_dimmed = false;
+        hud_ui_set_dimmed(false);
+        input_hal_set_instant_tap(false);
+        hud_ui_play_wake_anim();
+        display_hal_wake(s_brightness_pct);
+        s_app_state = (ble_arahin_is_connected() && s_ble_session_ready)
+            ? APP_STATE_NAV_ACTIVE
+            : APP_STATE_STANDBY;
+        ESP_LOGI(TAG, "Display woke on activity (state=%d)", (int)s_app_state);
+    } else if (s_is_dimmed) {
+        s_is_dimmed = false;
+        hud_ui_set_dimmed(false);
+        display_hal_wake(s_brightness_pct);
+    }
+}
+
+static void enter_display_sleep(const char *reason)
+{
+    if (s_display_sleeping) {
+        return;
+    }
+    ESP_LOGI(TAG, "Entering display sleep (%s)", reason ? reason : "idle");
+    s_app_state = APP_STATE_LIGHT_SLEEP;
+    s_display_sleeping = true;
+    s_is_dimmed = false;
+    hud_ui_set_dimmed(false);
+    /* Instant single-tap wake while screen is off; keep USB-JTAG, I2C touch & BLE alive */
+    input_hal_set_instant_tap(true);
+    display_hal_sleep();
+}
+
+static void sync_input_mode_for_screen(void)
+{
+    /* Always use double-tap confirmation (including Options) to prevent accidental single-tap changes */
+    input_hal_set_instant_tap(false);
+}
+
+static uint8_t next_brightness_step(uint8_t curr)
+{
+    static const uint8_t steps[] = BOARD_BRIGHTNESS_PRESETS;
+    for (size_t i = 0U; i < (sizeof(steps) / sizeof(steps[0])); i++) {
+        if (steps[i] > curr) {
+            return steps[i];
+        }
+    }
+    return steps[0];
+}
+
+static uint8_t estimate_battery_pct(void)
+{
+    if (!power_mgr_is_battery_available()) {
+        return 0xFFU;
+    }
+    uint32_t mv = power_mgr_get_battery_voltage_mv();
+    if (mv <= 3300U) {
+        return 0U;
+    }
+    if (mv >= 4200U) {
+        return 100U;
+    }
+    return (uint8_t)(((mv - 3300U) * 100U) / 900U);
+}
+
+static void send_telemetry_if_connected(void)
+{
+    if (!ble_arahin_is_connected()) {
+        return;
+    }
+    uint8_t batt_pct = estimate_battery_pct();
+    uint8_t flags = power_mgr_is_charging() ? 0x01U : 0x00U;
+    (void)ble_arahin_send_telemetry(batt_pct, flags);
+}
+
+static void send_signal_if_connected(arahin_kilas_signal_t signal,
+                                     uint16_t param1, uint16_t param2)
+{
+    if (ble_arahin_is_connected()) {
+        (void)ble_arahin_send_signal((uint8_t)signal, param1, param2);
+    }
+}
+
+static void action_cycle_theme(uint16_t param1, uint16_t param2)
+{
+    hud_ui_cycle_theme();
+    snprintf(s_toast_buf, sizeof(s_toast_buf), "THEME: %s", hud_ui_get_theme_name());
+    hud_ui_show_toast(s_toast_buf);
+    send_signal_if_connected(ARAHIN_SIGNAL_CYCLE_THEME, param1, param2);
+}
+
+static void action_step_brightness(uint16_t param1, uint16_t param2)
+{
+    display_hal_step_brightness();
+    s_brightness_pct = next_brightness_step(s_brightness_pct);
+    hud_ui_sync_hw_values(s_brightness_pct, s_rot_idx);
+    snprintf(s_toast_buf, sizeof(s_toast_buf), "BRIGHTNESS %u%%",
+             (unsigned)s_brightness_pct);
+    hud_ui_show_toast(s_toast_buf);
+    send_signal_if_connected(ARAHIN_SIGNAL_STEP_BRIGHTNESS, param1, param2);
+}
+
+static void execute_option_action(hud_option_action_t act)
+{
+    switch (act) {
+    case HUD_OPT_TOGGLE_TBT:
+        hud_ui_toggle_tbt_card();
+        hud_ui_show_toast(hud_ui_is_tbt_visible() ? "TBT: ON" : "TBT: OFF");
+        send_signal_if_connected(ARAHIN_SIGNAL_TOGGLE_TBT, 0U, 0U);
+        break;
+    case HUD_OPT_STEP_BRIGHTNESS:
+        action_step_brightness(0U, 0U);
+        break;
+    case HUD_OPT_CYCLE_THEME:
+        action_cycle_theme(0U, 0U);
+        break;
+    case HUD_OPT_STEP_ROTATION:
+        s_rot_idx = (s_rot_idx + 1U) & 0x03U;
+        display_hal_set_rotation(s_rot_idx);
+        hud_ui_sync_hw_values(s_brightness_pct, s_rot_idx);
+        snprintf(s_toast_buf, sizeof(s_toast_buf), "ROT: %u DEG",
+                 (unsigned)(s_rot_idx * 90U));
+        hud_ui_show_toast(s_toast_buf);
+        break;
+    case HUD_OPT_DISCONNECT_BLE:
+        if (ble_arahin_is_connected()) {
+            /* Notify PWA of intentional disconnect first so it does not auto-reconnect */
+            (void)ble_arahin_send_signal((uint8_t)ARAHIN_SIGNAL_DISCONNECT, 0U, 0U);
+            vTaskDelay(pdMS_TO_TICKS(80));
+            (void)ble_arahin_disconnect();
+            hud_ui_show_toast("DISCONNECTED");
+        } else {
+            hud_ui_show_toast("NOT CONNECTED");
+        }
+        break;
+    case HUD_OPT_ABOUT:
+        snprintf(s_toast_buf, sizeof(s_toast_buf), "FW v%u.%u.%u %dx%d",
+                 (unsigned)FW_MAJ, (unsigned)FW_MIN, (unsigned)FW_PAT,
+                 (int)BOARD_DISPLAY_WIDTH, (int)BOARD_DISPLAY_HEIGHT);
+        hud_ui_show_toast(s_toast_buf);
+        break;
+    case HUD_OPT_NONE:
+    default:
+        break;
+    }
+}
+
+static void activate_ble_session_if_needed(void)
+{
+    if (!s_ble_session_ready && ble_arahin_is_connected()) {
+        s_ble_session_ready = true;
+        s_app_state = APP_STATE_NAV_ACTIVE;
+        note_activity();
+        hud_ui_set_ble_connected(true);
+        ESP_LOGI(TAG, "State -> NAV_ACTIVE (PWA session ready)");
+    }
+}
+
+static void process_pending_nav_update(void)
+{
+    if (ota_mgr_is_active()) {
+        return;
+    }
+    activate_ble_session_if_needed();
+    if (!s_display_sleeping) {
+        note_activity();
+        ble_arahin_get_latest_nav(&s_latest_nav);
+        hud_ui_update_nav(&s_latest_nav);
+    }
+}
+
+static void handle_ble_event(const arahin_ble_event_t *evt)
+{
+    switch (evt->type) {
+    case ARAHIN_BLE_EVT_CONNECTED:
+        s_ble_session_ready = false;
+        note_activity();
+        send_telemetry_if_connected();
+        ESP_LOGI(TAG, "BLE link established (waiting for PWA sync)");
+        break;
+
+    case ARAHIN_BLE_EVT_DISCONNECTED:
+        ota_mgr_on_ble_disconnected();
+        s_ble_session_ready = false;
+        s_app_state = APP_STATE_STANDBY;
+        hud_ui_set_ble_connected(false);
+        ESP_LOGI(TAG, "State -> STANDBY (BLE disconnected)");
+        break;
+
+    case ARAHIN_BLE_EVT_NAV_UPDATE:
+        if (ota_mgr_is_active()) {
+            break;
+        }
+        activate_ble_session_if_needed();
+        ble_arahin_get_latest_nav(&s_latest_nav);
+        hud_ui_update_nav(&s_latest_nav);
+        break;
+
+    case ARAHIN_BLE_EVT_CONTROL_CMD:
+        if (ota_mgr_is_active()) {
+            break;
+        }
+        activate_ble_session_if_needed();
+        switch (evt->control.opcode) {
+        case ARAHIN_CTRL_OP_BRIGHTNESS:
+            s_brightness_pct = (evt->control.brightness_pct > 100U)
+                ? 100U
+                : evt->control.brightness_pct;
+            display_hal_set_brightness(s_brightness_pct);
+            hud_ui_sync_hw_values(s_brightness_pct, s_rot_idx);
+            break;
+        case ARAHIN_CTRL_OP_THEME:
+            hud_ui_set_theme(evt->control.theme_id);
+            break;
+        case ARAHIN_CTRL_OP_ROAD_WIDTH:
+            hud_ui_set_road_width(evt->control.road_width_px);
+            break;
+        case ARAHIN_CTRL_OP_SCREEN_GEOM:
+            ESP_LOGD(TAG, "Control geom ignored (board=%dx%d)",
+                     (int)BOARD_DISPLAY_WIDTH, (int)BOARD_DISPLAY_HEIGHT);
+            break;
+        case ARAHIN_CTRL_OP_TELEMETRY_SYNC:
+            if (evt->control.telemetry.speed_kmh_x10 >= 30U) {
+                note_activity();
+            }
+            hud_ui_update_telemetry(&evt->control.telemetry);
+            break;
+        case ARAHIN_CTRL_OP_HUD_VIEW: {
+            s_rot_idx = (uint8_t)((evt->control.hud_view.flags >> 6) & 0x03U);
+            ble_arahin_set_vector_compressed((evt->control.hud_view.flags & 0x01U) != 0U);
+            hud_ui_set_view(
+                evt->control.hud_view.rider_y_240,
+                evt->control.hud_view.arrow_size_px,
+                (evt->control.hud_view.flags & 0x02U) != 0U,
+                (evt->control.hud_view.flags & 0x04U) != 0U,
+                (uint8_t)((evt->control.hud_view.flags >> 4) & 0x03U),
+                (evt->control.hud_view.flags & 0x08U) != 0U,
+                evt->control.hud_view.heading_deg,
+                evt->control.hud_view.tilt_deg);
+            display_hal_set_rotation(s_rot_idx);
+            hud_ui_sync_hw_values(s_brightness_pct, s_rot_idx);
+            break;
+        }
+        case ARAHIN_CTRL_OP_MODE_STATE: {
+            hud_screen_t scr = HUD_SCREEN_NAV;
+            if (evt->control.mode_state.dashboard_mode == ARAHIN_DASH_MODE_BIKE_COMP) {
+                scr = HUD_SCREEN_DASH;
+            } else if (evt->control.mode_state.dashboard_mode == ARAHIN_DASH_MODE_OPTIONS) {
+                scr = HUD_SCREEN_OPTIONS;
+            }
+            hud_ui_set_screen(scr);
+            sync_input_mode_for_screen();
+            hud_ui_set_nav_mode(evt->control.mode_state.nav_mode,
+                                evt->control.mode_state.dest_bearing_deg,
+                                evt->control.mode_state.dest_dist_m,
+                                evt->control.mode_state.dest_name);
+            break;
+        }
+        default:
+            break;
+        }
+        break;
+
+    default:
+        break;
+    }
+}
+
+static void action_switch_screen(const arahin_input_event_t *evt)
+{
+    hud_ui_next_screen((evt->signal == ARAHIN_SIGNAL_SWITCH_DASHBOARD) ? 1 : -1);
+    sync_input_mode_for_screen();
+    send_signal_if_connected(evt->signal, evt->param1, evt->param2);
+}
+
+static void handle_nav_input(const arahin_input_event_t *evt)
+{
+    if (hud_ui_is_look_ahead_active()) {
+        switch (evt->signal) {
+        case ARAHIN_SIGNAL_LOOK_AHEAD_FORWARD:
+        case ARAHIN_SIGNAL_LOOK_AHEAD_BACK: {
+            int delta = (evt->signal == ARAHIN_SIGNAL_LOOK_AHEAD_FORWARD) ? 1 : -1;
+            hud_ui_set_look_ahead(delta);
+            send_signal_if_connected(evt->signal, evt->param1, evt->param2);
+            break;
+        }
+        case ARAHIN_SIGNAL_RECENTER_GPS:
+            hud_ui_set_look_ahead_mode(false);
+            hud_ui_show_toast("LIVE GPS");
+            send_signal_if_connected(ARAHIN_SIGNAL_RECENTER_GPS, evt->param1, evt->param2);
+            break;
+        default:
+            break;
+        }
+        return;
+    }
+
+    switch (evt->signal) {
+    case ARAHIN_SIGNAL_SWITCH_DASHBOARD:
+    case ARAHIN_SIGNAL_PREV_SCREEN:
+        action_switch_screen(evt);
+        break;
+    case ARAHIN_SIGNAL_RECENTER_GPS:
+        if (hud_ui_is_compass_mode()) {
+            break; /* Look-Ahead is disabled in Off-Road Compass mode */
+        }
+        hud_ui_set_look_ahead_mode(true);
+        hud_ui_show_toast("LOOK AHEAD");
+        send_signal_if_connected(ARAHIN_SIGNAL_RECENTER_GPS, evt->param1, evt->param2);
+        break;
+    case ARAHIN_SIGNAL_CYCLE_THEME:
+        action_cycle_theme(evt->param1, evt->param2);
+        break;
+    case ARAHIN_SIGNAL_STEP_BRIGHTNESS:
+        action_step_brightness(evt->param1, evt->param2);
+        break;
+    default:
+        break;
+    }
+}
+
+static void handle_dash_input(const arahin_input_event_t *evt)
+{
+    switch (evt->signal) {
+    case ARAHIN_SIGNAL_SWITCH_DASHBOARD:
+    case ARAHIN_SIGNAL_PREV_SCREEN:
+        action_switch_screen(evt);
+        break;
+    case ARAHIN_SIGNAL_CYCLE_THEME:
+        action_cycle_theme(evt->param1, evt->param2);
+        break;
+    case ARAHIN_SIGNAL_STEP_BRIGHTNESS:
+        action_step_brightness(evt->param1, evt->param2);
+        break;
+    default:
+        break;
+    }
+}
+
+static void handle_options_input(const arahin_input_event_t *evt)
+{
+    static int32_t s_opt_drag_acc = 0;
+    static TickType_t s_last_opt_tick = 0;
+
+    switch (evt->signal) {
+    case ARAHIN_SIGNAL_LOOK_AHEAD_FORWARD:
+    case ARAHIN_SIGNAL_LOOK_AHEAD_BACK: {
+        TickType_t now = xTaskGetTickCount();
+        if ((now - s_last_opt_tick) >= pdMS_TO_TICKS(400U)) {
+            s_opt_drag_acc = 0;
+        }
+        s_last_opt_tick = now;
+
+        int32_t px = (evt->param1 > 0U) ? (int32_t)evt->param1 : 20;
+        int32_t signed_px = (evt->signal == ARAHIN_SIGNAL_LOOK_AHEAD_FORWARD) ? -px : px;
+        if ((s_opt_drag_acc > 0 && signed_px < 0) || (s_opt_drag_acc < 0 && signed_px > 0)) {
+            s_opt_drag_acc = 0;
+        }
+        s_opt_drag_acc += signed_px;
+
+        const int32_t step_thresh = (BOARD_DISPLAY_HEIGHT / 8) > 28 ? (BOARD_DISPLAY_HEIGHT / 8) : 28;
+        if (s_opt_drag_acc >= step_thresh) {
+            s_opt_drag_acc = 0;
+            hud_ui_options_move(1);
+        } else if (s_opt_drag_acc <= -step_thresh) {
+            s_opt_drag_acc = 0;
+            hud_ui_options_move(-1);
+        }
+        break;
+    }
+    case ARAHIN_SIGNAL_RECENTER_GPS:
+        s_opt_drag_acc = 0;
+        execute_option_action(hud_ui_options_activate());
+        break;
+    case ARAHIN_SIGNAL_SWITCH_DASHBOARD:
+    case ARAHIN_SIGNAL_PREV_SCREEN:
+        s_opt_drag_acc = 0;
+        action_switch_screen(evt);
+        break;
+    case ARAHIN_SIGNAL_STEP_BRIGHTNESS:
+        action_step_brightness(evt->param1, evt->param2);
+        break;
+    default:
+        break;
+    }
+}
+
+static void handle_standby_input(const arahin_input_event_t *evt)
+{
+    switch (evt->signal) {
+    case ARAHIN_SIGNAL_SWITCH_DASHBOARD:
+    case ARAHIN_SIGNAL_PREV_SCREEN:
+        action_switch_screen(evt);
+        break;
+    case ARAHIN_SIGNAL_CYCLE_THEME:
+        action_cycle_theme(evt->param1, evt->param2);
+        break;
+    case ARAHIN_SIGNAL_RECENTER_GPS:
+        hud_ui_standby_toggle_qr();
+        break;
+    case ARAHIN_SIGNAL_STEP_BRIGHTNESS:
+        action_step_brightness(evt->param1, evt->param2);
+        break;
+    default:
+        break;
+    }
+}
+
+static void handle_input_event(const arahin_input_event_t *evt)
+{
+    if (ota_mgr_is_active()) {
+        note_activity();
+        return;
+    }
+
+    switch (evt->type) {
+    case INPUT_EVT_SIGNAL:
+        if (s_display_sleeping) {
+            /* Consume first tap/press purely to wake the display cleanly */
+            note_activity();
+            break;
+        }
+        note_activity();
+        switch (hud_ui_get_screen()) {
+        case HUD_SCREEN_NAV:
+            handle_nav_input(evt);
+            break;
+        case HUD_SCREEN_DASH:
+            handle_dash_input(evt);
+            break;
+        case HUD_SCREEN_OPTIONS:
+            handle_options_input(evt);
+            break;
+        case HUD_SCREEN_STANDBY:
+            handle_standby_input(evt);
+            break;
+        default:
+            break;
+        }
+        break;
+
+    case INPUT_EVT_SLEEP_REQ:
+        if (s_display_sleeping) {
+            note_activity();
+        } else {
+            enter_display_sleep("boot long-press");
+        }
+        break;
+
+    case INPUT_EVT_WAKE_REQ:
+        note_activity();
+        s_app_state = (ble_arahin_is_connected() && s_ble_session_ready)
+            ? APP_STATE_NAV_ACTIVE
+            : APP_STATE_STANDBY;
+        break;
+
+    default:
+        break;
+    }
+}
+
+void app_main(void)
+{
+    /* 1. Early power latch */
+    power_mgr_early_init();
+
+    /* 2. NVS initialization (required before NimBLE) */
+    esp_err_t ret = nvs_flash_init();
+    if (ret == ESP_ERR_NVS_NO_FREE_PAGES || ret == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        ESP_ERROR_CHECK(nvs_flash_erase());
+        ret = nvs_flash_init();
+    }
+    ESP_ERROR_CHECK(ret);
+
+    /* 3. Power manager & battery ADC */
+    ESP_ERROR_CHECK(power_mgr_init());
+
+    /* 4. Display HAL & LVGL port */
+    display_hal_init();
+    lv_display_t *disp = display_hal_get_lv_disp();
+    if (disp == NULL) {
+        ESP_LOGE(TAG, "Display initialization returned NULL lv_display_t");
+        return;
+    }
+
+    /* 5. Light-sleep GPIO wakeup pins */
+    board_light_sleep_pins_init();
+
+    /* 6. Resolution-independent HUD UI */
+    ESP_ERROR_CHECK(hud_ui_init(disp));
+    hud_ui_sync_hw_values(s_brightness_pct, s_rot_idx);
+    /* Wait briefly for LVGL to flush the initial black frame before turning panel brightness on */
+    vTaskDelay(pdMS_TO_TICKS(30));
+    (void)display_hal_set_brightness(s_brightness_pct);
+
+    /* 7. Static bounded queues */
+    s_ble_queue = xQueueCreateStatic(
+        ARAHIN_BLE_EVENT_QUEUE_DEPTH,
+        sizeof(arahin_ble_event_t),
+        s_ble_queue_storage,
+        &s_ble_queue_struct
+    );
+    s_input_queue = xQueueCreateStatic(
+        INPUT_EVENT_QUEUE_DEPTH,
+        sizeof(arahin_input_event_t),
+        s_input_queue_storage,
+        &s_input_queue_struct
+    );
+    configASSERT(s_ble_queue != NULL && s_input_queue != NULL);
+
+    QueueSetHandle_t qset = xQueueCreateSet(INPUT_EVENT_QUEUE_DEPTH + ARAHIN_BLE_EVENT_QUEUE_DEPTH);
+    configASSERT(qset != NULL);
+    configASSERT(xQueueAddToSet(s_input_queue, qset) == pdPASS);
+    configASSERT(xQueueAddToSet(s_ble_queue, qset) == pdPASS);
+
+    /* 8. Input HAL, BLE GATT server & Wireless OTA manager */
+    input_hal_init(s_input_queue);
+    sync_input_mode_for_screen();
+    ESP_ERROR_CHECK(ble_arahin_init(s_ble_queue));
+    ESP_ERROR_CHECK(ota_mgr_init());
+
+    /* 9. Confirm running firmware image valid to cancel OTA rollback */
+    esp_err_t ota_valid_err = esp_ota_mark_app_valid_cancel_rollback();
+    if (ota_valid_err == ESP_OK) {
+        ESP_LOGI(TAG, "OTA image marked valid (rollback cancelled)");
+    } else {
+        ESP_LOGW(TAG, "esp_ota_mark_app_valid_cancel_rollback returned %s",
+                 esp_err_to_name(ota_valid_err));
+    }
+
+    ESP_LOGI(TAG, "Arahin firmware ready (%s, wake=%d)",
+             BOARD_NAME, (int)power_mgr_get_wakeup_cause());
+
+    /* 10. Optional dev telemetry over USB Serial/JTAG (no-op unless CONFIG_ARAHIN_DEV_METRICS) */
+    dev_metrics_init();
+
+    TickType_t last_telemetry_tick = xTaskGetTickCount();
+    s_last_activity_tick = last_telemetry_tick;
+    const TickType_t telemetry_period_ticks = pdMS_TO_TICKS(TELEMETRY_INTERVAL_MS);
+
+    /* Raise app_main above input/I2C & LVGL tasks (2..4) to prevent lock priority inversion */
+    vTaskPrioritySet(NULL, 5);
+
+    /* Single deterministic FSM dispatch loop */
+    for (;;) {
+        QueueSetMemberHandle_t active = xQueueSelectFromSet(qset, pdMS_TO_TICKS(LOOP_POLL_MS));
+        if (active != NULL) {
+            bool has_nav_update = false;
+
+            do {
+                if (active == s_input_queue) {
+                    if (xQueueReceive(s_input_queue, &s_input_evt, 0) == pdTRUE) {
+                        handle_input_event(&s_input_evt);
+                    }
+                } else if (active == s_ble_queue) {
+                    if (xQueueReceive(s_ble_queue, &s_ble_evt, 0) == pdTRUE) {
+                        if (s_ble_evt.type == ARAHIN_BLE_EVT_NAV_UPDATE) {
+                            has_nav_update = true;
+                        } else {
+                            if (has_nav_update) {
+                                process_pending_nav_update();
+                                has_nav_update = false;
+                            }
+                            handle_ble_event(&s_ble_evt);
+                        }
+                    }
+                }
+            } while ((active = xQueueSelectFromSet(qset, 0)) != NULL);
+
+            if (has_nav_update) {
+                process_pending_nav_update();
+            }
+        }
+
+        if (ota_mgr_is_active()) {
+            note_activity();
+        }
+
+        TickType_t now = xTaskGetTickCount();
+        bool connected = ble_arahin_is_connected();
+
+        uint32_t idle_ms = (uint32_t)((now - s_last_activity_tick) * portTICK_PERIOD_MS);
+
+        if (connected) {
+            if (!s_display_sleeping && idle_ms >= IDLE_SLEEP_CONN_MS) {
+                enter_display_sleep("connected parked idle 5m");
+            } else if (!s_is_dimmed && !s_display_sleeping && idle_ms >= IDLE_DIM_CONN_MS) {
+                s_is_dimmed = true;
+                display_hal_set_brightness(IDLE_DIM_BRIGHTNESS_PCT);
+                hud_ui_set_dimmed(true);
+                ESP_LOGI(TAG, "Parked idle 2m -> dimmed to %u%%", (unsigned)IDLE_DIM_BRIGHTNESS_PCT);
+            }
+        } else {
+            if (!s_display_sleeping && idle_ms >= IDLE_SLEEP_DISCONN_MS) {
+                enter_display_sleep("standby idle 30s");
+            } else if (!s_is_dimmed && !s_display_sleeping && idle_ms >= IDLE_DIM_DISCONN_MS) {
+                s_is_dimmed = true;
+                display_hal_set_brightness(IDLE_DIM_BRIGHTNESS_PCT);
+                hud_ui_set_dimmed(true);
+                ESP_LOGI(TAG, "Standby idle 15s -> dimmed to %u%%", (unsigned)IDLE_DIM_BRIGHTNESS_PCT);
+            }
+        }
+
+        if ((now - last_telemetry_tick) >= telemetry_period_ticks) {
+            last_telemetry_tick = now;
+            send_telemetry_if_connected();
+        }
+    }
+}

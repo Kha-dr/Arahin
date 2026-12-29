@@ -1,0 +1,161 @@
+COMPONENTS:
+ - J1: J1, source_component
+ - F1: F1, source_component
+ - D1: D1, source_component
+ - D2: D2, source_component
+ - C1: 10uF cap1206_nonpolarized capacitor
+ - C2: 100nF cap0603_nonpolarized capacitor
+ - R_EN: 100kΩ res0603 resistor
+ - R_BASE: 220kΩ res0603 resistor
+ - Q1: Q1, source_component
+ - U1: LMR16006XDDCR, sot23_6
+ - C3: 100nF cap0603_nonpolarized capacitor
+ - D3: D3, source_component
+ - L1: L1, source_component
+ - R1: 54.9kΩ res0603 resistor
+ - R2: 10kΩ res0603 resistor
+ - C4: 22uF cap1206_nonpolarized capacitor
+ - C5: 100nF cap0603_nonpolarized capacitor
+ - J2: J2, source_component
+
+NET: VIN_12V
+  - F1 pin1
+  - J1 VIN_12V
+
+NET: V_FUSED
+  - D1 pin2 (+)
+  - F1 pin2
+
+NET: V_PROT
+  - U1 VIN
+  - R_BASE pin1
+  - R_EN pin1
+  - C2 pin1 (+)
+  - C1 pin1 (+)
+  - D2 pin1 (-)
+  - D1 pin1 (-)
+
+NET: SHDN
+  - U1 SHDN
+  - Q1 collector
+  - R_EN pin2
+
+NET: U1_CB
+  - C3 pin1 (+)
+  - U1 CB
+
+NET: SW
+  - L1 pin1 (+)
+  - D3 pin1 (-)
+  - C3 pin2 (-)
+  - U1 SW
+
+NET: FB
+  - R2 pin1
+  - R1 pin2
+  - U1 FB
+
+NET: VOUT_5V
+  - J2 VOUT_5V
+  - C5 pin1 (+)
+  - C4 pin1 (+)
+  - R1 pin1
+  - L1 pin2 (-)
+
+NET: GND
+  - J2 GND
+  - C5 pin2 (-)
+  - C4 pin2 (-)
+  - R2 pin2
+  - D3 pin2 (+)
+  - U1 GND
+  - Q1 emitter
+  - C2 pin2 (-)
+  - C1 pin2 (-)
+  - D2 pin2 (+)
+  - J1 GND
+
+NET: DOCK_EN
+  - J2 DOCK_EN
+  - Q1 base
+  - R_BASE pin2
+
+
+COMPONENT_PINS:
+J1
+- pin1(VIN_12V): NETS(VIN_12V)
+- pin2(GND): NETS(GND)
+
+F1
+- pin1(left): NETS(VIN_12V)
+- pin2(right): NETS(V_FUSED)
+
+D1
+- pin1(cathode, neg, left): NETS(V_PROT)
+- pin2(anode, pos, right): NETS(V_FUSED)
+
+D2
+- pin1(cathode, neg, left): NETS(V_PROT)
+- pin2(anode, pos, right): NETS(GND)
+
+C1 (10uF cap1206_nonpolarized)
+- pin1(anode, pos, left): NETS(V_PROT)
+- pin2(cathode, neg, right): NETS(GND)
+
+C2 (100nF cap0603_nonpolarized)
+- pin1(anode, pos, left): NETS(V_PROT)
+- pin2(cathode, neg, right): NETS(GND)
+
+R_EN (100kΩ res0603)
+- pin1(anode, pos, left): NETS(V_PROT)
+- pin2(cathode, neg, right): NETS(SHDN)
+
+R_BASE (220kΩ res0603)
+- pin1(anode, pos, left): NETS(V_PROT)
+- pin2(cathode, neg, right): NETS(DOCK_EN)
+
+Q1 (MMBT3904)
+- pin1(base, b): NETS(DOCK_EN)
+- pin2(emitter, e): NETS(GND)
+- pin3(collector, c): NETS(SHDN)
+
+U1 (LMR16006XDDCR)
+- pin1(CB): NETS(U1_CB)
+- pin2(GND): NETS(GND)
+- pin3(FB): NETS(FB)
+- pin4(SHDN): NETS(SHDN)
+- pin5(VIN): NETS(V_PROT)
+- pin6(SW): NETS(SW)
+
+C3 (100nF cap0603_nonpolarized)
+- pin1(pos, anode, left): NETS(U1_CB)
+- pin2(neg, cathode, right): NETS(SW)
+
+D3
+- pin1(cathode, neg, left): NETS(SW)
+- pin2(anode, pos, right): NETS(GND)
+
+L1
+- pin1(anode, pos, left): NETS(SW)
+- pin2(cathode, neg, right): NETS(VOUT_5V)
+
+R1 (54.9kΩ res0603)
+- pin1(anode, pos, left): NETS(VOUT_5V)
+- pin2(cathode, neg, right): NETS(FB)
+
+R2 (10kΩ res0603)
+- pin1(anode, pos, left): NETS(FB)
+- pin2(cathode, neg, right): NETS(GND)
+
+C4 (22uF cap1206_nonpolarized)
+- pin1(anode, pos, left): NETS(VOUT_5V)
+- pin2(cathode, neg, right): NETS(GND)
+
+C5 (100nF cap0603_nonpolarized)
+- pin1(anode, pos, left): NETS(VOUT_5V)
+- pin2(cathode, neg, right): NETS(GND)
+
+J2
+- pin1(VOUT_5V): NETS(VOUT_5V)
+- pin2(GND): NETS(GND)
+- pin3(DOCK_EN): NETS(DOCK_EN)

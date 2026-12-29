@@ -1,0 +1,14 @@
+idf_component_register(
+    SRCS
+        "ota_mgr.c"
+    INCLUDE_DIRS
+        "include"
+    REQUIRES
+        app_update
+        mbedtls
+        ble_arahin
+        hud_ui
+        freertos
+        esp_system
+        log
+)

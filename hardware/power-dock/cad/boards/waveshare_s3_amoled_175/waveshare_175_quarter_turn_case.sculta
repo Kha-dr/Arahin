@@ -1,0 +1,114 @@
+# Sleek Waterproof Threaded Watch-Case Shell for Waveshare ESP32-S3-Touch-AMOLED-1.75
+# Screw-on front_bezel clamps board onto rear_body (no glue/screws; unscrews for bench USB-C).
+# Integrated rear Garmin Quarter-Turn male bayonet + centered 2-pin pogo pocket.
+units("mm")
+
+# Case dimensions (mm)
+od_shell = 55.0       # compact OD for strong >= 1.6 mm threaded wall
+id_cavity = 49.4      # 0.22 mm radial clearance over 48.96 mm Waveshare board
+id_bezel = 44.2       # front active touch-glass opening
+t_rear = 1.8          # rear wall thickness (z = 0.0..1.8)
+h_cup_lower = 9.0     # solid lower wall below thread zone (z = 0.0..9.0)
+
+# Coarse 3D-printable watch-case screw thread (pitch 1.8 mm, 2 turns, 0.28 mm radial clearance)
+th_pitch = 1.8
+th_turns = 2.0
+th_r0 = 25.60         # male root radius (0.90 mm wall over 24.70 mm cavity)
+th_r1 = 26.25         # male crest radius (0.65 mm thread depth)
+th_clr = 0.28         # radial print clearance for female bezel thread
+
+# Bezel & clamping shoulder (board is 10.40 mm thick -> top at z = 1.8 + 10.40 = 12.20 mm)
+z_clamp = 12.30       # internal shoulder clamps board gently onto rear seat
+h_bezel_top = 14.4    # assembled top height (z_bezel = 9.2..14.4, 0.2 mm gap above skirt)
+n_ribs = 24           # tactile hand-grip flutes around bezel OD
+
+# Explode offset for preview/print separation (0.0 = screwed tight; 5.5 = exploded thread view)
+explode_z = 5.5
+
+# Integrated Garmin quarter-turn male bayonet (mates with quarter_turn_gopro_dock)
+od_neck = 22.0
+h_proud = 3.0         # z = -3.0..0.0 behind rear face (seats flush in 3.3 mm dock)
+span_wing = 29.4
+w_wing = 7.6
+t_wing = 1.8          # z = -3.0..-1.2 (1.2 mm undercut gap for 1.0 mm female ring)
+pogo_w = 11.5
+pogo_h = 5.0
+pogo_d = 1.8
+wire_d = 2.0
+wire_pitch = 4.0
+
+# Blind trigger magnet recess (5.2 x 1.6 mm for 5 x 1.5 mm N52 magnet)
+# Located at (0, +6.9) perpendicular to wings -> aligns over dock reed pocket (x = +6.9) when locked 90 deg CW
+mag_d = 5.2
+mag_depth = 1.6
+mag_x = 0.0
+mag_y = 6.9
+
+# 1. Rear body: sealed 360° waterproof cup + external male thread + Garmin bayonet
+_lower_cup = (
+    cyl(od_shell * 0.5, h_cup_lower, segs=96, z0=0)
+    | bevel("bottom_rim", 0.5, segs=1)
+    | cut(cyl(id_cavity * 0.5, h_cup_lower - t_rear + 1.0, segs=96, z0=t_rear))
+)
+_male_thread = (
+    thread(th_r0, th_r1, th_pitch, th_turns)
+    | move(0, 0, h_cup_lower)
+    | cut(cyl(id_cavity * 0.5, th_pitch * th_turns + 1.0, segs=96, z0=h_cup_lower - 0.5))
+)
+
+_neck = cyl(od_neck * 0.5, h_proud + 0.5, segs=64, z0=-h_proud)
+_wings = (
+    rect2d(span_wing + 2.0, w_wing)
+    | intersect2d(circle2d(span_wing * 0.5, segs=64))
+    | extrude2d(-h_proud, -h_proud + t_wing)
+)
+_pogo_recess = box(pogo_w, pogo_h, pogo_d + 0.5, at=(0, 0, -h_proud + (pogo_d - 0.5) * 0.5))
+_wire_holes = [
+    cyl(wire_d * 0.5, t_rear + h_proud - pogo_d + 1.0, segs=24, at=(x, 0, (t_rear - (h_proud - pogo_d)) * 0.5))
+    for x in [-wire_pitch * 0.5, wire_pitch * 0.5]
+]
+_mag_recess = cyl(
+    mag_d * 0.5,
+    mag_depth + 0.5,
+    segs=36,
+    at=(mag_x, mag_y, -h_proud + (mag_depth - 0.5) * 0.5),
+)
+
+rear_body = (
+    _lower_cup
+    | add(_male_thread)
+    | add(_neck)
+    | add(_wings)
+    | cut(_pogo_recess)
+    | cut(_wire_holes)
+    | cut(_mag_recess)
+    | mat("asa_slate", color=(0.28, 0.30, 0.33), roughness=0.50)
+)
+
+# 2. Screw-on front bezel: internal female thread + board-clamping shoulder + grip flutes
+_z_bz_bot = h_cup_lower + 0.2
+_bz_blank = (
+    cyl(od_shell * 0.5, h_bezel_top - _z_bz_bot, segs=96, z0=_z_bz_bot)
+    | bevel("top_rim", 0.8, segs=2)
+    | cut(cyl(id_bezel * 0.5, h_bezel_top - _z_bz_bot + 1.0, segs=96, z0=_z_bz_bot - 0.5))
+)
+_female_thread_cut = thread(th_r0 + th_clr, th_r1 + th_clr, th_pitch, th_turns + 0.15) | move(0, 0, h_cup_lower)
+# Clear space inside clamping shoulder (z = 9.0..z_clamp) up to r = 24.55 mm so board sits under z_clamp
+_board_clamp_cut = cyl(id_cavity * 0.5 - 0.15, z_clamp - h_cup_lower + 0.2, segs=96, z0=h_cup_lower - 0.2)
+# Thread runout undercut (z = 12.5..12.9) so bezel screws all the way down without binding on thread top
+_runout_cut = pipe(th_r1 + th_clr + 0.05, id_cavity * 0.5 - 0.15, 0.45, segs=96, z0=h_cup_lower + th_pitch * th_turns - 0.15)
+# 24 vertical grip flutes around the outer perimeter
+_grip_flutes = [
+    cyl(0.55, 3.8, segs=12, at=(od_shell * 0.5 + 0.2, 0, _z_bz_bot + 2.4)) | rot(0, 0, i * 360.0 / n_ribs)
+    for i in range(n_ribs)
+]
+
+front_bezel = (
+    _bz_blank
+    | cut(_female_thread_cut)
+    | cut(_board_clamp_cut)
+    | cut(_runout_cut)
+    | cut(_grip_flutes)
+    | move(0, 0, explode_z)
+    | mat("asa_charcoal", color=(0.18, 0.20, 0.22), roughness=0.45)
+)

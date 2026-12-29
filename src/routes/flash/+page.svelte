@@ -1,73 +1,60 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { dev } from '$app/environment';
   import { t } from '$lib/stores/localeStore';
   import { appTheme, toggleTheme } from '$lib/stores/themeStore';
-  import { APP_VERSION, PROTOCOL_VERSION, TARGET_FIRMWARE_VERSION, FIRMWARE_RELEASE_INFO } from '$lib/config/versionConfig';
+  import {
+    DEFAULT_FLASH_OFFSET,
+    DEFAULT_GITHUB_REPO,
+    EspFlasherService,
+    fetchGithubReleases,
+    loadBoardsCatalog,
+    type BoardCatalogEntry,
+    type GithubRelease
+  } from '$lib/services/EspFlasherService';
 
-  interface DisplayPreset {
-    id: string;
-    name: string;
-    description: string;
-    shape: 'circle' | 'cube';
-    resolution: string;
-    driver: string;
-    icon: string;
-  }
+  type FirmwareSource = 'local' | 'github';
 
-  const presets: DisplayPreset[] = [
-    {
-      id: 'gc9a01_round',
-      name: '1.28" Circular GC9A01 LCD',
-      description: 'SPI 240×240 High-Contrast Round Display (Recommended for motorcycle handlebar HUD).',
-      shape: 'circle',
-      resolution: '240×240',
-      driver: 'GC9A01 (SPI)',
-      icon: 'radio_button_unchecked'
-    },
-    {
-      id: 'gc9a01_touch',
-      name: '1.28" Circular GC9A01 + CST816S Touch',
-      description: 'SPI 240×240 Round Display with Capacitive Touch (Look-Ahead Scrubbing, TBT Toggle & Double-Tap Re-center).',
-      shape: 'circle',
-      resolution: '240×240',
-      driver: 'GC9A01 (SPI) + CST816S (I2C)',
-      icon: 'touch_app'
-    },
-    {
-      id: 'ssd1306_oled',
-      name: '0.96" / 1.3" SSD1306 / SH1106 OLED',
-      description: 'I2C 128×64 Ultra-Low Power Monochrome Display (Compact micro-HUD).',
-      shape: 'cube',
-      resolution: '128×64',
-      driver: 'SSD1306 / SH1106 (I2C)',
-      icon: 'crop_square'
-    },
-    {
-      id: 'st7789_rect',
-      name: '1.3" / 1.54" ST7789 IPS LCD',
-      description: 'SPI 240×240 Full-Color Square Display (High-brightness direct sunlight).',
-      shape: 'cube',
-      resolution: '240×240',
-      driver: 'ST7789 (SPI)',
-      icon: 'aspect_ratio'
-    }
-  ];
+  let boards: BoardCatalogEntry[] = [];
+  let selectedBoardId = '';
+  let catalogLoading = true;
+  let catalogError: string | null = null;
 
-  let selectedPreset = presets[0].id;
-  let baudRate = 921600;
+  let firmwareSource: FirmwareSource = dev ? 'local' : 'github';
+  let githubReleases: GithubRelease[] = [];
+  let selectedReleaseTag = '';
+  let releasesLoading = false;
+  let releasesError: string | null = null;
+
+  const FLASH_BAUD_RATE = 921600;
   let eraseFlash = false;
-  let customFile: File | null = null;
 
   let isSerialSupported = false;
   let isFlashing = false;
   let flashProgress = 0;
   let flashStatus: 'idle' | 'flashing' | 'success' | 'error' = 'idle';
+  let flashError: string | null = null;
   let terminalLogs: string[] = [];
-  import { EspFlasherService } from '$lib/services/EspFlasherService';
 
   let flasherService: EspFlasherService | null = null;
 
-  onMount(() => {
+  $: selectedBoard = boards.find((b) => b.id === selectedBoardId) || null;
+  $: selectedRelease = githubReleases.find((r) => r.tag_name === selectedReleaseTag) || null;
+  $: matchingGithubAsset =
+    selectedBoard && selectedRelease
+      ? (() => {
+          const exact = selectedRelease.assets.find((a) => a.name === selectedBoard.output_bin);
+          if (exact) return exact;
+          const base = selectedBoard.output_bin.replace(/\.bin$/i, '');
+          return (
+            selectedRelease.assets.find(
+              (a) => a.name.startsWith(`${base}_`) && a.name.endsWith('.bin') && !a.name.endsWith('_ota.bin')
+            ) || null
+          );
+        })()
+      : null;
+
+  onMount(async () => {
     isSerialSupported = EspFlasherService.isSupported();
     flasherService = new EspFlasherService();
     addLog('Kilas Arahin Web Serial Flasher initialized.');
@@ -76,24 +63,95 @@
     } else {
       addLog('Ready to connect. Plug your ESP32 via USB and click Connect & Flash.');
     }
+
+    await Promise.all([
+      refreshCatalog(),
+      !dev ? loadReleases() : Promise.resolve()
+    ]);
   });
+
+  async function refreshCatalog() {
+    catalogLoading = true;
+    catalogError = null;
+    try {
+      const loaded = await loadBoardsCatalog('/firmware/boards.json');
+      boards = loaded;
+      if (!selectedBoardId || !loaded.some((b) => b.id === selectedBoardId)) {
+        selectedBoardId = loaded[0]?.id || '';
+      }
+      addLog(`Loaded ${loaded.length} board(s) from /firmware/boards.json.`);
+    } catch (err: any) {
+      boards = [];
+      selectedBoardId = '';
+      catalogError = err?.message || 'Failed to load /firmware/boards.json.';
+      addLog(`❌ CATALOG ERROR: ${catalogError}`);
+    } finally {
+      catalogLoading = false;
+    }
+  }
+
+  async function loadReleases() {
+    releasesLoading = true;
+    releasesError = null;
+    try {
+      const releases = await fetchGithubReleases(DEFAULT_GITHUB_REPO);
+      githubReleases = releases;
+      if (releases.length === 0) {
+        selectedReleaseTag = '';
+        releasesError = `No published releases found in GitHub repository ${DEFAULT_GITHUB_REPO}.`;
+        addLog(`⚠️ ${releasesError}`);
+      } else {
+        if (!selectedReleaseTag || !releases.some((r) => r.tag_name === selectedReleaseTag)) {
+          selectedReleaseTag = releases[0].tag_name;
+        }
+        addLog(`Loaded ${releases.length} GitHub release(s) from ${DEFAULT_GITHUB_REPO}.`);
+      }
+    } catch (err: any) {
+      githubReleases = [];
+      selectedReleaseTag = '';
+      releasesError = err?.message || `Failed to fetch GitHub releases from ${DEFAULT_GITHUB_REPO}.`;
+      addLog(`❌ GITHUB RELEASES ERROR: ${releasesError}`);
+    } finally {
+      releasesLoading = false;
+    }
+  }
+
+  function selectSource(source: FirmwareSource) {
+    if (!dev && source === 'local') return;
+    firmwareSource = source;
+    flashError = null;
+    if (source === 'github' && githubReleases.length === 0 && !releasesLoading) {
+      void loadReleases();
+    }
+  }
 
   function addLog(msg: string) {
     const time = new Date().toLocaleTimeString();
     terminalLogs = [...terminalLogs, `[${time}] ${msg}`];
   }
 
-  function handleFileChange(e: Event) {
-    const input = e.target as HTMLInputElement;
-    if (input.files && input.files[0]) {
-      customFile = input.files[0];
-      addLog(`Selected custom firmware binary: ${customFile.name} (${(customFile.size / 1024).toFixed(1)} KB)`);
-    }
-  }
-
   async function handleStartFlash() {
     if (!isSerialSupported) {
-      alert('Web Serial API is not supported in this browser. Please use Google Chrome or Microsoft Edge on PC.');
+      flashError = $t.flasher.errSerialUnsupported;
+      flashStatus = 'error';
+      return;
+    }
+
+    flashError = null;
+
+    if (!selectedBoard) {
+      flashError = catalogError || $t.flasher.errNoBoardSelected;
+      flashStatus = 'error';
+      addLog(`❌ ERROR: ${flashError}`);
+      return;
+    }
+
+    if (firmwareSource === 'github' && !matchingGithubAsset) {
+      flashError = $t.flasher.errAssetMissing
+        .replace('{bin}', selectedBoard.output_bin)
+        .replace('{tag}', selectedReleaseTag || '(none)');
+      flashStatus = 'error';
+      addLog(`❌ ERROR: ${flashError}`);
       return;
     }
 
@@ -106,20 +164,25 @@
         flasherService = new EspFlasherService();
       }
 
-      let fileBuffer: ArrayBuffer | undefined = undefined;
-      if (customFile) {
-        fileBuffer = await customFile.arrayBuffer();
+      let binaryUrl: string | undefined = undefined;
+
+      if (firmwareSource === 'github' && matchingGithubAsset) {
+        binaryUrl = matchingGithubAsset.browser_download_url;
+      } else if (dev && firmwareSource === 'local') {
+        binaryUrl = `/firmware/${selectedBoard.output_bin}`;
       }
 
       const result = await flasherService.connectAndFlash({
-        baudRate,
+        baudRate: FLASH_BAUD_RATE,
         eraseAll: eraseFlash,
-        presetId: selectedPreset,
-        fileData: fileBuffer,
+        flashOffset: DEFAULT_FLASH_OFFSET,
+        boardEntry: selectedBoard,
+        expectedChip: selectedBoard.chip,
+        binaryUrl,
         onLog: (msg) => {
           addLog(msg);
         },
-        onProgress: (fileIndex, written, total) => {
+        onProgress: (_fileIndex, written, total) => {
           if (total > 0) {
             flashProgress = Math.min(100, Math.round((written / total) * 100));
           }
@@ -127,12 +190,13 @@
       });
 
       flashProgress = 100;
-      addLog(`✨ SUCCESS: Flashed ${result.chipName} (${result.macAddr}) successfully!`);
+      addLog(`✨ SUCCESS: Flashed ${result.chipName} (${result.macAddr}) at 0x0 successfully!`);
       addLog('Board is booting and advertising as "Kilas Arahin" over BLE.');
       flashStatus = 'success';
     } catch (err: any) {
       console.warn('[Flasher] Error:', err);
-      addLog(`❌ ERROR: ${err.message || 'Flashing interrupted or port closed.'}`);
+      flashError = err?.message || $t.flasher.errFlashInterrupted;
+      addLog(`❌ ERROR: ${flashError}`);
       flashStatus = 'error';
     } finally {
       isFlashing = false;
@@ -149,7 +213,7 @@
 </script>
 
 <svelte:head>
-  <title>Kilas Arahin Firmware Flasher (Web Serial)</title>
+  <title>{$t.flasher.pageTitle}</title>
 </svelte:head>
 
 <main class="flasher-page">
@@ -165,13 +229,13 @@
           <span class="material-symbols-outlined" style="font-size: 14px;">
             {isSerialSupported ? 'check_circle' : 'warning'}
           </span>
-          {isSerialSupported ? 'Web Serial Ready' : 'Web Serial Unsupported'}
+          {isSerialSupported ? $t.flasher.webSerialReady : $t.flasher.webSerialUnsupported}
         </span>
       </div>
     </div>
 
     <div class="header-right">
-      <button class="m3-icon-button" on:click={toggleTheme} title="Toggle Theme" aria-label="Toggle Theme">
+      <button class="m3-icon-button" on:click={toggleTheme} title={$t.nav.theme} aria-label={$t.nav.theme}>
         <span class="material-symbols-outlined">
           {$appTheme === 'dark' ? 'light_mode' : 'dark_mode'}
         </span>
@@ -181,7 +245,7 @@
 
   <!-- Content Container -->
   <div class="flasher-container">
-    <!-- Left Column: Controls & Presets -->
+    <!-- Controls, Board Catalog & Embedded Serial Console -->
     <div class="flasher-controls-card">
       <div class="card-section">
         <h2 class="section-title">
@@ -189,72 +253,191 @@
           {$t.flasher.selectDisplay}
         </h2>
         <p class="section-desc">
-          Select your hardware display module to flash the matching driver and layout.
+          {$t.flasher.selectBoardDesc}
         </p>
 
-        <!-- Preset Selection Cards -->
-        <div class="presets-list">
-          {#each presets as preset}
-            <!-- svelte-ignore a11y-click-events-have-key-events -->
-            <!-- svelte-ignore a11y-no-static-element-interactions -->
-            <div
-              class="preset-item"
-              class:selected={selectedPreset === preset.id}
-              on:click={() => (selectedPreset = preset.id)}
-            >
-              <div class="preset-icon-box">
-                <span class="material-symbols-outlined">{preset.icon}</span>
-              </div>
-              <div class="preset-info">
-                <div class="preset-header-row">
-                  <span class="preset-name">{preset.name}</span>
-                  <div class="preset-tags">
-                    <span class="version-tag">v{TARGET_FIRMWARE_VERSION}</span>
-                    <span class="res-tag">{preset.resolution}</span>
+        {#if catalogLoading}
+          <div class="status-banner info-banner">
+            <span class="material-symbols-outlined">hourglass_top</span>
+            <span>{$t.flasher.loadingCatalog}</span>
+          </div>
+        {:else if catalogError}
+          <div class="status-banner error-banner" role="alert">
+            <span class="material-symbols-outlined">error</span>
+            <div class="banner-body">
+              <strong>{$t.flasher.catalogErrorTitle}</strong>
+              <span>{catalogError}</span>
+            </div>
+            <button type="button" class="retry-btn" on:click={refreshCatalog}>{$t.flasher.retry}</button>
+          </div>
+        {:else}
+          <div class="presets-list">
+            {#each boards as board}
+              <button
+                type="button"
+                class="preset-item"
+                class:selected={selectedBoardId === board.id}
+                on:click={() => {
+                  selectedBoardId = board.id;
+                  flashError = null;
+                }}
+              >
+                <div class="preset-icon-box">
+                  <span class="material-symbols-outlined">
+                    {board.touch ? 'touch_app' : board.shape === 'circle' ? 'radio_button_unchecked' : 'crop_square'}
+                  </span>
+                </div>
+                <div class="preset-info">
+                  <div class="preset-header-row">
+                    <span class="preset-name">{board.name}</span>
+                    <div class="preset-tags">
+                      <span class="version-tag">{board.chip.toUpperCase()}</span>
+                      <span class="res-tag">{board.flash_size}</span>
+                      <span class="res-tag">{board.resolution}</span>
+                    </div>
+                  </div>
+                  {#if board.description}
+                    <span class="preset-desc">{board.description}</span>
+                  {/if}
+                  <div class="board-specs-row">
+                    <span class="spec-badge controller-badge">{board.controller}</span>
+                    <span class="spec-badge {board.touch ? 'touch-yes' : 'touch-no'}">
+                      {board.touch ? $t.flasher.touchYes : $t.flasher.touchNo}
+                    </span>
+                    <span class="spec-badge bin-badge">{board.output_bin}</span>
                   </div>
                 </div>
-                <span class="preset-desc">{preset.description}</span>
-              </div>
-            </div>
-          {/each}
-        </div>
+              </button>
+            {/each}
+          </div>
+        {/if}
       </div>
 
       <div class="m3-divider"></div>
 
-      <!-- Flash Parameters -->
+      <!-- Firmware Source Selector -->
       <div class="card-section">
-        <div class="param-row">
-          <div class="param-group">
-            <label for="baud-select" class="param-label">{$t.flasher.baudRate}</label>
-            <select id="baud-select" bind:value={baudRate} class="m3-select">
-              <option value={921600}>921,600 baud (Fast ~15s)</option>
-              <option value={460800}>460,800 baud (Medium)</option>
-              <option value={115200}>115,200 baud (Safe Fallback)</option>
-            </select>
+        <span class="param-label">{$t.flasher.firmwareSource}{dev ? '' : ` — ${$t.flasher.sourceGithub}`}</span>
+        {#if dev}
+          <div class="source-tabs" role="tablist" aria-label={$t.flasher.firmwareSource}>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={firmwareSource === 'local'}
+              class="source-tab"
+              class:active={firmwareSource === 'local'}
+              on:click={() => selectSource('local')}
+            >
+              <span class="material-symbols-outlined">folder</span>
+              <span>{$t.flasher.sourceLocal}</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={firmwareSource === 'github'}
+              class="source-tab"
+              class:active={firmwareSource === 'github'}
+              on:click={() => selectSource('github')}
+            >
+              <span class="material-symbols-outlined">cloud_download</span>
+              <span>{$t.flasher.sourceGithub}</span>
+            </button>
           </div>
+        {/if}
 
-          <label class="m3-checkbox-label">
-            <input type="checkbox" bind:checked={eraseFlash} />
-            <span>{$t.flasher.eraseFlash}</span>
-          </label>
-        </div>
+        {#if dev && firmwareSource === 'local'}
+          <div class="source-detail-box">
+            {#if selectedBoard}
+              <span>{$t.flasher.localPathLabel}: <code>/firmware/{selectedBoard.output_bin}</code> ({$t.flasher.mergedOffset})</span>
+            {:else}
+              <span>{$t.flasher.selectBoardPrompt}</span>
+            {/if}
+          </div>
+        {:else}
+          <div class="source-detail-box github-box">
+            <div class="github-row">
+              <span class="github-repo">{$t.flasher.repoLabel}: <code>{DEFAULT_GITHUB_REPO}</code></span>
+              <button
+                type="button"
+                class="retry-btn"
+                disabled={releasesLoading}
+                on:click={loadReleases}
+              >
+                {releasesLoading ? $t.flasher.loading : $t.flasher.refresh}
+              </button>
+            </div>
 
-        <!-- Custom .bin Upload -->
-        <div class="custom-upload-box">
-          <label for="bin-upload" class="upload-label">
-            <span class="material-symbols-outlined">upload_file</span>
-            <span>{customFile ? customFile.name : $t.flasher.customBin}</span>
-          </label>
-          <input
-            id="bin-upload"
-            type="file"
-            accept=".bin"
-            on:change={handleFileChange}
-            style="display: none;"
-          />
-        </div>
+            {#if releasesError}
+              <div class="status-banner error-banner" role="alert">
+                <span class="material-symbols-outlined">error</span>
+                <span>{releasesError}</span>
+              </div>
+            {:else if githubReleases.length > 0}
+              <select bind:value={selectedReleaseTag} class="m3-select">
+                {#each githubReleases as rel}
+                  <option value={rel.tag_name}>
+                    {rel.tag_name}{rel.name && rel.name !== rel.tag_name ? ` — ${rel.name}` : ''}
+                  </option>
+                {/each}
+              </select>
+              {#if selectedBoard}
+                {#if matchingGithubAsset}
+                  <div class="asset-match ok">
+                    {$t.flasher.assetMatched}: <code>{matchingGithubAsset.name}</code>
+                    ({(matchingGithubAsset.size / 1024).toFixed(1)} KB)
+                  </div>
+                {:else}
+                  <div class="asset-match missing">
+                    {$t.flasher.assetNotFound
+                      .replace('{bin}', selectedBoard.output_bin)
+                      .replace('{tag}', selectedReleaseTag)}
+                  </div>
+                {/if}
+              {/if}
+            {/if}
+          </div>
+        {/if}
       </div>
+
+      <div class="m3-divider"></div>
+
+      <!-- Clean Install / Erase Flash Toggle -->
+      <div class="card-section">
+        <button
+          type="button"
+          role="switch"
+          aria-checked={eraseFlash}
+          class="erase-toggle-row"
+          class:active={eraseFlash}
+          on:click={() => (eraseFlash = !eraseFlash)}
+        >
+          <div class="erase-icon-box">
+            <span class="material-symbols-outlined">cleaning_services</span>
+          </div>
+          <div class="erase-copy">
+            <span class="erase-title">{$t.flasher.eraseFlash}</span>
+            <span class="erase-desc">{$t.flasher.eraseFlashDesc}</span>
+          </div>
+          <span class="m3-switch-track" aria-hidden="true">
+            <span class="m3-switch-thumb"></span>
+          </span>
+        </button>
+      </div>
+
+      {#if flashStatus === 'error' && flashError}
+        <div class="status-banner error-banner" role="alert">
+          <span class="material-symbols-outlined">error</span>
+          <div class="banner-body">
+            <strong>{$t.flasher.flashError}</strong>
+            <span>{flashError}</span>
+          </div>
+        </div>
+      {:else if flashStatus === 'success'}
+        <div class="status-banner success-banner" role="status">
+          <span class="material-symbols-outlined">check_circle</span>
+          <span>{$t.flasher.flashSuccess}</span>
+        </div>
+      {/if}
 
       <!-- Action Button & Progress -->
       <div class="card-actions">
@@ -276,53 +459,17 @@
           </div>
         {/if}
       </div>
-    </div>
 
-    <!-- Right Column: Version Matrix, Terminal Logs & Quick Guide -->
-    <div class="flasher-sidebar">
-      <!-- Version & Compatibility Matrix Card -->
-      <div class="matrix-card">
-        <div class="matrix-header">
-          <span class="material-symbols-outlined matrix-icon">verified</span>
-          <h3 class="matrix-title">{$t.flasher.compatMatrixTitle}</h3>
-        </div>
-        <div class="matrix-grid">
-          <div class="matrix-item">
-            <span class="m-label">{$t.flasher.pwaVersionLabel}</span>
-            <span class="m-val">v{APP_VERSION}</span>
-          </div>
-          <div class="matrix-item">
-            <span class="m-label">{$t.flasher.firmwareReleaseLabel}</span>
-            <span class="m-val highlight">v{TARGET_FIRMWARE_VERSION}</span>
-          </div>
-          <div class="matrix-item">
-            <span class="m-label">{$t.flasher.protocolVersionLabel}</span>
-            <span class="m-val">v{PROTOCOL_VERSION}</span>
-          </div>
-          <div class="matrix-item">
-            <span class="m-label">{$t.flasher.supportedBoardsLabel}</span>
-            <span class="m-val boards">{FIRMWARE_RELEASE_INFO.targetBoards.join(', ')}</span>
-          </div>
-        </div>
-        
-        <div class="matrix-features">
-          <span class="features-title">{$t.flasher.releaseChangelog} (v{TARGET_FIRMWARE_VERSION}):</span>
-          <ul class="features-list">
-            {#each FIRMWARE_RELEASE_INFO.features as feat}
-              <li>{feat}</li>
-            {/each}
-          </ul>
-        </div>
-      </div>
+      <div class="m3-divider"></div>
 
-      <!-- Live Web Serial Terminal -->
+      <!-- Embedded Web Serial Terminal -->
       <div class="terminal-card">
         <div class="terminal-header">
           <div class="term-title-group">
             <span class="material-symbols-outlined term-icon">terminal</span>
-            <span class="term-title">Serial Console Log</span>
+            <span class="term-title">{$t.flasher.serialConsoleTitle}</span>
           </div>
-          <button class="m3-icon-button mini" on:click={handleClearLogs} title="Clear Terminal">
+          <button class="m3-icon-button mini" on:click={handleClearLogs} title={$t.flasher.clearTerminal} aria-label={$t.flasher.clearTerminal}>
             <span class="material-symbols-outlined" style="font-size: 16px;">delete_sweep</span>
           </button>
         </div>
@@ -332,19 +479,19 @@
           {/each}
         </div>
       </div>
+    </div>
 
-      <!-- Quick Step-by-Step Guide -->
-      <div class="guide-card">
-        <h3 class="guide-title">
-          <span class="material-symbols-outlined guide-icon">help</span>
-          {$t.flasher.instructionsTitle}
-        </h3>
-        <ol class="guide-steps">
-          <li>{$t.flasher.step1}</li>
-          <li>{$t.flasher.step2}</li>
-          <li>{$t.flasher.step3}</li>
-        </ol>
-      </div>
+    <!-- Quick Step-by-Step Guide -->
+    <div class="guide-card">
+      <h3 class="guide-title">
+        <span class="material-symbols-outlined guide-icon">help</span>
+        {$t.flasher.instructionsTitle}
+      </h3>
+      <ol class="guide-steps">
+        <li>{$t.flasher.step1}</li>
+        <li>{$t.flasher.step2}</li>
+        <li>{$t.flasher.step3}</li>
+      </ol>
     </div>
   </div>
 </main>
@@ -406,13 +553,14 @@
   }
 
   .flasher-container {
-    max-width: 1200px;
+    max-width: 780px;
     margin: 0 auto;
     padding: 20px 16px;
     width: 100%;
-    display: grid;
-    grid-template-columns: 1.2fr 1fr;
-    gap: 20px;
+    box-sizing: border-box;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
   }
 
   .flasher-controls-card {
@@ -457,6 +605,10 @@
     gap: 12px;
     cursor: pointer;
     transition: all 0.15s ease;
+    width: 100%;
+    text-align: left;
+    font-family: inherit;
+    color: inherit;
   }
 
   .preset-item:hover {
@@ -484,7 +636,7 @@
   .preset-info {
     display: flex;
     flex-direction: column;
-    gap: 2px;
+    gap: 4px;
     flex: 1;
   }
 
@@ -492,6 +644,8 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
   }
 
   .preset-name {
@@ -529,25 +683,158 @@
     color: var(--md-sys-color-on-surface-variant);
   }
 
+  .board-specs-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    margin-top: 2px;
+  }
+
+  .spec-badge {
+    font-size: 0.68rem;
+    font-weight: 700;
+    padding: 2px 7px;
+    border-radius: 4px;
+    background: var(--md-sys-color-surface-container-highest);
+    color: var(--md-sys-color-on-surface-variant);
+  }
+
+  .spec-badge.touch-yes {
+    background: rgba(16, 185, 129, 0.15);
+    color: #10b981;
+  }
+
+  .spec-badge.touch-no {
+    background: rgba(148, 163, 184, 0.15);
+    color: var(--md-sys-color-on-surface-variant);
+  }
+
+  .spec-badge.bin-badge {
+    font-family: monospace;
+  }
+
+  .source-tabs {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 8px;
+    margin-top: 6px;
+    margin-bottom: 10px;
+  }
+
+  .source-tab {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 8px 10px;
+    border-radius: var(--md-shape-corner-medium);
+    border: 1px solid var(--md-sys-color-outline-variant);
+    background: var(--md-sys-color-surface-container);
+    color: var(--md-sys-color-on-surface-variant);
+    font-size: 0.78rem;
+    font-weight: 600;
+    font-family: inherit;
+    cursor: pointer;
+    transition: all 0.15s ease;
+  }
+
+  .source-tab .material-symbols-outlined {
+    font-size: 16px;
+  }
+
+  .source-tab.active {
+    border-color: var(--md-sys-color-primary);
+    background: rgba(0, 229, 255, 0.08);
+    color: var(--md-sys-color-primary);
+  }
+
+  .source-detail-box {
+    background: var(--md-sys-color-surface-container);
+    border: 1px solid var(--md-sys-color-outline-variant);
+    border-radius: var(--md-shape-corner-medium);
+    padding: 10px 12px;
+    font-size: 0.78rem;
+    color: var(--md-sys-color-on-surface-variant);
+  }
+
+  .github-box {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .github-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .asset-match {
+    font-size: 0.75rem;
+    font-weight: 600;
+  }
+
+  .asset-match.ok {
+    color: #10b981;
+  }
+
+  .asset-match.missing {
+    color: #ef4444;
+  }
+
+  .status-banner {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 12px;
+    border-radius: var(--md-shape-corner-medium);
+    font-size: 0.8rem;
+  }
+
+  .status-banner .banner-body {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    flex: 1;
+  }
+
+  .status-banner.error-banner {
+    background: rgba(239, 68, 68, 0.12);
+    border: 1px solid rgba(239, 68, 68, 0.4);
+    color: #ef4444;
+  }
+
+  .status-banner.success-banner {
+    background: rgba(16, 185, 129, 0.12);
+    border: 1px solid rgba(16, 185, 129, 0.4);
+    color: #10b981;
+    font-weight: 600;
+  }
+
+  .status-banner.info-banner {
+    background: rgba(0, 229, 255, 0.08);
+    border: 1px solid var(--md-sys-color-outline-variant);
+    color: var(--md-sys-color-on-surface-variant);
+  }
+
+  .retry-btn {
+    background: transparent;
+    border: 1px solid currentColor;
+    color: inherit;
+    border-radius: var(--md-shape-corner-small, 6px);
+    padding: 4px 10px;
+    font-size: 0.74rem;
+    font-weight: 700;
+    cursor: pointer;
+    font-family: inherit;
+  }
+
   .m3-divider {
     height: 1px;
     background: var(--md-sys-color-outline-variant);
     width: 100%;
-  }
-
-  .param-row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 16px;
-    margin-bottom: 12px;
-  }
-
-  .param-group {
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-    flex: 1;
   }
 
   .param-label {
@@ -566,30 +853,99 @@
     font-family: inherit;
   }
 
-  .m3-checkbox-label {
+  .erase-toggle-row {
+    width: 100%;
     display: flex;
     align-items: center;
-    gap: 6px;
-    font-size: 0.8rem;
-    font-weight: 600;
+    gap: 12px;
+    padding: 12px 14px;
+    border-radius: var(--md-shape-corner-large);
+    background: var(--md-sys-color-surface-container);
+    border: 1px solid var(--md-sys-color-outline-variant);
+    color: var(--md-sys-color-on-surface);
+    text-align: left;
+    font-family: inherit;
     cursor: pointer;
+    transition: border-color 0.15s ease, background 0.15s ease;
   }
 
-  .custom-upload-box {
-    border: 1px dashed var(--md-sys-color-outline-variant);
-    border-radius: var(--md-shape-corner-medium);
-    padding: 10px;
-    text-align: center;
+  .erase-toggle-row:hover {
+    background: var(--md-sys-color-surface-container-highest);
+    border-color: var(--md-sys-color-outline);
   }
 
-  .upload-label {
-    display: inline-flex;
+  .erase-toggle-row.active {
+    border-color: rgba(245, 158, 11, 0.55);
+    background: rgba(245, 158, 11, 0.08);
+  }
+
+  .erase-icon-box {
+    width: 36px;
+    height: 36px;
+    border-radius: 10px;
+    display: flex;
     align-items: center;
-    gap: 6px;
-    font-size: 0.8rem;
-    font-weight: 600;
-    color: var(--md-sys-color-primary);
-    cursor: pointer;
+    justify-content: center;
+    flex-shrink: 0;
+    background: var(--md-sys-color-surface-container-highest);
+    color: var(--md-sys-color-on-surface-variant);
+    transition: background 0.15s ease, color 0.15s ease;
+  }
+
+  .erase-toggle-row.active .erase-icon-box {
+    background: rgba(245, 158, 11, 0.18);
+    color: #f59e0b;
+  }
+
+  .erase-copy {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .erase-title {
+    font-size: 0.86rem;
+    font-weight: 700;
+    color: var(--md-sys-color-on-surface);
+  }
+
+  .erase-desc {
+    font-size: 0.74rem;
+    color: var(--md-sys-color-on-surface-variant);
+  }
+
+  .m3-switch-track {
+    width: 44px;
+    height: 24px;
+    border-radius: 9999px;
+    background: var(--md-sys-color-surface-container-highest);
+    border: 1px solid var(--md-sys-color-outline);
+    position: relative;
+    flex-shrink: 0;
+    transition: background 0.18s ease, border-color 0.18s ease;
+  }
+
+  .m3-switch-thumb {
+    position: absolute;
+    top: 3px;
+    left: 3px;
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    background: var(--md-sys-color-outline);
+    transition: transform 0.18s ease, background 0.18s ease;
+  }
+
+  .erase-toggle-row.active .m3-switch-track {
+    background: #f59e0b;
+    border-color: #f59e0b;
+  }
+
+  .erase-toggle-row.active .m3-switch-thumb {
+    transform: translateX(20px);
+    background: #141414;
   }
 
   .card-actions {
@@ -633,106 +989,12 @@
     color: var(--md-sys-color-primary);
   }
 
-  .flasher-sidebar {
-    display: flex;
-    flex-direction: column;
-    gap: 16px;
-  }
-
-  .matrix-card {
-    background: var(--md-sys-color-surface-container);
-    border: 1px solid var(--md-sys-color-primary);
-    border-radius: var(--md-shape-corner-extra-large);
-    padding: 16px;
-    display: flex;
-    flex-direction: column;
-    gap: 12px;
-  }
-
-  .matrix-header {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    color: var(--md-sys-color-primary);
-  }
-
-  .matrix-icon {
-    font-size: 20px;
-  }
-
-  .matrix-title {
-    font-size: 0.92rem;
-    font-weight: 700;
-    margin: 0;
-  }
-
-  .matrix-grid {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 8px;
-    background: var(--md-sys-color-surface-container-highest);
-    border-radius: var(--md-shape-corner-medium);
-    padding: 10px 12px;
-  }
-
-  .matrix-item {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-  }
-
-  .m-label {
-    font-size: 0.70rem;
-    color: var(--md-sys-color-on-surface-variant);
-    font-weight: 500;
-  }
-
-  .m-val {
-    font-size: 0.82rem;
-    font-weight: 700;
-    font-family: monospace;
-    color: var(--md-sys-color-on-surface);
-  }
-
-  .m-val.highlight {
-    color: var(--md-sys-color-primary);
-  }
-
-  .m-val.boards {
-    grid-column: span 2;
-    font-size: 0.74rem;
-    font-family: inherit;
-    color: var(--md-sys-color-on-surface-variant);
-  }
-
-  .matrix-features {
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-    font-size: 0.76rem;
-  }
-
-  .features-title {
-    font-weight: 700;
-    color: var(--md-sys-color-on-surface);
-  }
-
-  .features-list {
-    margin: 0;
-    padding-left: 16px;
-    color: var(--md-sys-color-on-surface-variant);
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-  }
-
   .terminal-card {
     background: #0d1117;
     border: 1px solid #30363d;
-    border-radius: var(--md-shape-corner-large);
+    border-radius: var(--md-shape-corner-medium);
     display: flex;
     flex-direction: column;
-    height: 360px;
     overflow: hidden;
   }
 
@@ -755,7 +1017,8 @@
   }
 
   .terminal-body {
-    padding: 12px;
+    padding: 10px 12px;
+    max-height: 220px;
     overflow-y: auto;
     font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace;
     font-size: 0.76rem;
@@ -833,11 +1096,5 @@
   .m3-icon-button.mini {
     padding: 4px;
     color: #8b949e;
-  }
-
-  @media (max-width: 768px) {
-    .flasher-container {
-      grid-template-columns: 1fr;
-    }
   }
 </style>

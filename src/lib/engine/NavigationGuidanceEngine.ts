@@ -2,7 +2,56 @@ import type { LatLng, RouteInfo, RouteStep, TbtGuidanceState } from './types';
 import { GeoMath } from './GeoMath';
 import { NAVIGATION_CONFIG } from '../config/navigationConfig';
 
+interface CachedRouteGuidanceMeta {
+  points: LatLng[];
+  steps: RouteStep[];
+  stepPolylineIndices: number[];
+  cumulativeDistances: Float64Array;
+}
+
 export class NavigationGuidanceEngine {
+  private routeMetaCache = new WeakMap<RouteInfo, CachedRouteGuidanceMeta>();
+
+  private getOrComputeRouteMeta(route: RouteInfo): CachedRouteGuidanceMeta {
+    const points = route.points;
+    const steps = route.steps!;
+    const cached = this.routeMetaCache.get(route);
+    if (cached && cached.points === points && cached.steps === steps) {
+      return cached;
+    }
+
+    const stepPolylineIndices = steps.map((step, sIdx) => {
+      if (sIdx === 0) return 0;
+      if (sIdx === steps.length - 1) return points.length - 1;
+
+      let closestIdx = 0;
+      let minDSq = Infinity;
+      for (let pIdx = 0; pIdx < points.length; pIdx++) {
+        const dSq = GeoMath.calculateDistanceFastSq(step.location, points[pIdx]);
+        if (dSq < minDSq) {
+          minDSq = dSq;
+          closestIdx = pIdx;
+        }
+      }
+      return closestIdx;
+    });
+
+    const cumulativeDistances = new Float64Array(points.length);
+    for (let i = 0; i < points.length - 1; i++) {
+      cumulativeDistances[i + 1] =
+        cumulativeDistances[i] + GeoMath.calculateDistance(points[i], points[i + 1]);
+    }
+
+    const meta: CachedRouteGuidanceMeta = {
+      points,
+      steps,
+      stepPolylineIndices,
+      cumulativeDistances
+    };
+    this.routeMetaCache.set(route, meta);
+    return meta;
+  }
+
   /**
    * Calculates the current active turn maneuver, countdown distance along the route, and lane guidance.
    *
@@ -37,32 +86,18 @@ export class NavigationGuidanceEngine {
     // 1. Find the vehicle's progress on the polyline
     let vehicleIdx = nearestNodeIndex ?? -1;
     if (vehicleIdx < 0 || vehicleIdx >= points.length) {
-      let minDist = Infinity;
+      let minDistSq = Infinity;
       for (let i = 0; i < points.length; i++) {
-        const d = GeoMath.calculateDistance(currentLocation, points[i]);
-        if (d < minDist) {
-          minDist = d;
+        const dSq = GeoMath.calculateDistanceFastSq(currentLocation, points[i]);
+        if (dSq < minDistSq) {
+          minDistSq = dSq;
           vehicleIdx = i;
         }
       }
     }
 
-    // 2. Map each step to its corresponding index along the route polyline
-    const stepPolylineIndices: number[] = steps.map((step, sIdx) => {
-      if (sIdx === 0) return 0;
-      if (sIdx === steps.length - 1) return points.length - 1;
-
-      let closestIdx = 0;
-      let minD = Infinity;
-      for (let pIdx = 0; pIdx < points.length; pIdx++) {
-        const d = GeoMath.calculateDistance(step.location, points[pIdx]);
-        if (d < minD) {
-          minD = d;
-          closestIdx = pIdx;
-        }
-      }
-      return closestIdx;
-    });
+    // 2. Reuse cached step->polyline index mapping and cumulative distances per route
+    const { stepPolylineIndices, cumulativeDistances } = this.getOrComputeRouteMeta(route);
 
     // 3. Find the upcoming maneuver: the first step whose polyline index is ahead of the vehicle
     let targetStepIdx = 0;
@@ -89,7 +124,7 @@ export class NavigationGuidanceEngine {
     const currentStep = steps[targetStepIdx] || steps[0] || null;
     const nextStep = targetStepIdx + 1 < steps.length ? steps[targetStepIdx + 1] : null;
 
-    // 4. Calculate accurate route distance ALONG the polyline from vehicle to upcoming step
+    // 4. Calculate accurate route distance ALONG the polyline from vehicle to upcoming step in O(1)
     let distanceToManeuverMeters = 0;
     if (currentStep) {
       const targetPolyIdx = stepPolylineIndices[targetStepIdx] ?? (points.length - 1);
@@ -98,11 +133,9 @@ export class NavigationGuidanceEngine {
         // Vehicle is right at or past the waypoint
         distanceToManeuverMeters = Math.round(GeoMath.calculateDistance(currentLocation, currentStep.location));
       } else {
-        // Sum polyline segment distances from vehicle to target waypoint
-        let polyDist = GeoMath.calculateDistance(currentLocation, points[vehicleIdx]);
-        for (let k = vehicleIdx; k < targetPolyIdx && k < points.length - 1; k++) {
-          polyDist += GeoMath.calculateDistance(points[k], points[k + 1]);
-        }
+        const polyDist =
+          GeoMath.calculateDistance(currentLocation, points[vehicleIdx]) +
+          Math.max(0, cumulativeDistances[targetPolyIdx] - cumulativeDistances[vehicleIdx]);
         distanceToManeuverMeters = Math.round(polyDist);
       }
     }

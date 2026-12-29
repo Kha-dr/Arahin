@@ -11,7 +11,7 @@ export interface CachedRouteRecord {
   distanceMeters: number;
   durationSeconds: number;
   summary: string;
-  source: 'google' | 'osrm' | 'preset' | 'custom';
+  source: RouteInfo['source'];
   points: LatLng[];
   steps?: RouteStep[];
   intersections?: RoadIntersection[];
@@ -19,21 +19,37 @@ export interface CachedRouteRecord {
   isFavorite?: boolean;
 }
 
+export interface SavedRideLogRecord {
+  id: string;
+  filename: string;
+  startTimestamp: number;
+  endTimestamp: number;
+  pointCount: number;
+  totalDistanceMeters: number;
+  maxSpeedKmh: number;
+  savedAt: number;
+  points: Array<{ timestamp: number; lat: number; lng: number; altitude: number; speedKmh: number }>;
+}
+
 const DB_NAME = 'arahin_offline_db';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const STORE_NAME = 'cached_routes';
+const LOG_STORE_NAME = 'saved_ride_logs';
 const MAX_CACHED_ROUTES = 25;
+const MAX_SAVED_LOGS = 50;
 
 export class OfflineStorageService {
   private dbPromise: Promise<IDBDatabase | null> | null = null;
   public isOnline = writable<boolean>(typeof navigator !== 'undefined' ? navigator.onLine : true);
   public cachedRoutes = writable<CachedRouteRecord[]>([]);
+  public cachedRideLogs = writable<SavedRideLogRecord[]>([]);
 
   constructor() {
     if (typeof window !== 'undefined') {
       window.addEventListener('online', () => this.isOnline.set(true));
       window.addEventListener('offline', () => this.isOnline.set(false));
       this.refreshCachedRoutes();
+      this.refreshCachedRideLogs();
     }
   }
 
@@ -52,6 +68,11 @@ export class OfflineStorageService {
             const store = db.createObjectStore(STORE_NAME, { keyPath: 'id' });
             store.createIndex('savedAt', 'savedAt', { unique: false });
             store.createIndex('isFavorite', 'isFavorite', { unique: false });
+          }
+          if (!db.objectStoreNames.contains(LOG_STORE_NAME)) {
+            const logStore = db.createObjectStore(LOG_STORE_NAME, { keyPath: 'id' });
+            logStore.createIndex('startTimestamp', 'startTimestamp', { unique: false });
+            logStore.createIndex('savedAt', 'savedAt', { unique: false });
           }
         };
 
@@ -242,6 +263,130 @@ export class OfflineStorageService {
       for (const r of toDelete) {
         await this.deleteRoute(r.id);
       }
+    }
+  }
+
+  public async saveRideLog(log: SavedRideLogRecord): Promise<SavedRideLogRecord | null> {
+    if (!log || !log.points || log.points.length === 0) return null;
+
+    const db = await this.getDB();
+    if (!db) {
+      this.saveLogToLocalStorageFallback(log);
+      await this.refreshCachedRideLogs();
+      return log;
+    }
+
+    return new Promise((resolve) => {
+      try {
+        const tx = db.transaction(LOG_STORE_NAME, 'readwrite');
+        const store = tx.objectStore(LOG_STORE_NAME);
+        store.put(log);
+
+        tx.oncomplete = async () => {
+          await this.refreshCachedRideLogs();
+          resolve(log);
+        };
+
+        tx.onerror = () => {
+          console.warn('[OfflineStorage] Error putting ride log:', tx.error);
+          resolve(null);
+        };
+      } catch (err) {
+        console.warn('[OfflineStorage] Transaction error on ride log:', err);
+        resolve(null);
+      }
+    });
+  }
+
+  public async getAllRideLogs(): Promise<SavedRideLogRecord[]> {
+    const db = await this.getDB();
+    if (!db) {
+      return this.loadLogsFromLocalStorageFallback();
+    }
+
+    return new Promise((resolve) => {
+      try {
+        const tx = db.transaction(LOG_STORE_NAME, 'readonly');
+        const store = tx.objectStore(LOG_STORE_NAME);
+        const req = store.getAll();
+
+        req.onsuccess = () => {
+          const list: SavedRideLogRecord[] = req.result || [];
+          list.sort((a, b) => b.startTimestamp - a.startTimestamp);
+          resolve(list);
+        };
+
+        req.onerror = () => {
+          resolve([]);
+        };
+      } catch {
+        resolve([]);
+      }
+    });
+  }
+
+  public async deleteRideLog(id: string): Promise<void> {
+    const db = await this.getDB();
+    if (!db) {
+      const list = this.loadLogsFromLocalStorageFallback().filter((l) => l.id !== id);
+      this.writeLogsToLocalStorageFallback(list);
+      await this.refreshCachedRideLogs();
+      return;
+    }
+
+    return new Promise((resolve) => {
+      try {
+        const tx = db.transaction(LOG_STORE_NAME, 'readwrite');
+        const store = tx.objectStore(LOG_STORE_NAME);
+        store.delete(id);
+        tx.oncomplete = async () => {
+          await this.refreshCachedRideLogs();
+          resolve();
+        };
+        tx.onerror = () => resolve();
+      } catch {
+        resolve();
+      }
+    });
+  }
+
+  public async refreshCachedRideLogs(): Promise<void> {
+    const logs = await this.getAllRideLogs();
+    this.cachedRideLogs.set(logs);
+  }
+
+  private saveLogToLocalStorageFallback(log: SavedRideLogRecord): void {
+    if (typeof localStorage === 'undefined') return;
+    try {
+      const list = this.loadLogsFromLocalStorageFallback();
+      const idx = list.findIndex((l) => l.id === log.id);
+      if (idx >= 0) {
+        list[idx] = log;
+      } else {
+        list.unshift(log);
+      }
+      this.writeLogsToLocalStorageFallback(list.slice(0, MAX_SAVED_LOGS));
+    } catch (err) {
+      console.warn('[OfflineStorage] localStorage write log error:', err);
+    }
+  }
+
+  private loadLogsFromLocalStorageFallback(): SavedRideLogRecord[] {
+    if (typeof localStorage === 'undefined') return [];
+    try {
+      const raw = localStorage.getItem('arahin_saved_ride_logs');
+      return raw ? JSON.parse(raw) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  private writeLogsToLocalStorageFallback(list: SavedRideLogRecord[]): void {
+    if (typeof localStorage === 'undefined') return;
+    try {
+      localStorage.setItem('arahin_saved_ride_logs', JSON.stringify(list));
+    } catch (err) {
+      console.warn('[OfflineStorage] localStorage write log error:', err);
     }
   }
 

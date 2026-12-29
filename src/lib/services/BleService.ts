@@ -1,11 +1,24 @@
-import { writable } from 'svelte/store';
-import { BLE_GATT_UUIDS, BlePacketProtocol, type HardwareDisplayDescriptor, HARDWARE_DISPLAY_TYPES } from '../engine/BlePacketProtocol';
+import { writable, get } from 'svelte/store';
+import {
+  BLE_GATT_UUIDS,
+  BlePacketProtocol,
+  HARDWARE_DISPLAY_TYPES,
+  OTA_STATUS,
+  type HardwareDisplayDescriptor,
+  type OtaResponse
+} from '../engine/BlePacketProtocol';
+import type { BoardCapabilities } from '../engine/types';
+import { recordBleCoalesced, recordBleWrite } from './LabMetricsStore';
 
 // Web Bluetooth Type Definitions
 export interface BluetoothRemoteGATTCharacteristic {
   writeValue(value: BufferSource): Promise<void>;
+  writeValueWithResponse?(value: BufferSource): Promise<void>;
   writeValueWithoutResponse?(value: BufferSource): Promise<void>;
   readValue?(): Promise<DataView>;
+  startNotifications?(): Promise<BluetoothRemoteGATTCharacteristic>;
+  addEventListener?(type: string, listener: EventListenerOrEventListenerObject): void;
+  removeEventListener?(type: string, listener: EventListenerOrEventListenerObject): void;
 }
 
 export interface BluetoothRemoteGATTService {
@@ -23,7 +36,9 @@ export interface BluetoothDevice extends EventTarget {
   id: string;
   name?: string;
   gatt?: BluetoothRemoteGATTServer;
+  watchAdvertisements?(options?: { signal?: AbortSignal }): Promise<void>;
   addEventListener(type: string, listener: EventListenerOrEventListenerObject, options?: boolean | AddEventListenerOptions): void;
+  removeEventListener(type: string, listener: EventListenerOrEventListenerObject, options?: boolean | EventListenerOptions): void;
 }
 
 export interface RequestDeviceOptions {
@@ -45,6 +60,7 @@ export interface BleDeviceInfo {
   name: string;
   batteryLevel?: number;
   hardware?: HardwareDisplayDescriptor;
+  supportsCombined?: boolean;
 }
 
 export interface BleMetrics {
@@ -65,9 +81,82 @@ const initialMetrics: BleMetrics = {
   lastError: null
 };
 
+export type OtaFirmwareSource = 'github' | 'local';
+
+export type OtaPhase =
+  | 'idle'
+  | 'checking'
+  | 'downloading'
+  | 'flashing'
+  | 'verifying'
+  | 'rebooting'
+  | 'done'
+  | 'error';
+
+export interface OtaState {
+  supported: boolean;
+  phase: OtaPhase;
+  percent: number;
+  bytesSent: number;
+  totalBytes: number;
+  speedKbps: number;
+  currentVersion: string | null;
+  latestVersion: string | null;
+  updateAvailable: boolean;
+  boardName: string | null;
+  downloadUrl: string | null;
+  source: OtaFirmwareSource;
+  error: string | null;
+}
+
+interface OtaManifestEntry {
+  hardware_type_id: number;
+  version?: string;
+  ota_bin: string;
+  sha256?: string;
+  ota_sha256?: string;
+  name?: string;
+  board_name?: string;
+  board?: string;
+}
+
+const LAST_BLE_DEVICE_ID_KEY = 'arahin_last_ble_device_id';
+const GITHUB_RELEASES_API = 'https://api.github.com/repos/Kha-dr/Arahin/releases';
+
+function isDevBuild(): boolean {
+  return Boolean((import.meta as { env?: { DEV?: boolean } }).env?.DEV);
+}
+
+const initialOtaState: OtaState = {
+  supported: false,
+  phase: 'idle',
+  percent: 0,
+  bytesSent: 0,
+  totalBytes: 0,
+  speedKbps: 0,
+  currentVersion: null,
+  latestVersion: null,
+  updateAvailable: false,
+  boardName: null,
+  downloadUrl: null,
+  source: isDevBuild() ? 'local' : 'github',
+  error: null
+};
+
+const OTA_STATUS_LABELS: Record<number, string> = {
+  [OTA_STATUS.OK]: 'OK',
+  [OTA_STATUS.ERR_STATE]: 'ERR_STATE',
+  [OTA_STATUS.ERR_SIZE]: 'ERR_SIZE',
+  [OTA_STATUS.ERR_SEQ]: 'ERR_SEQ',
+  [OTA_STATUS.ERR_FLASH]: 'ERR_FLASH',
+  [OTA_STATUS.ERR_SHA256]: 'ERR_SHA256',
+  [OTA_STATUS.ERR_FINALIZE]: 'ERR_FINALIZE'
+};
+
 interface NavigatorWithBluetooth {
   bluetooth?: {
     requestDevice(options: RequestDeviceOptions): Promise<BluetoothDevice>;
+    getDevices?(): Promise<BluetoothDevice[]>;
   };
 }
 
@@ -78,21 +167,64 @@ export class BleService {
 
   // Characteristics
   private combinedChar: BluetoothRemoteGATTCharacteristic | null = null;
-  private vectorChar: BluetoothRemoteGATTCharacteristic | null = null;
-  private intersectionChar: BluetoothRemoteGATTCharacteristic | null = null;
-  private tbtChar: BluetoothRemoteGATTCharacteristic | null = null;
   private controlChar: BluetoothRemoteGATTCharacteristic | null = null;
+  private otaChar: BluetoothRemoteGATTCharacteristic | null = null;
+
+  // Wireless BLE OTA state
+  private isOtaActive = false;
+  private otaAborted = false;
+  private matchedManifestEntry: OtaManifestEntry | null = null;
+  private otaWaiter: {
+    expectedType: OtaResponse['type'];
+    resolve: (rsp: OtaResponse) => void;
+    reject: (err: Error) => void;
+    timer: ReturnType<typeof setTimeout>;
+  } | null = null;
+  private boundOtaNotificationListener = (event: Event) => {
+    const value = (event.target as unknown as { value?: DataView })?.value;
+    if (value) {
+      const bytes = new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+      this.handleOtaNotification(bytes);
+    }
+  };
 
   private isIntentionalDisconnect = false;
   private reconnectAttempts = 0;
   private maxReconnectAttempts = 5;
   private reconnectTimer: any = null;
+  private boundGattDisconnectedListener = () => {
+    void this.handleGattDisconnected();
+  };
 
-  // Concurrency guard to prevent overlapping GATT writes
+  // Shared device-level GATT write queue + 20Hz BLE TX pacing
+  private gattWriteQueue: Promise<unknown> = Promise.resolve();
   private isWriting = false;
   private pendingCombinedFrame: Uint8Array | null = null;
+  private lastBleTxTime = 0;
+  private bleTxTimer: ReturnType<typeof setTimeout> | null = null;
+  private minTxIntervalMs = 50;
+
+  // Throttled metrics publication (exact internal counters, ~250ms store publish)
+  private internalPacketsSent = 0;
+  private internalBytesSent = 0;
+  private internalLastPacketTime: number | null = null;
+  private lastMetricsPublishTime = 0;
+  private metricsPublishTimer: ReturnType<typeof setTimeout> | null = null;
+  private static readonly METRICS_THROTTLE_MS = 250;
+
+  private enqueueGattWrite<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.gattWriteQueue.then(fn, fn);
+    this.gattWriteQueue = run.catch(() => {});
+    return run;
+  }
+
+  setRefreshHz(hz: number): void {
+    const clamped = Math.min(30, Math.max(5, Number.isFinite(hz) ? hz : 20));
+    this.minTxIntervalMs = Math.round(1000 / clamped);
+  }
 
   public metrics = writable<BleMetrics>(initialMetrics);
+  public otaState = writable<OtaState>(initialOtaState);
 
   constructor() {
     if (typeof navigator !== 'undefined' && !('bluetooth' in navigator)) {
@@ -118,6 +250,236 @@ export class BleService {
   }
 
   /**
+   * Returns board display/control capabilities for the active or previewed hardware.
+   */
+  getBoardCapabilities(hw?: HardwareDisplayDescriptor | null): BoardCapabilities {
+    if (hw?.capabilities) {
+      return hw.capabilities;
+    }
+
+    if (!hw) {
+      return {
+        supportsBrightness: true,
+        supportsColorTheme: true,
+        supportsRotation: true
+      };
+    }
+
+    const displayType = (hw.displayType || '').toLowerCase();
+    if (
+      !displayType.includes('amoled') &&
+      (displayType.includes('oled') || displayType.includes('mono') || displayType.includes('ssd1306'))
+    ) {
+      return {
+        supportsBrightness: false,
+        supportsColorTheme: false,
+        supportsRotation: true
+      };
+    }
+
+    // Waveshare AMOLED, GC9A01 round TFT, ST7789, and disconnected/universal preview
+    return {
+      supportsBrightness: true,
+      supportsColorTheme: true,
+      supportsRotation: true
+    };
+  }
+
+  private saveLastConnectedDeviceId(deviceId: string | undefined): void {
+    if (!deviceId || typeof localStorage === 'undefined') return;
+    try {
+      localStorage.setItem(LAST_BLE_DEVICE_ID_KEY, deviceId);
+    } catch {
+      // Ignore storage failures
+    }
+  }
+
+  private loadLastConnectedDeviceId(): string | null {
+    if (typeof localStorage === 'undefined') return null;
+    try {
+      return localStorage.getItem(LAST_BLE_DEVICE_ID_KEY);
+    } catch {
+      return null;
+    }
+  }
+
+  private async connectGattWithTimeout(
+    device: BluetoothDevice,
+    timeoutMs: number
+  ): Promise<BluetoothRemoteGATTServer | null> {
+    if (!device.gatt) return null;
+    let timedOut = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    try {
+      const server = await Promise.race([
+        device.gatt.connect().then((srv) => {
+          if (timedOut) {
+            try {
+              srv.disconnect();
+            } catch {
+              // Ignore late disconnect errors
+            }
+          }
+          return srv;
+        }),
+        new Promise<null>((resolve) => {
+          timer = setTimeout(() => {
+            timedOut = true;
+            resolve(null);
+          }, timeoutMs);
+        })
+      ]);
+      return server;
+    } catch {
+      return null;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  private async waitForDeviceAdvertisement(
+    device: BluetoothDevice,
+    timeoutMs: number
+  ): Promise<boolean> {
+    const watchAdvertisements = device.watchAdvertisements;
+    if (typeof watchAdvertisements !== 'function' || timeoutMs <= 0) {
+      return false;
+    }
+
+    const abortController = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let resolved = false;
+
+    return await new Promise<boolean>((resolve) => {
+      const finish = (ok: boolean) => {
+        if (resolved) return;
+        resolved = true;
+        if (timer) clearTimeout(timer);
+        if (typeof device.removeEventListener === 'function') {
+          device.removeEventListener('advertisementreceived', onAdv);
+        }
+        if (abortController && !abortController.signal.aborted) {
+          abortController.abort();
+        }
+        resolve(ok);
+      };
+
+      const onAdv = () => finish(true);
+
+      device.addEventListener('advertisementreceived', onAdv, { once: true });
+      timer = setTimeout(() => finish(false), timeoutMs);
+
+      try {
+        const watchPromise = abortController
+          ? watchAdvertisements.call(device, { signal: abortController.signal })
+          : watchAdvertisements.call(device);
+        watchPromise.catch(() => finish(false));
+      } catch {
+        finish(false);
+      }
+    });
+  }
+
+  /**
+   * Attempts silent 1-click reconnection to a previously permitted Kilas/Arahin device via `navigator.bluetooth.getDevices()`.
+   * Resets status cleanly to `'disconnected'` with no error banner on failure or timeout.
+   */
+  async tryAutoReconnect(): Promise<boolean> {
+    if (this.server?.connected) {
+      return true;
+    }
+    const navBt = this.navBluetooth;
+    if (typeof navigator === 'undefined' || !navBt || typeof navBt.getDevices !== 'function') {
+      return false;
+    }
+
+    let devices: BluetoothDevice[] = [];
+    try {
+      devices = await navBt.getDevices();
+    } catch {
+      return false;
+    }
+    if (!Array.isArray(devices) || devices.length === 0) {
+      return false;
+    }
+
+    const savedId = this.loadLastConnectedDeviceId();
+    const targetDevice =
+      (savedId ? devices.find((d) => d.id === savedId) : undefined) ??
+      devices.find((d) => /(kilas|arahin)/i.test(d.name || ''));
+
+    if (!targetDevice || !targetDevice.gatt) {
+      return false;
+    }
+
+    const prevDevice = this.device;
+    if (prevDevice && prevDevice !== targetDevice && typeof prevDevice.removeEventListener === 'function') {
+      prevDevice.removeEventListener('gattserverdisconnected', this.boundGattDisconnectedListener);
+    }
+
+    this.isIntentionalDisconnect = false;
+    this.device = targetDevice;
+    if (typeof targetDevice.removeEventListener === 'function') {
+      targetDevice.removeEventListener('gattserverdisconnected', this.boundGattDisconnectedListener);
+    }
+    targetDevice.addEventListener('gattserverdisconnected', this.boundGattDisconnectedListener);
+    this.updateMetrics({ status: 'connecting', lastError: null });
+
+    const TIMEOUT_MS = 4000;
+    const deadline = Date.now() + TIMEOUT_MS;
+
+    try {
+      let server = await this.connectGattWithTimeout(targetDevice, TIMEOUT_MS);
+      if (!server && typeof targetDevice.watchAdvertisements === 'function') {
+        const remaining = deadline - Date.now();
+        if (remaining > 200) {
+          const seen = await this.waitForDeviceAdvertisement(targetDevice, remaining);
+          if (seen) {
+            const connectBudget = Math.max(500, deadline - Date.now());
+            server = await this.connectGattWithTimeout(targetDevice, connectBudget);
+          }
+        }
+      }
+
+      if (!server || !server.connected) {
+        if (typeof targetDevice.removeEventListener === 'function') {
+          targetDevice.removeEventListener('gattserverdisconnected', this.boundGattDisconnectedListener);
+        }
+        this.device = null;
+        this.cleanup();
+        this.updateMetrics({ status: 'disconnected', device: null, lastError: null });
+        return false;
+      }
+
+      this.server = server;
+      const ok = await this.setupGattConnection(true);
+      if (!ok) {
+        try {
+          if (targetDevice.gatt?.connected) targetDevice.gatt.disconnect();
+        } catch {
+          // Ignore disconnect cleanup errors
+        }
+        if (typeof targetDevice.removeEventListener === 'function') {
+          targetDevice.removeEventListener('gattserverdisconnected', this.boundGattDisconnectedListener);
+        }
+        this.device = null;
+        this.cleanup();
+        this.updateMetrics({ status: 'disconnected', device: null, lastError: null });
+        return false;
+      }
+      return true;
+    } catch {
+      if (typeof targetDevice.removeEventListener === 'function') {
+        targetDevice.removeEventListener('gattserverdisconnected', this.boundGattDisconnectedListener);
+      }
+      this.device = null;
+      this.cleanup();
+      this.updateMetrics({ status: 'disconnected', device: null, lastError: null });
+      return false;
+    }
+  }
+
+  /**
    * Prompts the user with the native Web Bluetooth device picker and connects to the GATT server.
    */
   async connect(): Promise<boolean> {
@@ -133,7 +495,7 @@ export class BleService {
     this.updateMetrics({ status: 'connecting', lastError: null });
 
     try {
-      // Filter for Kilas Arahin HUD devices or accept all devices with Arahin Service UUID
+      // Filter for Kilas Arahin HUD devices and ESP32 boards
       const device = await this.navBluetooth.requestDevice({
         filters: [
           { namePrefix: 'Kilas Arahin' },
@@ -146,8 +508,12 @@ export class BleService {
         optionalServices: [BLE_GATT_UUIDS.SERVICE, 'battery_service']
       });
 
+      if (this.device && this.device !== device) {
+        this.device.removeEventListener('gattserverdisconnected', this.boundGattDisconnectedListener);
+      }
       this.device = device;
-      this.device.addEventListener('gattserverdisconnected', this.handleGattDisconnected.bind(this));
+      this.device.removeEventListener('gattserverdisconnected', this.boundGattDisconnectedListener);
+      this.device.addEventListener('gattserverdisconnected', this.boundGattDisconnectedListener);
 
       return await this.setupGattConnection();
     } catch (err: any) {
@@ -168,42 +534,49 @@ export class BleService {
   /**
    * Sets up GATT services and characteristics on the paired Bluetooth device.
    */
-  private async setupGattConnection(): Promise<boolean> {
+  private async setupGattConnection(silent = false): Promise<boolean> {
     if (!this.device || !this.device.gatt) {
       return false;
     }
 
     try {
-      const server = await this.device.gatt.connect();
+      let server = this.server?.connected ? this.server : await this.device.gatt.connect();
       this.server = server;
 
-      // Acquire Primary HUD Service
-      const service = await server.getPrimaryService(BLE_GATT_UUIDS.SERVICE);
-      this.service = service;
+      // Acquire Primary HUD Service with brief retries (Windows BLE often finishes GATT discovery
+      // or connection-param update 100-400ms after gatt.connect() resolves)
+      let service: BluetoothRemoteGATTService | null = null;
+      let lastServiceErr: unknown = null;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        try {
+          if (!server.connected && this.device.gatt) {
+            server = await this.device.gatt.connect();
+            this.server = server;
+          }
+          service = await server.getPrimaryService(BLE_GATT_UUIDS.SERVICE);
+          this.service = service;
+          break;
+        } catch (err) {
+          lastServiceErr = err;
+          if (attempt < 2) {
+            await new Promise((r) => setTimeout(r, 250 * (attempt + 1)));
+          }
+        }
+      }
+      if (!service) {
+        const detail = lastServiceErr instanceof Error ? lastServiceErr.message : '';
+        throw new Error(
+          detail
+            ? `GATT service discovery failed for "${this.device.name || 'Unknown'}" (${detail}).`
+            : `Device "${this.device.name || 'Unknown'}" is not a Kilas Arahin ESP32 HUD.`
+        );
+      }
 
-      // Acquire Characteristics (gracefully handling missing optional characteristics)
+      // Acquire Unified Combined Frame Characteristic
       try {
         this.combinedChar = await service.getCharacteristic(BLE_GATT_UUIDS.COMBINED_CHAR);
       } catch {
         this.combinedChar = null;
-      }
-
-      try {
-        this.vectorChar = await service.getCharacteristic(BLE_GATT_UUIDS.VECTOR_CHAR);
-      } catch {
-        this.vectorChar = null;
-      }
-
-      try {
-        this.intersectionChar = await service.getCharacteristic(BLE_GATT_UUIDS.INTERSECTION_CHAR);
-      } catch {
-        this.intersectionChar = null;
-      }
-
-      try {
-        this.tbtChar = await service.getCharacteristic(BLE_GATT_UUIDS.TBT_CHAR);
-      } catch {
-        this.tbtChar = null;
       }
 
       let hardwareDesc: HardwareDisplayDescriptor = HARDWARE_DISPLAY_TYPES[0x00]; // Default: 1.28" Round GC9A01
@@ -236,24 +609,59 @@ export class BleService {
         this.controlChar = null;
       }
 
+      // Optional Wireless OTA Characteristic (absent on older firmware)
+      let otaSupported = false;
+      try {
+        this.otaChar = await service.getCharacteristic(BLE_GATT_UUIDS.OTA_CHAR);
+        if (this.otaChar) {
+          if (this.otaChar.startNotifications) {
+            await this.otaChar.startNotifications();
+          }
+          if (this.otaChar.addEventListener) {
+            this.otaChar.addEventListener('characteristicvaluechanged', this.boundOtaNotificationListener);
+          }
+          otaSupported = true;
+        }
+      } catch {
+        this.otaChar = null;
+        otaSupported = false;
+      }
+
+      this.lastSentCombined = null;
       this.reconnectAttempts = 0;
+      this.saveLastConnectedDeviceId(this.device.id);
       this.updateMetrics({
         status: 'connected',
         device: {
           id: this.device.id,
           name: this.device.name || 'Kilas Arahin',
-          hardware: hardwareDesc
+          hardware: hardwareDesc,
+          supportsCombined: true
         },
         lastError: null
       });
 
+      this.matchedManifestEntry = null;
+      this.updateOtaState({
+        ...initialOtaState,
+        supported: otaSupported,
+        currentVersion: hardwareDesc.firmwareVersion ?? null,
+        boardName: hardwareDesc.displayName ?? null
+      });
+
+      if (otaSupported) {
+        void this.checkOtaUpdate();
+      }
+
       return true;
     } catch (err: any) {
-      console.warn('[BLE] GATT setup error:', err);
-      this.updateMetrics({
-        status: 'error',
-        lastError: `GATT Connection failed: ${err.message}`
-      });
+      if (!silent) {
+        console.warn('[BLE] GATT setup error:', err);
+        this.updateMetrics({
+          status: 'error',
+          lastError: `GATT Connection failed: ${err.message}`
+        });
+      }
       return false;
     }
   }
@@ -262,6 +670,10 @@ export class BleService {
    * Handles unexpected GATT server disconnections and triggers automatic reconnect.
    */
   private async handleGattDisconnected(): Promise<void> {
+    if (get(this.otaState).phase === 'rebooting') {
+      this.updateOtaState({ phase: 'done', updateAvailable: false });
+    }
+
     if (this.isIntentionalDisconnect) {
       this.cleanup();
       this.updateMetrics({ status: 'disconnected', device: null });
@@ -275,7 +687,12 @@ export class BleService {
       this.reconnectAttempts++;
       const delay = Math.min(1000 * Math.pow(1.5, this.reconnectAttempts), 8000);
 
+      if (this.reconnectTimer) {
+        clearTimeout(this.reconnectTimer);
+        this.reconnectTimer = null;
+      }
       this.reconnectTimer = setTimeout(async () => {
+        this.reconnectTimer = null;
         const success = await this.setupGattConnection();
         if (!success && !this.isIntentionalDisconnect) {
           this.handleGattDisconnected();
@@ -318,15 +735,47 @@ export class BleService {
   }
 
   private cleanup(): void {
+    if (this.otaChar && this.otaChar.removeEventListener) {
+      try {
+        this.otaChar.removeEventListener('characteristicvaluechanged', this.boundOtaNotificationListener);
+      } catch {
+        // ignore listener cleanup errors
+      }
+    }
+    this.rejectOtaWaiter(new Error('BLE device disconnected during OTA'));
     this.server = null;
     this.service = null;
     this.combinedChar = null;
-    this.vectorChar = null;
-    this.intersectionChar = null;
-    this.tbtChar = null;
     this.controlChar = null;
+    this.otaChar = null;
+    this.isOtaActive = false;
+    this.otaAborted = false;
+    this.matchedManifestEntry = null;
+    const prevPhase = get(this.otaState).phase;
+    this.otaState.set(
+      prevPhase === 'done' || prevPhase === 'rebooting'
+        ? { ...initialOtaState, phase: 'done', percent: 100 }
+        : { ...initialOtaState }
+    );
+    if (this.metricsPublishTimer) {
+      this.flushTransmissionMetrics();
+    }
+    if (this.bleTxTimer) {
+      clearTimeout(this.bleTxTimer);
+      this.bleTxTimer = null;
+    }
     this.isWriting = false;
     this.pendingCombinedFrame = null;
+    this.pendingCombinedForce = false;
+    this.lastSentCombined = null;
+  }
+
+  private static bytesEqual(a: Uint8Array | null, b: Uint8Array): boolean {
+    if (a === null || a.length !== b.length) return false;
+    for (let i = 0; i < b.length; i++) {
+      if (a[i] !== b[i]) return false;
+    }
+    return true;
   }
 
   /**
@@ -351,36 +800,119 @@ export class BleService {
     }
   }
 
+  private static readonly TBT_STRUCTURAL_MASK = 0x8D; // FULL_SYNC | HAS_ROAD_NAME | HAS_LANES | HAS_OPCODE
+
+  private static isTbtClear(tbt: Uint8Array): boolean {
+    return tbt.length === 1 && tbt[0] === 0x00;
+  }
+
+  private static preserveStructuralTbtInCombined(prevFrame: Uint8Array | null, nextFrame: Uint8Array): Uint8Array {
+    if (!prevFrame || prevFrame.length < 3 || nextFrame.length < 3) return nextFrame;
+    const nextLenA = nextFrame[0];
+    const nextLenB = nextFrame[1];
+    const nextLenC = nextFrame[2];
+    const nextTbt = (nextLenC > 0 && 3 + nextLenA + nextLenB + nextLenC <= nextFrame.length)
+      ? nextFrame.subarray(3 + nextLenA + nextLenB, 3 + nextLenA + nextLenB + nextLenC)
+      : new Uint8Array(0);
+    if (BleService.isTbtClear(nextTbt)) {
+      return nextFrame;
+    }
+
+    const prevLenA = prevFrame[0];
+    const prevLenB = prevFrame[1];
+    const prevLenC = prevFrame[2];
+    if (prevLenC === 0 || 3 + prevLenA + prevLenB + prevLenC > prevFrame.length) return nextFrame;
+    const prevTbt = prevFrame.subarray(3 + prevLenA + prevLenB, 3 + prevLenA + prevLenB + prevLenC);
+    const prevStruct = prevTbt[0] & BleService.TBT_STRUCTURAL_MASK;
+    if (prevStruct === 0) return nextFrame;
+
+    if (nextTbt.length > 0) {
+      const nextStruct = nextTbt[0] & BleService.TBT_STRUCTURAL_MASK;
+      if ((nextTbt[0] & 0x80) !== 0 || (prevStruct & ~nextStruct) === 0) {
+        return nextFrame;
+      }
+    }
+
+    // Splice prevTbt into nextFrame so opcode/road_name/lanes are never dropped by 50ms throttling
+    const merged = new Uint8Array(3 + nextLenA + nextLenB + prevLenC);
+    merged[0] = nextLenA;
+    merged[1] = nextLenB;
+    merged[2] = prevLenC;
+    merged.set(nextFrame.subarray(3, 3 + nextLenA + nextLenB), 3);
+    merged.set(prevTbt, 3 + nextLenA + nextLenB);
+    return merged;
+  }
+
+  private lastSentCombined: Uint8Array | null = null;
+  private pendingCombinedForce = false;
+
   /**
    * Transmits a 1x Unified Combined Frame to the ESP32 HUD.
-   * Utilizes a drop-oldest concurrency queue so the HUD never lags behind GPS.
+   * Utilizes a drop-oldest concurrency queue and byte-level deduplication so stationary/stopped state sends 0 packets.
    */
-  async sendCombinedFrame(frame: Uint8Array): Promise<boolean> {
-    if (!this.server?.connected || !this.combinedChar) {
+  async sendCombinedFrame(frame: Uint8Array, force = false): Promise<boolean> {
+    if (this.isOtaActive || !this.server?.connected || !this.combinedChar) {
+      return false;
+    }
+    if (force) {
+      this.lastSentCombined = null;
+      this.pendingCombinedFrame = null;
+      this.pendingCombinedForce = false;
+    } else if (BleService.bytesEqual(this.lastSentCombined, frame)) {
       return false;
     }
 
-    if (this.isWriting) {
-      this.pendingCombinedFrame = frame;
+    const now = Date.now();
+    const elapsed = now - this.lastBleTxTime;
+    if (this.isWriting || elapsed < this.minTxIntervalMs) {
+      if (this.pendingCombinedFrame !== null) {
+        recordBleCoalesced();
+      }
+      this.pendingCombinedFrame = BleService.preserveStructuralTbtInCombined(this.pendingCombinedFrame, frame);
+      this.pendingCombinedForce = this.pendingCombinedForce || force;
+      if (!this.isWriting && !this.bleTxTimer) {
+        const waitMs = Math.max(10, this.minTxIntervalMs - elapsed);
+        this.bleTxTimer = setTimeout(() => {
+          this.bleTxTimer = null;
+          const next = this.pendingCombinedFrame;
+          const nextForce = this.pendingCombinedForce;
+          this.pendingCombinedFrame = null;
+          this.pendingCombinedForce = false;
+          if (next) this.sendCombinedFrame(next, nextForce).catch(() => {});
+        }, waitMs);
+      }
       return true;
     }
 
     this.isWriting = true;
+    this.lastBleTxTime = now;
     try {
-      const ok = await this.writeCharacteristicFast(this.combinedChar, frame);
+      const writeStart = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      const ok = await this.enqueueGattWrite(async () => {
+        if (this.isOtaActive || !this.server?.connected || !this.combinedChar) {
+          return false;
+        }
+        return await this.writeCharacteristicFast(this.combinedChar, frame);
+      });
       if (ok) {
+        const writeMs = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - writeStart;
+        this.lastSentCombined = new Uint8Array(frame);
         this.recordTransmissionMetrics(frame.length);
+        recordBleWrite(writeMs, frame.length);
       }
-
-      // If a newer frame arrived while writing, immediately dispatch the newest one
-      if (this.pendingCombinedFrame) {
-        const next = this.pendingCombinedFrame;
-        this.pendingCombinedFrame = null;
-        this.isWriting = false;
-        return await this.sendCombinedFrame(next);
-      }
-
       this.isWriting = false;
+
+      if (this.pendingCombinedFrame && !this.bleTxTimer) {
+        const waitMs = Math.max(10, this.minTxIntervalMs - (Date.now() - this.lastBleTxTime));
+        this.bleTxTimer = setTimeout(() => {
+          this.bleTxTimer = null;
+          const next = this.pendingCombinedFrame;
+          const nextForce = this.pendingCombinedForce;
+          this.pendingCombinedFrame = null;
+          this.pendingCombinedForce = false;
+          if (next) this.sendCombinedFrame(next, nextForce).catch(() => {});
+        }, waitMs);
+      }
       return ok;
     } catch {
       this.isWriting = false;
@@ -389,50 +921,132 @@ export class BleService {
   }
 
   /**
-   * Transmits across 3 separate GATT characteristics (Vector, Intersections, TBT).
+   * Transmits a Hardware Control command (Theme, Brightness, Road Width, HUD View) sequentially
+   * through the shared device-level GATT write queue so control commands never collide with nav writes.
    */
-  async sendSeparatePackets(
-    vectorBytes: Uint8Array,
-    intersectionBytes: Uint8Array,
-    tbtBytes: Uint8Array
-  ): Promise<boolean> {
-    if (!this.server?.connected) {
+  async sendControlCommand(command: Uint8Array): Promise<boolean> {
+    if (this.isOtaActive || !this.server?.connected || !this.controlChar) {
       return false;
     }
-
-    let totalBytes = 0;
-
-    if (vectorBytes && vectorBytes.length > 0 && this.vectorChar) {
-      const ok = await this.writeCharacteristicFast(this.vectorChar, vectorBytes);
-      if (ok) totalBytes += vectorBytes.length;
-    }
-
-    if (intersectionBytes && intersectionBytes.length > 0 && this.intersectionChar) {
-      const ok = await this.writeCharacteristicFast(this.intersectionChar, intersectionBytes);
-      if (ok) totalBytes += intersectionBytes.length;
-    }
-
-    if (tbtBytes && tbtBytes.length > 0 && this.tbtChar) {
-      const ok = await this.writeCharacteristicFast(this.tbtChar, tbtBytes);
-      if (ok) totalBytes += tbtBytes.length;
-    }
-
-    if (totalBytes > 0) {
-      this.recordTransmissionMetrics(totalBytes);
-      return true;
-    }
-
-    return false;
+    return await this.enqueueGattWrite(async () => {
+      if (this.isOtaActive || !this.server?.connected || !this.controlChar) {
+        return false;
+      }
+      return await this.writeCharacteristicFast(this.controlChar, command);
+    });
   }
 
   /**
-   * Transmits a Hardware Control command (Theme, Brightness, Road Width) to the ESP32 display.
+   * Transmits live Telemetry & Battery state to the ESP32 display.
    */
-  async sendControlCommand(command: Uint8Array): Promise<boolean> {
-    if (!this.server?.connected || !this.controlChar) {
+  async sendTelemetrySync(data: Parameters<typeof BlePacketProtocol.encodeTelemetrySync>[0]): Promise<boolean> {
+    if (this.isOtaActive) {
       return false;
     }
-    return await this.writeCharacteristicFast(this.controlChar, command);
+    const packet = BlePacketProtocol.encodeTelemetrySync(data);
+    return await this.sendControlCommand(packet);
+  }
+
+  /**
+   * Streams a route polyline to the ESP32 SPI Flash `/tracks/` directory over BLE for standalone phone-free riding.
+   */
+  async uploadTrack(
+    route: { name?: string; summary?: string; points: Array<{ lat: number; lng: number }>; distanceMeters?: number },
+    onProgress?: (pct: number) => void
+  ): Promise<boolean> {
+    if (!this.server?.connected || !this.controlChar || !route.points || route.points.length === 0) {
+      return false;
+    }
+
+    const routeName = (route.name || route.summary || 'Standalone Track').slice(0, 31);
+    const routeId = Math.floor(Math.random() * 60000) + 1;
+    const totalDist = route.distanceMeters || 0;
+    const totalPts = route.points.length;
+
+    // 1. Send Track Header (0xFD 0x01)
+    const headerPacket = BlePacketProtocol.encodeTrackUploadHeader(routeId, routeName, totalDist, totalPts);
+    const headerOk = await this.sendControlCommand(headerPacket);
+    if (!headerOk) return false;
+
+    if (onProgress) onProgress(5);
+
+    // 2. Send Point Chunks in bursts of 16 points (~135 bytes per packet)
+    const CHUNK_SIZE = 16;
+    const totalChunks = Math.ceil(totalPts / CHUNK_SIZE);
+
+    for (let chunkIdx = 0; chunkIdx < totalChunks; chunkIdx++) {
+      const start = chunkIdx * CHUNK_SIZE;
+      const chunkPoints = route.points.slice(start, start + CHUNK_SIZE);
+      const chunkPacket = BlePacketProtocol.encodeTrackPointChunk(routeId, chunkIdx, chunkPoints);
+
+      const chunkOk = await this.sendControlCommand(chunkPacket);
+      if (!chunkOk) {
+        console.warn(`[BLE] Failed to write track chunk ${chunkIdx}/${totalChunks}`);
+      }
+
+      if (onProgress) {
+        const pct = Math.round(5 + ((chunkIdx + 1) / totalChunks) * 90);
+        onProgress(Math.min(95, pct));
+      }
+    }
+
+    // 3. Send Finalize Packet (0xFD 0x03)
+    const finalizePacket = BlePacketProtocol.encodeTrackUploadFinalize(routeId);
+    await this.sendControlCommand(finalizePacket);
+
+    if (onProgress) onProgress(100);
+    return true;
+  }
+
+  /**
+   * Requests the list of available recorded ride logs stored on the ESP32 Flash.
+   */
+  async fetchAvailableLogs(): Promise<Array<{
+    filename: string;
+    startTimestamp: number;
+    pointCount: number;
+    totalDistanceMeters: number;
+    isSynced: boolean;
+  }>> {
+    if (!this.server?.connected || !this.controlChar) {
+      return [];
+    }
+
+    const req = BlePacketProtocol.encodeQueryLogsRequest();
+    await this.sendControlCommand(req);
+
+    // If readValue is supported on controlChar, read immediate response buffer
+    if (this.controlChar.readValue) {
+      try {
+        const val = await this.controlChar.readValue();
+        const bytes = new Uint8Array(val.buffer);
+        if (bytes[0] === 0xFE && bytes[1] === 0x01) {
+          return BlePacketProtocol.decodeQueryLogsResponse(bytes);
+        }
+      } catch {
+        // notification handler fallback
+      }
+    }
+
+    return [];
+  }
+
+  /**
+   * Marks a ride log as synced in the ESP32 LittleFS flash header.
+   */
+  async markLogSynced(filename: string): Promise<boolean> {
+    if (!this.server?.connected || !this.controlChar) return false;
+    const req = BlePacketProtocol.encodeMarkLogSyncedRequest(filename);
+    return await this.sendControlCommand(req);
+  }
+
+  /**
+   * Wipes all recorded ride logs on the ESP32.
+   */
+  async wipeAllLogs(): Promise<boolean> {
+    if (!this.server?.connected || !this.controlChar) return false;
+    const req = BlePacketProtocol.encodeWipeLogsRequest();
+    return await this.sendControlCommand(req);
   }
 
   /**
@@ -450,6 +1064,7 @@ export class BleService {
   }
 
   private onSignalHandler: ((signal: number, param1: number, param2: number) => void) | null = null;
+  private onLogQueryHandler: ((logs: any[]) => void) | null = null;
 
   private handleControlNotification(bytes: Uint8Array): void {
     if (bytes.length === 0) return;
@@ -473,15 +1088,516 @@ export class BleService {
         this.onSignalHandler(packet.signal, packet.param1, packet.param2);
       }
     }
+    // 0xFE: Ride Log Sync Response
+    else if (bytes[0] === 0xFE && bytes[1] === 0x01) {
+      const logs = BlePacketProtocol.decodeQueryLogsResponse(bytes);
+      if (this.onLogQueryHandler) {
+        this.onLogQueryHandler(logs);
+      }
+    }
+  }
+
+  private flushTransmissionMetrics(): void {
+    if (this.metricsPublishTimer) {
+      clearTimeout(this.metricsPublishTimer);
+      this.metricsPublishTimer = null;
+    }
+    this.lastMetricsPublishTime = Date.now();
+    const packetsSent = this.internalPacketsSent;
+    const bytesSent = this.internalBytesSent;
+    const lastPacketTime = this.internalLastPacketTime;
+    this.metrics.update((m) => ({
+      ...m,
+      packetsSent,
+      bytesSent,
+      lastPacketTime
+    }));
   }
 
   private recordTransmissionMetrics(bytes: number): void {
-    this.metrics.update((m) => ({
-      ...m,
-      packetsSent: m.packetsSent + 1,
-      bytesSent: m.bytesSent + bytes,
-      lastPacketTime: Date.now()
-    }));
+    this.internalPacketsSent += 1;
+    this.internalBytesSent += bytes;
+    const now = Date.now();
+    this.internalLastPacketTime = now;
+
+    const elapsed = now - this.lastMetricsPublishTime;
+    if (elapsed >= BleService.METRICS_THROTTLE_MS) {
+      this.flushTransmissionMetrics();
+    } else if (!this.metricsPublishTimer) {
+      this.metricsPublishTimer = setTimeout(() => {
+        this.flushTransmissionMetrics();
+      }, BleService.METRICS_THROTTLE_MS - elapsed);
+    }
+  }
+
+  // ==================== WIRELESS BLE OTA ====================
+
+  private updateOtaState(partial: Partial<OtaState>): void {
+    this.otaState.update((s) => ({ ...s, ...partial }));
+  }
+
+  private resolveHardwareTypeId(hw: HardwareDisplayDescriptor | undefined): number | null {
+    if (!hw) return null;
+    if (typeof hw.hardwareTypeId === 'number') return hw.hardwareTypeId;
+    for (const [idStr, desc] of Object.entries(HARDWARE_DISPLAY_TYPES)) {
+      if (desc.displayType === hw.displayType) {
+        return Number(idStr);
+      }
+    }
+    return null;
+  }
+
+  private rejectOtaWaiter(err: Error): void {
+    if (this.otaWaiter) {
+      const waiter = this.otaWaiter;
+      this.otaWaiter = null;
+      clearTimeout(waiter.timer);
+      waiter.reject(err);
+    }
+  }
+
+  private handleOtaNotification(bytes: Uint8Array): void {
+    const rsp = BlePacketProtocol.decodeOtaResponse(bytes);
+    if (!rsp || !this.otaWaiter) return;
+
+    if (rsp.type === this.otaWaiter.expectedType || rsp.status !== OTA_STATUS.OK) {
+      const waiter = this.otaWaiter;
+      this.otaWaiter = null;
+      clearTimeout(waiter.timer);
+      waiter.resolve(rsp);
+    }
+  }
+
+  private waitForOtaResponse(expectedType: OtaResponse['type'], timeoutMs = 10000): Promise<OtaResponse> {
+    this.rejectOtaWaiter(new Error('Superseded by new OTA waiter'));
+    return new Promise<OtaResponse>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        if (this.otaWaiter && this.otaWaiter.resolve === resolve) {
+          this.otaWaiter = null;
+          reject(new Error(`OTA timeout waiting for ${expectedType}`));
+        }
+      }, timeoutMs);
+      this.otaWaiter = { expectedType, resolve, reject, timer };
+    });
+  }
+
+  private async writeOtaWithResponse(data: Uint8Array): Promise<void> {
+    if (!this.otaChar) throw new Error('OTA characteristic unavailable');
+    if (typeof this.otaChar.writeValueWithResponse === 'function') {
+      await this.otaChar.writeValueWithResponse(data as unknown as BufferSource);
+    } else {
+      await this.otaChar.writeValue(data as unknown as BufferSource);
+    }
+  }
+
+  private async writeOtaWithoutResponse(data: Uint8Array): Promise<void> {
+    if (!this.otaChar) throw new Error('OTA characteristic unavailable');
+    if (typeof this.otaChar.writeValueWithoutResponse === 'function') {
+      await this.otaChar.writeValueWithoutResponse(data as unknown as BufferSource);
+    } else {
+      await this.writeOtaWithResponse(data);
+    }
+  }
+
+  private static toHex(bytes: Uint8Array): string {
+    return Array.from(bytes)
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+  }
+
+  private resolveOtaSource(source?: OtaFirmwareSource): OtaFirmwareSource {
+    if (!isDevBuild()) return 'github';
+    return source === 'github' || source === 'local' ? source : 'local';
+  }
+
+  private resolveBoardId(hw: HardwareDisplayDescriptor | undefined): string | null {
+    if (!hw) return null;
+    const dt = (hw.displayType || '').toLowerCase();
+    if (dt.includes('waveshare') || dt.includes('amoled')) {
+      return 'waveshare_s3_amoled_175';
+    }
+    if (dt.includes('oled') || dt.includes('ssd1306') || dt.includes('mono')) {
+      return 'ssd1306_oled';
+    }
+    const hwTypeId = this.resolveHardwareTypeId(hw);
+    if (hwTypeId === 4 || hwTypeId === 1) {
+      return 'waveshare_s3_amoled_175';
+    }
+    return null;
+  }
+
+  private static parseReleaseSemver(tagName: string | undefined | null): string | null {
+    if (typeof tagName !== 'string') return null;
+    const trimmed = tagName.trim();
+    if (!trimmed) return null;
+    const match = trimmed.match(/v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)/i);
+    return match ? match[1] : trimmed.replace(/^v/i, '') || null;
+  }
+
+  /**
+   * Checks for OTA firmware updates from GitHub Releases (`'github'`) or local dev manifest (`'local'`).
+   * In production builds, `'github'` is always enforced.
+   */
+  async checkOtaUpdate(source?: OtaFirmwareSource): Promise<boolean> {
+    const resolvedSource = this.resolveOtaSource(source);
+
+    if (!this.server?.connected || !this.otaChar) {
+      this.updateOtaState({
+        supported: false,
+        updateAvailable: false,
+        downloadUrl: null,
+        source: resolvedSource
+      });
+      return false;
+    }
+
+    const hw = get(this.metrics).device?.hardware;
+    const hwTypeId = this.resolveHardwareTypeId(hw);
+    const currentVersion = hw?.firmwareVersion ?? null;
+
+    this.updateOtaState({
+      supported: true,
+      phase: 'checking',
+      currentVersion,
+      boardName: hw?.displayName ?? null,
+      downloadUrl: null,
+      source: resolvedSource,
+      error: null
+    });
+
+    try {
+      if (resolvedSource === 'github') {
+        this.matchedManifestEntry = null;
+        const boardId = this.resolveBoardId(hw);
+        const expectedAssetName = boardId ? `arahin_${boardId}_ota.bin` : null;
+
+        let release: { tag_name?: string; draft?: boolean; assets?: Array<{ name?: string; browser_download_url?: string }> } | null = null;
+        const latestRes = await fetch(`${GITHUB_RELEASES_API}/latest`, {
+          cache: 'no-store',
+          headers: { Accept: 'application/vnd.github+json' }
+        });
+        if (latestRes.ok) {
+          release = await latestRes.json();
+        } else if (latestRes.status === 404) {
+          const listRes = await fetch(GITHUB_RELEASES_API, {
+            cache: 'no-store',
+            headers: { Accept: 'application/vnd.github+json' }
+          });
+          if (!listRes.ok) {
+            throw new Error(`GitHub Releases fetch failed (HTTP ${listRes.status})`);
+          }
+          const releases = await listRes.json();
+          if (Array.isArray(releases)) {
+            release = releases.find((r) => !r?.draft) ?? null;
+          }
+        } else {
+          throw new Error(`GitHub Releases fetch failed (HTTP ${latestRes.status})`);
+        }
+
+        const assets = Array.isArray(release?.assets) ? release.assets : [];
+        const matchedAsset = expectedAssetName
+          ? assets.find((a) => a?.name === expectedAssetName && typeof a?.browser_download_url === 'string') ?? null
+          : null;
+        const downloadUrl = matchedAsset?.browser_download_url ?? null;
+        const latestVersion = BleService.parseReleaseSemver(release?.tag_name);
+        const updateAvailable =
+          Boolean(downloadUrl && latestVersion && currentVersion) &&
+          BlePacketProtocol.compareSemver(currentVersion!, latestVersion!) < 0;
+
+        this.updateOtaState({
+          phase: 'idle',
+          currentVersion,
+          latestVersion,
+          updateAvailable,
+          boardName: hw?.displayName ?? boardId ?? null,
+          downloadUrl,
+          source: 'github',
+          error: null
+        });
+
+        return updateAvailable;
+      }
+
+      const res = await fetch('/firmware/ota_manifest.json', { cache: 'no-store' });
+      if (!res.ok) {
+        throw new Error(`Manifest fetch failed (HTTP ${res.status})`);
+      }
+      const manifest = await res.json();
+      const rawEntries: OtaManifestEntry[] = Array.isArray(manifest)
+        ? manifest
+        : Array.isArray(manifest?.boards)
+          ? manifest.boards
+          : manifest?.boards && typeof manifest.boards === 'object'
+            ? (Object.values(manifest.boards) as OtaManifestEntry[])
+            : Array.isArray(manifest?.targets)
+              ? manifest.targets
+              : Array.isArray(manifest?.entries)
+                ? manifest.entries
+                : Array.isArray(manifest?.firmware)
+                  ? manifest.firmware
+                  : [];
+
+      const entry =
+        hwTypeId !== null
+          ? rawEntries.find((e) => Number(e.hardware_type_id) === hwTypeId) ?? null
+          : null;
+
+      this.matchedManifestEntry = entry;
+      const latestVersion = entry?.version ?? (typeof manifest?.version === 'string' ? manifest.version : null);
+      const downloadUrl = entry?.ota_bin ? `/firmware/${entry.ota_bin}` : null;
+      const updateAvailable =
+        Boolean(entry && latestVersion && currentVersion) &&
+        BlePacketProtocol.compareSemver(currentVersion!, latestVersion!) < 0;
+
+      this.updateOtaState({
+        phase: 'idle',
+        currentVersion,
+        latestVersion,
+        updateAvailable,
+        boardName: entry?.board_name || entry?.name || entry?.board || hw?.displayName || null,
+        downloadUrl,
+        source: 'local',
+        error: null
+      });
+
+      return updateAvailable;
+    } catch (err: any) {
+      this.updateOtaState({
+        phase: 'idle',
+        downloadUrl: null,
+        error: err?.message || 'Failed to check OTA update'
+      });
+      return false;
+    }
+  }
+
+  /**
+   * Flashes firmware wirelessly over BLE (`OTA_CHAR`).
+   * Downloads the matched board binary from GitHub Releases (`'github'`) or `/firmware/<ota_bin>` (`'local'` in dev).
+   */
+  async startOtaUpdate(source?: OtaFirmwareSource): Promise<boolean> {
+    if (!this.server?.connected || !this.otaChar) {
+      this.updateOtaState({ phase: 'error', error: 'OTA characteristic is not available on this device' });
+      return false;
+    }
+    if (this.isOtaActive) {
+      return false;
+    }
+
+    const resolvedSource = this.resolveOtaSource(source);
+    this.isOtaActive = true;
+    this.otaAborted = false;
+
+    // Pause and clear any pending navigation BLE frames
+    if (this.metricsPublishTimer) {
+      this.flushTransmissionMetrics();
+    }
+    if (this.bleTxTimer) {
+      clearTimeout(this.bleTxTimer);
+      this.bleTxTimer = null;
+    }
+    this.pendingCombinedFrame = null;
+    this.pendingCombinedForce = false;
+
+    try {
+      this.updateOtaState({
+        phase: 'downloading',
+        percent: 0,
+        bytesSent: 0,
+        totalBytes: 0,
+        speedKbps: 0,
+        source: resolvedSource,
+        error: null
+      });
+
+      let firmwareBuffer: ArrayBuffer;
+      let expectedSha256Hex: string | null = null;
+
+      if (resolvedSource === 'github') {
+        const currentOta = get(this.otaState);
+        if (!currentOta.downloadUrl || currentOta.source !== 'github') {
+          await this.checkOtaUpdate('github');
+        }
+        const downloadUrl = get(this.otaState).downloadUrl;
+        if (!downloadUrl) {
+          throw new Error('No matching OTA firmware asset found in GitHub Releases for this hardware');
+        }
+        const res = await fetch(downloadUrl, { cache: 'no-store' });
+        if (!res.ok) {
+          throw new Error(`Firmware download failed (HTTP ${res.status})`);
+        }
+        firmwareBuffer = await res.arrayBuffer();
+      } else {
+        if (!this.matchedManifestEntry || get(this.otaState).source !== 'local') {
+          await this.checkOtaUpdate('local');
+        }
+        const entry = this.matchedManifestEntry;
+        if (!entry || !entry.ota_bin) {
+          throw new Error('No matching OTA firmware found in manifest for this hardware');
+        }
+        const res = await fetch(`/firmware/${entry.ota_bin}`, { cache: 'no-store' });
+        if (!res.ok) {
+          throw new Error(`Firmware download failed (HTTP ${res.status})`);
+        }
+        firmwareBuffer = await res.arrayBuffer();
+        expectedSha256Hex = (entry.sha256 || entry.ota_sha256 || '').trim().toLowerCase() || null;
+      }
+
+      if (this.otaAborted) return false;
+
+      const firmwareBytes = new Uint8Array(firmwareBuffer);
+      const totalBytes = firmwareBytes.length;
+      if (totalBytes === 0) {
+        throw new Error('Firmware binary is empty');
+      }
+
+      // Compute SHA-256 digest
+      const digestBuf = await crypto.subtle.digest('SHA-256', firmwareBuffer);
+      const sha256Bytes = new Uint8Array(digestBuf);
+      if (expectedSha256Hex) {
+        const actualHex = BleService.toHex(sha256Bytes);
+        if (actualHex !== expectedSha256Hex) {
+          throw new Error('Firmware SHA-256 checksum mismatch against manifest');
+        }
+      }
+
+      if (this.otaAborted) return false;
+
+      this.updateOtaState({
+        phase: 'flashing',
+        totalBytes,
+        bytesSent: 0,
+        percent: 0,
+        speedKbps: 0
+      });
+
+      // 1. Send BEGIN and wait for BEGIN_ACK
+      const REQUESTED_CHUNK = 480;
+      const beginAckPromise = this.waitForOtaResponse('begin_ack', 10000);
+      await this.writeOtaWithResponse(
+        BlePacketProtocol.encodeOtaBegin(totalBytes, REQUESTED_CHUNK, sha256Bytes)
+      );
+      const beginAck = await beginAckPromise;
+      if (beginAck.type !== 'begin_ack' || beginAck.status !== OTA_STATUS.OK) {
+        const code = OTA_STATUS_LABELS[beginAck.status] ?? `0x${beginAck.status.toString(16)}`;
+        throw new Error(`OTA BEGIN rejected (${code})`);
+      }
+
+      const chunkSize = Math.max(20, Math.min(480, beginAck.maxChunk || 240));
+      const WINDOW_SIZE = 16;
+      const startTimeMs = Date.now();
+
+      // 2. Stream DATA chunks in windows of 16
+      let offset = 0;
+      let seq = 0;
+      while (offset < totalBytes) {
+        if (this.otaAborted) return false;
+
+        const end = Math.min(offset + chunkSize, totalBytes);
+        const payload = firmwareBytes.subarray(offset, end);
+        const packet = BlePacketProtocol.encodeOtaData(seq, payload);
+
+        const isLastChunk = end >= totalBytes;
+        const isWindowEnd = (seq % WINDOW_SIZE) === (WINDOW_SIZE - 1) || isLastChunk;
+
+        if (isWindowEnd) {
+          const progressPromise = this.waitForOtaResponse('progress_ack', 10000);
+          await this.writeOtaWithResponse(packet);
+          const progressAck = await progressPromise;
+          if (progressAck.type !== 'progress_ack' || progressAck.status !== OTA_STATUS.OK) {
+            const code = OTA_STATUS_LABELS[progressAck.status] ?? `0x${progressAck.status.toString(16)}`;
+            throw new Error(`OTA chunk error at seq ${seq} (${code})`);
+          }
+        } else {
+          await this.writeOtaWithoutResponse(packet);
+        }
+
+        offset = end;
+        seq = (seq + 1) & 0xFFFF;
+
+        const elapsedSec = Math.max(0.05, (Date.now() - startTimeMs) / 1000);
+        const speedKbps = Number(((offset / 1024) / elapsedSec).toFixed(1));
+        const percent = Math.min(99, Math.round((offset / totalBytes) * 100));
+
+        this.updateOtaState({
+          bytesSent: offset,
+          percent,
+          speedKbps
+        });
+      }
+
+      if (this.otaAborted) return false;
+
+      // 3. Send END and wait for END_ACK
+      this.updateOtaState({ phase: 'verifying', percent: 99 });
+      const endAckPromise = this.waitForOtaResponse('end_ack', 15000);
+      await this.writeOtaWithResponse(BlePacketProtocol.encodeOtaEnd());
+      const endAck = await endAckPromise;
+      if (endAck.type !== 'end_ack' || endAck.status !== OTA_STATUS.OK) {
+        const code = OTA_STATUS_LABELS[endAck.status] ?? `0x${endAck.status.toString(16)}`;
+        throw new Error(`OTA verification failed (${code})`);
+      }
+
+      // 4. Device will reboot into new partition; let auto-reconnect pick it up
+      this.updateOtaState({
+        phase: 'rebooting',
+        percent: 100,
+        bytesSent: totalBytes,
+        updateAvailable: false
+      });
+
+      setTimeout(() => {
+        if (get(this.otaState).phase === 'rebooting') {
+          this.updateOtaState({ phase: 'done' });
+        }
+      }, 2500);
+
+      return true;
+    } catch (err: any) {
+      if (this.otaAborted) {
+        return false;
+      }
+      if (this.server?.connected && this.otaChar) {
+        try {
+          await this.writeOtaWithResponse(BlePacketProtocol.encodeOtaAbort());
+        } catch {
+          // ignore abort write error
+        }
+      }
+      this.updateOtaState({
+        phase: 'error',
+        error: err?.message || 'Wireless OTA update failed'
+      });
+      return false;
+    } finally {
+      this.isOtaActive = false;
+    }
+  }
+
+  /**
+   * Aborts an in-progress wireless BLE OTA transfer and resets OTA state.
+   */
+  async abortOtaUpdate(): Promise<void> {
+    this.otaAborted = true;
+    this.rejectOtaWaiter(new Error('OTA aborted by user'));
+
+    if (this.server?.connected && this.otaChar) {
+      try {
+        await this.writeOtaWithResponse(BlePacketProtocol.encodeOtaAbort());
+      } catch {
+        // ignore abort error
+      }
+    }
+
+    this.isOtaActive = false;
+    this.updateOtaState({
+      phase: 'idle',
+      percent: 0,
+      bytesSent: 0,
+      totalBytes: 0,
+      speedKbps: 0,
+      error: null
+    });
   }
 }
 

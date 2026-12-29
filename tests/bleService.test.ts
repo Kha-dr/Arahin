@@ -1,6 +1,47 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
+import { get } from 'svelte/store';
 import { BleService, type BleMetrics } from '../src/lib/services/BleService';
+import { BLE_GATT_UUIDS, BlePacketProtocol, HARDWARE_DISPLAY_TYPES } from '../src/lib/engine/BlePacketProtocol';
+import {
+  bleService,
+  clearRoute,
+  currentRoute,
+  hudConfig,
+  offlineStorageService,
+  saveCurrentRoute,
+  sendFullHudSettings
+} from '../src/lib/stores/spatialStore';
+
+function createMockConnectedBleService() {
+  const service = new BleService();
+  const writes: { char: string; data: Uint8Array }[] = [];
+
+  const makeChar = (name: string) => ({
+    writeValueWithoutResponse: async (data: BufferSource) => {
+      const view = data instanceof Uint8Array
+        ? new Uint8Array(data)
+        : new Uint8Array(data as ArrayBuffer);
+      writes.push({ char: name, data: view });
+    }
+  });
+
+  const internal = service as unknown as {
+    server: { connected: boolean };
+    combinedChar: ReturnType<typeof makeChar>;
+    minTxIntervalMs: number;
+  };
+
+  internal.server = { connected: true };
+  internal.combinedChar = makeChar('combined');
+  internal.minTxIntervalMs = 25;
+
+  return { service, writes };
+}
+
+function wait(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 describe('BleService Tests', () => {
   test('should initialize with disconnected status and initial metrics', () => {
@@ -37,9 +78,6 @@ describe('BleService Tests', () => {
 
     const combinedResult = await service.sendCombinedFrame(dummyFrame);
     assert.equal(combinedResult, false);
-
-    const separateResult = await service.sendSeparatePackets(dummyFrame, dummyFrame, dummyFrame);
-    assert.equal(separateResult, false);
   });
 
   test('should cleanly handle disconnect() call when not connected', async () => {
@@ -51,4 +89,361 @@ describe('BleService Tests', () => {
     unsub();
     assert.equal(status, 'disconnected');
   });
+
+  test('combined mode: [0x00] clear-route TBT is never overwritten by a pending structural TBT frame', async () => {
+    const { service, writes } = createMockConnectedBleService();
+    try {
+      const initialVec = new Uint8Array([0x01, 0x02]);
+      const structuralTbt = new Uint8Array([0x89, 0x03, 0x64, 0x00, 0x04, 0x54, 0x65, 0x73, 0x74]);
+      const initialFrame = BlePacketProtocol.encodeCombinedFrame(initialVec, new Uint8Array(0), initialTbt(structuralTbt));
+      const queuedStructuralFrame = BlePacketProtocol.encodeCombinedFrame(
+        new Uint8Array([0x03, 0x04]),
+        new Uint8Array(0),
+        structuralTbt
+      );
+      const clearFrame = BlePacketProtocol.encodeCombinedFrame(
+        new Uint8Array(0),
+        new Uint8Array(0),
+        new Uint8Array([0x00])
+      );
+
+      // 1. Send initial frame immediately so minTxIntervalMs throttle becomes active
+      assert.equal(await service.sendCombinedFrame(initialFrame), true);
+      assert.equal(writes.length, 1);
+
+      // 2. Queue a structural frame while throttled
+      assert.equal(await service.sendCombinedFrame(queuedStructuralFrame), true);
+      // 3. Queue a route-clear frame (even without force) — must NOT inherit stale structural TBT
+      assert.equal(await service.sendCombinedFrame(clearFrame), true);
+
+      await wait(45);
+
+      assert.equal(writes.length, 2);
+      assert.deepEqual(Array.from(writes[1].data), Array.from(clearFrame));
+    } finally {
+      await service.disconnect();
+    }
+  });
+
+  test('combined mode: sendCombinedFrame(frame, true) bypasses deduplication and discards stale pending frame during in-flight write', async () => {
+    const { service, writes } = createMockConnectedBleService();
+    try {
+      let releaseInFlight!: () => void;
+      const inFlightGate = new Promise<void>((resolve) => {
+        releaseInFlight = resolve;
+      });
+
+      const clearFrame = BlePacketProtocol.encodeCombinedFrame(
+        new Uint8Array(0),
+        new Uint8Array(0),
+        new Uint8Array([0x00])
+      );
+      const structuralFrame = BlePacketProtocol.encodeCombinedFrame(
+        new Uint8Array([0x05, 0x06]),
+        new Uint8Array(0),
+        new Uint8Array([0x89, 0x03, 0x64, 0x00])
+      );
+
+      // Seed lastSentCombined = clearFrame so non-forced clearFrame would be deduplicated
+      assert.equal(await service.sendCombinedFrame(clearFrame), true);
+      assert.equal(writes.length, 1);
+      assert.equal(await service.sendCombinedFrame(clearFrame), false);
+
+      // Force an in-flight write by blocking writeValueWithoutResponse
+      const internal = service as unknown as {
+        combinedChar: { writeValueWithoutResponse: (d: BufferSource) => Promise<void> };
+        lastBleTxTime: number;
+      };
+      const origWrite = internal.combinedChar.writeValueWithoutResponse;
+      internal.combinedChar.writeValueWithoutResponse = async (data: BufferSource) => {
+        await inFlightGate;
+        await origWrite(data);
+      };
+      internal.lastBleTxTime = 0;
+
+      const inFlightPromise = service.sendCombinedFrame(structuralFrame);
+      // Queue another structural frame while in-flight, then force-send clearFrame
+      await service.sendCombinedFrame(
+        BlePacketProtocol.encodeCombinedFrame(new Uint8Array([0x07, 0x08]), new Uint8Array(0), new Uint8Array([0x81, 0x02]))
+      );
+      assert.equal(await service.sendCombinedFrame(clearFrame, true), true);
+
+      releaseInFlight();
+      await inFlightPromise;
+      await wait(45);
+
+      assert.equal(writes.length, 3);
+      assert.deepEqual(Array.from(writes[2].data), Array.from(clearFrame));
+    } finally {
+      await service.disconnect();
+    }
+  });
+
+  test('spatialStore.clearRoute() passes force=true when connected', async () => {
+    const origSendCombined = bleService.sendCombinedFrame.bind(bleService);
+    const prevMetrics = get(bleService.metrics);
+
+    const combinedCalls: { frame: Uint8Array; force: boolean | undefined }[] = [];
+
+    bleService.sendCombinedFrame = async (frame: Uint8Array, force?: boolean) => {
+      combinedCalls.push({ frame, force });
+      return true;
+    };
+    bleService.metrics.set({ ...prevMetrics, status: 'connected' });
+
+    try {
+      clearRoute();
+      assert.equal(combinedCalls.length, 1);
+      assert.equal(combinedCalls[0].force, true);
+      assert.deepEqual(Array.from(combinedCalls[0].frame), [0x00, 0x00, 0x01, 0x00]);
+    } finally {
+      bleService.sendCombinedFrame = origSendCombined;
+      bleService.metrics.set(prevMetrics);
+    }
+  });
+
+  test('getBoardCapabilities() maps disconnected, TFT/AMOLED, and monochrome OLED boards correctly', () => {
+    const service = new BleService();
+    assert.deepEqual(service.getBoardCapabilities(null), {
+      supportsBrightness: true,
+      supportsColorTheme: true,
+      supportsRotation: true
+    });
+    assert.deepEqual(service.getBoardCapabilities(HARDWARE_DISPLAY_TYPES[0x00]), {
+      supportsBrightness: true,
+      supportsColorTheme: true,
+      supportsRotation: true
+    });
+    assert.deepEqual(service.getBoardCapabilities(HARDWARE_DISPLAY_TYPES[0x04]), {
+      supportsBrightness: true,
+      supportsColorTheme: true,
+      supportsRotation: true
+    });
+    assert.deepEqual(service.getBoardCapabilities(HARDWARE_DISPLAY_TYPES[0x01]), {
+      supportsBrightness: false,
+      supportsColorTheme: false,
+      supportsRotation: true
+    });
+  });
+
+  test('decodeHardwareDescriptor() decodes 11-byte 0xAA capability flags and overrides displayType heuristic', () => {
+    const service = new BleService();
+    // 11-byte packet with hw_type = 0x04 (WAVESHARE_AMOLED_175), 466x466, proto 1, fw 1.2.3, capFlags = 0x04 (rotation only)
+    const raw11 = new Uint8Array([0xAA, 0x04, 0x01, 0xD2, 0x01, 0xD2, 0x01, 0x01, 0x02, 0x03, 0x04]);
+    const desc = BlePacketProtocol.decodeHardwareDescriptor(raw11);
+    assert.ok(desc);
+    assert.equal(desc.displayType, 'WAVESHARE_AMOLED_175');
+    assert.equal(desc.capFlags, 0x04);
+    assert.deepEqual(desc.capabilities, {
+      supportsColorTheme: false,
+      supportsBrightness: false,
+      supportsRotation: true
+    });
+    assert.deepEqual(service.getBoardCapabilities(desc), {
+      supportsColorTheme: false,
+      supportsBrightness: false,
+      supportsRotation: true
+    });
+  });
+
+  test('decodeHardwareDescriptor() keeps 10-byte legacy 0xAA packet without capabilities and uses displayType fallback', () => {
+    const service = new BleService();
+    const raw10 = new Uint8Array([0xAA, 0x04, 0x01, 0xD2, 0x01, 0xD2, 0x01, 0x01, 0x02, 0x03]);
+    const desc = BlePacketProtocol.decodeHardwareDescriptor(raw10);
+    assert.ok(desc);
+    assert.equal(desc.displayType, 'WAVESHARE_AMOLED_175');
+    assert.equal(desc.capFlags, undefined);
+    assert.equal(desc.capabilities, undefined);
+    assert.deepEqual(service.getBoardCapabilities(desc), {
+      supportsBrightness: true,
+      supportsColorTheme: true,
+      supportsRotation: true
+    });
+  });
+
+  test('tryAutoReconnect() returns false without error banner when getDevices is unavailable or connect fails', async () => {
+    const service = new BleService();
+    assert.equal(await service.tryAutoReconnect(), false);
+
+    const origNavDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: {
+        bluetooth: {
+          requestDevice: async () => {
+            throw new Error('not used');
+          },
+          getDevices: async () => [
+            {
+              id: 'dev-kilas-1',
+              name: 'Kilas Arahin HUD',
+              gatt: {
+                connected: false,
+                connect: async () => {
+                  throw new Error('Out of range');
+                },
+                disconnect: () => {},
+                getPrimaryService: async () => {
+                  throw new Error('unused');
+                }
+              },
+              addEventListener: () => {},
+              removeEventListener: () => {}
+            }
+          ]
+        }
+      }
+    });
+
+    try {
+      const ok = await service.tryAutoReconnect();
+      assert.equal(ok, false);
+      const m = get(service.metrics);
+      assert.equal(m.status, 'disconnected');
+      assert.equal(m.lastError, null);
+    } finally {
+      if (origNavDescriptor) {
+        Object.defineProperty(globalThis, 'navigator', origNavDescriptor);
+      } else {
+        delete (globalThis as Record<string, unknown>).navigator;
+      }
+    }
+  });
+
+  test('checkOtaUpdate("github") matches board asset, parses semver tag, and stores downloadUrl', async () => {
+    const service = new BleService();
+    const internal = service as unknown as {
+      server: { connected: boolean };
+      otaChar: object;
+    };
+    internal.server = { connected: true };
+    internal.otaChar = {};
+    service.metrics.set({
+      status: 'connected',
+      device: {
+        id: 'dev-ws',
+        name: 'Kilas Arahin',
+        supportsCombined: true,
+        hardware: {
+          ...HARDWARE_DISPLAY_TYPES[0x04],
+          firmwareVersion: '1.1.2'
+        }
+      },
+      packetsSent: 0,
+      bytesSent: 0,
+      lastPacketTime: null,
+      lastError: null
+    });
+
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        tag_name: 'v1.1.4',
+        assets: [
+          {
+            name: 'arahin_other_board_ota.bin',
+            browser_download_url: 'https://github.com/Kha-dr/Arahin/releases/download/v1.1.4/arahin_other_board_ota.bin'
+          },
+          {
+            name: 'arahin_waveshare_s3_amoled_175_ota.bin',
+            browser_download_url: 'https://github.com/Kha-dr/Arahin/releases/download/v1.1.4/arahin_waveshare_s3_amoled_175_ota.bin'
+          }
+        ]
+      })
+    })) as unknown as typeof fetch;
+
+    try {
+      const hasUpdate = await service.checkOtaUpdate('github');
+      assert.equal(hasUpdate, true);
+      const ota = get(service.otaState);
+      assert.equal(ota.latestVersion, '1.1.4');
+      assert.equal(
+        ota.downloadUrl,
+        'https://github.com/Kha-dr/Arahin/releases/download/v1.1.4/arahin_waveshare_s3_amoled_175_ota.bin'
+      );
+      assert.equal(ota.source, 'github');
+    } finally {
+      globalThis.fetch = origFetch;
+      await service.disconnect();
+    }
+  });
+
+  test('sendFullHudSettings() omits brightness, colorTheme, displayRotation, and locked hardware geometry on connect', async () => {
+    const origSendCmd = bleService.sendControlCommand.bind(bleService);
+    const prevMetrics = get(bleService.metrics);
+    const sent: Uint8Array[] = [];
+    bleService.sendControlCommand = async (cmd: Uint8Array) => {
+      sent.push(new Uint8Array(cmd));
+      return true;
+    };
+    bleService.metrics.set({
+      ...prevMetrics,
+      status: 'connected',
+      device: {
+        id: 'dev-1',
+        name: 'Kilas Arahin',
+        supportsCombined: true,
+        hardware: HARDWARE_DISPLAY_TYPES[0x04]
+      }
+    });
+
+    try {
+      const cfg = { ...get(hudConfig), colorTheme: 'cyan' as const, brightness: 40, displayRotation: 180 as const };
+      await sendFullHudSettings(cfg, 90);
+      const opcodes = sent.map((pkt) => pkt[1]);
+      assert.equal(opcodes.includes(0x01), false); // colorTheme not sent
+      assert.equal(opcodes.includes(0x02), false); // brightness not sent
+      assert.equal(opcodes.includes(0x05), false); // geometry locked by hardware
+      assert.equal(opcodes.includes(0x03), true); // road width sent
+      assert.equal(opcodes.includes(0x06), true); // HUD view sent
+      assert.equal(opcodes.includes(0x07), true); // mode state sent
+      const hudViewPkt = sent.find((p) => p[1] === 0x06)!;
+      assert.equal((hudViewPkt[4] >> 6) & 0x03, 0); // displayRotation omitted on connect
+      assert.equal(hudViewPkt[4] & 0x01, 1); // bleCompression locked ON
+    } finally {
+      bleService.sendControlCommand = origSendCmd;
+      bleService.metrics.set(prevMetrics);
+    }
+  });
+
+  test('saveCurrentRoute() explicitly saves active route and returns false when empty', async () => {
+    const origSave = offlineStorageService.saveRoute.bind(offlineStorageService);
+    const savedCalls: unknown[] = [];
+    offlineStorageService.saveRoute = (async (route: unknown) => {
+      savedCalls.push(route);
+      return null;
+    }) as unknown as typeof offlineStorageService.saveRoute;
+
+    try {
+      currentRoute.set(null);
+      assert.equal(await saveCurrentRoute(), false);
+      assert.equal(savedCalls.length, 0);
+
+      currentRoute.set({
+        points: [
+          { lat: -6.175, lng: 106.827 },
+          { lat: -6.176, lng: 106.828 }
+        ],
+        origin: { lat: -6.175, lng: 106.827 },
+        destination: { lat: -6.176, lng: 106.828 },
+        originName: 'A',
+        destinationName: 'B',
+        distanceMeters: 150,
+        durationSeconds: 30,
+        summary: 'A -> B',
+        source: 'offline'
+      });
+      await saveCurrentRoute(true);
+      assert.equal(savedCalls.length, 1);
+    } finally {
+      currentRoute.set(null);
+      offlineStorageService.saveRoute = origSave;
+    }
+  });
 });
+
+function initialTbt(tbt: Uint8Array): Uint8Array {
+  return new Uint8Array(tbt);
+}

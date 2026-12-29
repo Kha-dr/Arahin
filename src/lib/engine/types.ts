@@ -50,6 +50,12 @@ export interface TbtGuidanceState {
 
 export type HudColorTheme = 'white' | 'cyan' | 'amber' | 'emerald' | 'monochrome';
 
+export interface BoardCapabilities {
+  supportsBrightness: boolean;
+  supportsColorTheme: boolean;
+  supportsRotation: boolean;
+}
+
 export interface HudConfig {
   shape: HudShape;
   width: number;
@@ -67,9 +73,23 @@ export interface HudConfig {
   tbtOpacity?: number; // TBT background opacity: 0.5..1.0 (default 0.95)
   routingProvider?: 'google' | 'osrm'; // Google Routes API vs OpenStreetMap (OSRM)
   travelMode?: 'TWO_WHEELER' | 'DRIVE' | 'BICYCLE'; // Vehicle travel mode for routing engine
-  bleMode?: 'separate' | 'combined'; // Separate GATT characteristics vs Single Combined Frame
-  bleCompression?: boolean; // Ultra Compression: Relative nibble coordinates, 1B adaptive dist, prefix tokens
+  bleRefreshHz?: 10 | 15 | 20 | 30; // BLE frame TX refresh rate in Hz (default 20)
+  displayRotation?: 0 | 90 | 180 | 270; // Hardware display orientation in degrees (default 0)
   bleDeadband?: boolean; // Spatial Deadband Throttling: Suppress redundant radio ticks when stationary
+  dashboardMode?: 'hud' | 'bike_computer' | 'options'; // HUD Navigation view vs Standby Bike Computer vs Options
+  navigationMode?: 'route' | 'compass'; // On-road Turn-by-Turn vs Off-road Waypoint Compass
+  spatialTilt?: boolean; // 2.5D Spatial Perspective: Tilted forward for depth perception & horizon vanishing look
+  tiltAngle?: number; // Perspective tilt pitch angle: 0..65 degrees (default 45)
+  ghostRoadStyle?: 'solid' | 'outline' | 'dashed'; // Crossroads appearance: solid gradient vs outline vs dashes (default 'solid')
+  autoResetTripOnStart?: boolean; // Automatically reset trip odometer when starting a journey (default false)
+}
+
+export interface TripStats {
+  totalDistanceMeters: number;
+  elapsedTimeSeconds: number;
+  maxSpeedKmh: number;
+  isMoving: boolean;
+  startTime: number;
 }
 
 export interface TelemetryData {
@@ -98,63 +118,69 @@ export interface HudPaletteDef {
   accent: string;
   compassTicks: string;
   vehicleFill: string;
+  lookAheadColor: string;
 }
 
 export const HUD_COLOR_PALETTES: Record<HudColorTheme, HudPaletteDef> = {
   white: {
     id: 'white',
-    name: 'Classic White',
+    name: 'Default',
     opcode: 0x01,
-    previewColor: '#ffffff',
-    routeSolid: '#ffffff',
-    routeFade: 'rgba(255, 255, 255, 0.70)',
-    accent: '#38bdf8',
-    compassTicks: '#64748b',
-    vehicleFill: '#ffffff'
+    previewColor: '#7eb6ff',
+    routeSolid: '#7eb6ff',
+    routeFade: 'rgba(126, 182, 255, 0.70)',
+    accent: '#5b9bf0',
+    compassTicks: '#475569',
+    vehicleFill: '#e2f1ff',
+    lookAheadColor: '#ffb703'
   },
   cyan: {
     id: 'cyan',
-    name: 'Fighter-Jet Cyan',
+    name: 'Cyan',
     opcode: 0x02,
     previewColor: '#00f5ff',
     routeSolid: '#00f5ff',
     routeFade: 'rgba(0, 245, 255, 0.70)',
     accent: '#00f5ff',
     compassTicks: '#0e7490',
-    vehicleFill: '#00f5ff'
+    vehicleFill: '#ffb703',
+    lookAheadColor: '#ff5e5b'
   },
   amber: {
     id: 'amber',
-    name: 'High-Vis Amber',
+    name: 'Amber',
     opcode: 0x03,
     previewColor: '#ffb703',
     routeSolid: '#ffb703',
     routeFade: 'rgba(255, 183, 3, 0.70)',
     accent: '#ffb703',
     compassTicks: '#b45309',
-    vehicleFill: '#ffb703'
+    vehicleFill: '#00e5ff',
+    lookAheadColor: '#ffffff'
   },
   emerald: {
     id: 'emerald',
-    name: 'Matrix Emerald',
+    name: 'Emerald',
     opcode: 0x04,
     previewColor: '#10b981',
     routeSolid: '#10b981',
     routeFade: 'rgba(16, 185, 129, 0.70)',
     accent: '#10b981',
     compassTicks: '#047857',
-    vehicleFill: '#10b981'
+    vehicleFill: '#ffb703',
+    lookAheadColor: '#38bdf8'
   },
   monochrome: {
     id: 'monochrome',
-    name: 'OLED Monochrome',
+    name: 'Mono',
     opcode: 0x05,
     previewColor: '#e2e8f0',
     routeSolid: '#e2e8f0',
     routeFade: 'rgba(226, 232, 240, 0.65)',
     accent: '#94a3b8',
     compassTicks: '#475569',
-    vehicleFill: '#e2e8f0'
+    vehicleFill: '#38bdf8',
+    lookAheadColor: '#ffb703'
   }
 };
 
@@ -196,7 +222,8 @@ export interface RouteInfo {
   distanceMeters: number;
   durationSeconds: number;
   summary: string;
-  source: 'google' | 'osrm' | 'preset' | 'custom';
+  source: 'google' | 'osrm' | 'brouter' | 'offline' | 'preset' | 'custom';
   intersections?: RoadIntersection[];
   steps?: RouteStep[];
+  waypoints?: LatLng[];
 }
