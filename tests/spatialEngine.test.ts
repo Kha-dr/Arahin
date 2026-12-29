@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { SpatialTransformationEngine, GhostRoadEngine } from '../src/lib/engine/SpatialTransformationEngine';
+import { SpatialTransformationEngine, GhostRoadEngine, computeHudRiderYRatio } from '../src/lib/engine/SpatialTransformationEngine';
 import { PolylineDecoder } from '../src/lib/engine/PolylineDecoder';
 import { UrlResolver } from '../src/lib/engine/UrlResolver';
 import { GeoMath } from '../src/lib/engine/GeoMath';
@@ -20,26 +20,38 @@ describe('SpatialTransformationEngine Tests', () => {
     showTurnByTurn: true
   };
 
-  it('testTransformationCenter - should map origin node to vehicle base (120, 154)', () => {
+  it('testTransformationCenter - should map origin node to Banner-HUD-aware vehicle base', () => {
     const current: LatLng = { lat: 0.0, lng: 0.0 };
     const nodes: LatLng[] = [{ lat: 0.0, lng: 0.0 }];
-    const result = engine.transform(current, nodes, 0, defaultConfig);
 
-    assert.equal(result.binaryData.length, 2);
-    assert.equal(result.binaryData[0], 120);
-    assert.equal(result.binaryData[1], 154);
-    assert.equal(result.visiblePointsCount, 1);
+    const baselineResult = engine.transform(current, nodes, 0, {
+      ...defaultConfig,
+      showTurnByTurn: false
+    });
+    assert.equal(baselineResult.binaryData.length, 2);
+    assert.equal(baselineResult.binaryData[0], 120);
+    assert.equal(baselineResult.binaryData[1], 154);
+    assert.equal(baselineResult.visiblePointsCount, 1);
+
+    const expectedRiderY = Math.round(240 * computeHudRiderYRatio(true, 45, true, 22));
+    const bannerResult = engine.transform(current, nodes, 0, defaultConfig);
+    assert.equal(bannerResult.binaryData.length, 2);
+    assert.equal(bannerResult.binaryData[0], 120);
+    assert.equal(bannerResult.binaryData[1], expectedRiderY);
+    assert.ok(expectedRiderY < 154 && expectedRiderY >= 100, `riderY (${expectedRiderY}) should shift cleanly upward`);
+    assert.equal(bannerResult.visiblePointsCount, 1);
   });
 
-  it('testTransformationNorth - should map 10m North node straight UP (Y < 154)', () => {
+  it('testTransformationNorth - should map 10m North node straight UP from riderY', () => {
     const current: LatLng = { lat: 0.0, lng: 0.0 };
     const northNode: LatLng = { lat: 0.00008983, lng: 0.0 };
+    const expectedRiderY = Math.round(240 * computeHudRiderYRatio(true, 45, true, 22));
     const result = engine.transform(current, [northNode], 0, defaultConfig);
 
     assert.equal(result.binaryData.length, 2);
     assert.equal(result.binaryData[0], 120);
     const y = result.binaryData[1];
-    assert.ok(y < 154, `Y (${y}) should be less than 154 (straight UP)`);
+    assert.ok(y < expectedRiderY, `Y (${y}) should be less than riderY (${expectedRiderY})`);
   });
 
   it('testTruncation - should clip distant points outside HUD radius', () => {
@@ -62,11 +74,35 @@ describe('SpatialTransformationEngine Tests', () => {
   it('testHeadingUpRotation - 90 deg East bearing should rotate East node to straight UP', () => {
     const current: LatLng = { lat: 0.0, lng: 0.0 };
     const eastNode: LatLng = { lat: 0.0, lng: 0.00008983 };
+    const expectedRiderY = Math.round(240 * computeHudRiderYRatio(true, 45, true, 22));
     const result = engine.transform(current, [eastNode], 90, defaultConfig);
 
     assert.equal(result.binaryData.length, 2);
     assert.equal(result.binaryData[0], 120);
-    assert.ok(result.binaryData[1] < 154, `Y (${result.binaryData[1]}) should be less than 154`);
+    assert.ok(result.binaryData[1] < expectedRiderY, `Y (${result.binaryData[1]}) should be less than riderY (${expectedRiderY})`);
+  });
+
+  it('testSmallRectangularScreenScaling - 128x64 rotated 90 deg swaps dimensions and scales via minDim/240', () => {
+    const current: LatLng = { lat: 0.0, lng: 0.0 };
+    const north20m: LatLng = { lat: 0.00017966, lng: 0.0 };
+    const smallConfig: HudConfig = {
+      ...defaultConfig,
+      shape: 'cube',
+      width: 128,
+      height: 64,
+      displayRotation: 90,
+      spatialTilt: false,
+      showTurnByTurn: false
+    };
+    const result = engine.transform(current, [current, north20m], 0, smallConfig);
+
+    const expectedOriginY = Math.round(128 * computeHudRiderYRatio(false, 0, false));
+    assert.equal(result.binaryData.length, 4);
+    assert.equal(result.binaryData[0], 32);
+    assert.equal(result.binaryData[1], expectedOriginY);
+    assert.equal(result.binaryData[2], 32);
+    // 20m North scaled by baseScaleFactor (2.0) * (minDim 64 / 240) ≈ 10.67px upward from originY
+    assert.equal(result.binaryData[3], Math.round(128 * computeHudRiderYRatio(false, 0, false) - (20 * 2.0 * (64 / 240))));
   });
 
   it('testGhostRoadsOnlyFromRealIntersections - should only generate branches for actual OSM intersections', () => {

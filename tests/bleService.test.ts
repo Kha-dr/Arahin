@@ -2,7 +2,19 @@ import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { get } from 'svelte/store';
 import { BleService, type BleMetrics } from '../src/lib/services/BleService';
-import { BLE_GATT_UUIDS, BlePacketProtocol, HARDWARE_DISPLAY_TYPES } from '../src/lib/engine/BlePacketProtocol';
+import {
+  BLE_GATT_UUIDS,
+  BlePacketProtocol,
+  HARDWARE_DISPLAY_TYPES,
+  MAP_SYNC_OP_QUERY,
+  MAP_SYNC_OP_ROUTE_CLEAR,
+  MAP_SYNC_OP_ROUTE_PUT_CHUNK,
+  MAP_SYNC_OP_ROUTE_PUT_COMMIT,
+  MAP_SYNC_OP_ROUTE_PUT_SINGLE,
+  MAP_SYNC_OP_ROUTE_PUT_START,
+  MAP_SYNC_RSP_QUERY,
+  MAP_SYNC_RSP_ROUTE_ACK
+} from '../src/lib/engine/BlePacketProtocol';
 import {
   bleService,
   clearRoute,
@@ -17,7 +29,7 @@ function createMockConnectedBleService() {
   const service = new BleService();
   const writes: { char: string; data: Uint8Array }[] = [];
 
-  const makeChar = (name: string) => ({
+    const makeChar = (name: string) => ({
     writeValueWithoutResponse: async (data: BufferSource) => {
       const view = data instanceof Uint8Array
         ? new Uint8Array(data)
@@ -29,14 +41,27 @@ function createMockConnectedBleService() {
   const internal = service as unknown as {
     server: { connected: boolean };
     combinedChar: ReturnType<typeof makeChar>;
+    mapSyncChar: ReturnType<typeof makeChar>;
     minTxIntervalMs: number;
+    handleMapSyncNotification: (bytes: Uint8Array) => void;
   };
 
   internal.server = { connected: true };
   internal.combinedChar = makeChar('combined');
+  internal.mapSyncChar = makeChar('mapSync');
   internal.minTxIntervalMs = 25;
 
-  return { service, writes };
+  const emitRouteAck = (status: number, routeId: number, pointCount: number) => {
+    const ack = new Uint8Array(6);
+    const view = new DataView(ack.buffer);
+    ack[0] = MAP_SYNC_RSP_ROUTE_ACK;
+    ack[1] = status;
+    view.setUint16(2, routeId, true);
+    view.setUint16(4, pointCount, true);
+    internal.handleMapSyncNotification(ack);
+  };
+
+  return { service, writes, emitRouteAck };
 }
 
 function wait(ms: number): Promise<void> {
@@ -93,20 +118,19 @@ describe('BleService Tests', () => {
   test('combined mode: [0x00] clear-route TBT is never overwritten by a pending structural TBT frame', async () => {
     const { service, writes } = createMockConnectedBleService();
     try {
-      const initialVec = new Uint8Array([0x01, 0x02]);
+      const initialInter = new Uint8Array([0x01, 0x02]);
       const structuralTbt = new Uint8Array([0x89, 0x03, 0x64, 0x00, 0x04, 0x54, 0x65, 0x73, 0x74]);
-      const initialFrame = BlePacketProtocol.encodeCombinedFrame(initialVec, new Uint8Array(0), initialTbt(structuralTbt));
+      const initialFrame = BlePacketProtocol.encodeCombinedFrame(initialInter, initialTbt(structuralTbt));
       const queuedStructuralFrame = BlePacketProtocol.encodeCombinedFrame(
         new Uint8Array([0x03, 0x04]),
-        new Uint8Array(0),
         structuralTbt
       );
       const clearFrame = BlePacketProtocol.encodeCombinedFrame(
         new Uint8Array(0),
-        new Uint8Array(0),
         new Uint8Array([0x00])
       );
 
+      service.setRefreshHz(10); // 100ms throttle window for deterministic coalescing under CPU load
       // 1. Send initial frame immediately so minTxIntervalMs throttle becomes active
       assert.equal(await service.sendCombinedFrame(initialFrame), true);
       assert.equal(writes.length, 1);
@@ -116,7 +140,7 @@ describe('BleService Tests', () => {
       // 3. Queue a route-clear frame (even without force) — must NOT inherit stale structural TBT
       assert.equal(await service.sendCombinedFrame(clearFrame), true);
 
-      await wait(45);
+      await wait(130);
 
       assert.equal(writes.length, 2);
       assert.deepEqual(Array.from(writes[1].data), Array.from(clearFrame));
@@ -135,12 +159,10 @@ describe('BleService Tests', () => {
 
       const clearFrame = BlePacketProtocol.encodeCombinedFrame(
         new Uint8Array(0),
-        new Uint8Array(0),
         new Uint8Array([0x00])
       );
       const structuralFrame = BlePacketProtocol.encodeCombinedFrame(
         new Uint8Array([0x05, 0x06]),
-        new Uint8Array(0),
         new Uint8Array([0x89, 0x03, 0x64, 0x00])
       );
 
@@ -164,7 +186,7 @@ describe('BleService Tests', () => {
       const inFlightPromise = service.sendCombinedFrame(structuralFrame);
       // Queue another structural frame while in-flight, then force-send clearFrame
       await service.sendCombinedFrame(
-        BlePacketProtocol.encodeCombinedFrame(new Uint8Array([0x07, 0x08]), new Uint8Array(0), new Uint8Array([0x81, 0x02]))
+        BlePacketProtocol.encodeCombinedFrame(new Uint8Array([0x07, 0x08]), new Uint8Array([0x81, 0x02]))
       );
       assert.equal(await service.sendCombinedFrame(clearFrame, true), true);
 
@@ -195,7 +217,7 @@ describe('BleService Tests', () => {
       clearRoute();
       assert.equal(combinedCalls.length, 1);
       assert.equal(combinedCalls[0].force, true);
-      assert.deepEqual(Array.from(combinedCalls[0].frame), [0x00, 0x00, 0x01, 0x00]);
+      assert.deepEqual(Array.from(combinedCalls[0].frame), [0x00, 0x01, 0x00]);
     } finally {
       bleService.sendCombinedFrame = origSendCombined;
       bleService.metrics.set(prevMetrics);
@@ -207,22 +229,26 @@ describe('BleService Tests', () => {
     assert.deepEqual(service.getBoardCapabilities(null), {
       supportsBrightness: true,
       supportsColorTheme: true,
-      supportsRotation: true
+      supportsRotation: true,
+      supportsMapStore: false
     });
     assert.deepEqual(service.getBoardCapabilities(HARDWARE_DISPLAY_TYPES[0x00]), {
       supportsBrightness: true,
       supportsColorTheme: true,
-      supportsRotation: true
+      supportsRotation: true,
+      supportsMapStore: false
     });
     assert.deepEqual(service.getBoardCapabilities(HARDWARE_DISPLAY_TYPES[0x04]), {
       supportsBrightness: true,
       supportsColorTheme: true,
-      supportsRotation: true
+      supportsRotation: true,
+      supportsMapStore: false
     });
     assert.deepEqual(service.getBoardCapabilities(HARDWARE_DISPLAY_TYPES[0x01]), {
       supportsBrightness: false,
       supportsColorTheme: false,
-      supportsRotation: true
+      supportsRotation: true,
+      supportsMapStore: false
     });
   });
 
@@ -237,12 +263,14 @@ describe('BleService Tests', () => {
     assert.deepEqual(desc.capabilities, {
       supportsColorTheme: false,
       supportsBrightness: false,
-      supportsRotation: true
+      supportsRotation: true,
+      supportsMapStore: false
     });
     assert.deepEqual(service.getBoardCapabilities(desc), {
       supportsColorTheme: false,
       supportsBrightness: false,
-      supportsRotation: true
+      supportsRotation: true,
+      supportsMapStore: false
     });
   });
 
@@ -257,7 +285,8 @@ describe('BleService Tests', () => {
     assert.deepEqual(service.getBoardCapabilities(desc), {
       supportsBrightness: true,
       supportsColorTheme: true,
-      supportsRotation: true
+      supportsRotation: true,
+      supportsMapStore: false
     });
   });
 
@@ -401,10 +430,160 @@ describe('BleService Tests', () => {
       assert.equal(opcodes.includes(0x07), true); // mode state sent
       const hudViewPkt = sent.find((p) => p[1] === 0x06)!;
       assert.equal((hudViewPkt[4] >> 6) & 0x03, 0); // displayRotation omitted on connect
-      assert.equal(hudViewPkt[4] & 0x01, 1); // bleCompression locked ON
+      assert.equal(hudViewPkt[4] & 0x01, 0); // legacy bleCompression bit always 0
     } finally {
       bleService.sendControlCommand = origSendCmd;
       bleService.metrics.set(prevMetrics);
+    }
+  });
+
+  test('putRoute() sends single-write frame for <=480B payloads and resolves on 0x84 route_ack', async () => {
+    const { service, writes, emitRouteAck } = createMockConnectedBleService();
+    try {
+      const payload = new Uint8Array(64).fill(0x55);
+      const internal = service as unknown as {
+        mapSyncChar: { writeValueWithoutResponse: (d: BufferSource) => Promise<void> };
+      };
+      const origWrite = internal.mapSyncChar.writeValueWithoutResponse;
+      internal.mapSyncChar.writeValueWithoutResponse = async (data: BufferSource) => {
+        await origWrite(data);
+        queueMicrotask(() => emitRouteAck(0, 7, 13));
+      };
+
+      const ok = await service.putRoute(7, payload);
+      assert.equal(ok, true);
+      assert.equal(writes.length, 1);
+      assert.equal(writes[0].char, 'mapSync');
+      assert.equal(writes[0].data[0], MAP_SYNC_OP_ROUTE_PUT_SINGLE);
+      const view = new DataView(writes[0].data.buffer);
+      assert.equal(view.getUint16(1, true), 7);
+      assert.equal(view.getUint16(3, true), payload.length);
+      assert.equal(writes[0].data.length, 5 + payload.length);
+
+      // Invalid payload bounds (< 16 or > 8204) return false without writing
+      assert.equal(await service.putRoute(7, new Uint8Array(15)), false);
+      assert.equal(await service.putRoute(7, new Uint8Array(8205)), false);
+      assert.equal(writes.length, 1);
+    } finally {
+      await service.disconnect();
+    }
+  });
+
+  test('putRoute() sends start, 460B chunks, and commit for >480B payloads and handles 0x84 route_ack', async () => {
+    const { service, writes, emitRouteAck } = createMockConnectedBleService();
+    try {
+      const payload = new Uint8Array(1000);
+      for (let i = 0; i < payload.length; i++) payload[i] = i & 0xff;
+
+      const internal = service as unknown as {
+        mapSyncChar: { writeValueWithoutResponse: (d: BufferSource) => Promise<void> };
+      };
+      const origWrite = internal.mapSyncChar.writeValueWithoutResponse;
+      internal.mapSyncChar.writeValueWithoutResponse = async (data: BufferSource) => {
+        await origWrite(data);
+        const bytes = data instanceof Uint8Array ? data : new Uint8Array(data as ArrayBuffer);
+        if (bytes[0] === MAP_SYNC_OP_ROUTE_PUT_COMMIT) {
+          queueMicrotask(() => emitRouteAck(0, 99, 247));
+        }
+      };
+
+      const ok = await service.putRoute(99, payload);
+      assert.equal(ok, true);
+      // 1 start + 3 chunks (460 + 460 + 80) + 1 commit = 5 writes
+      assert.equal(writes.length, 5);
+      assert.equal(writes[0].data[0], MAP_SYNC_OP_ROUTE_PUT_START);
+      assert.equal(new DataView(writes[0].data.buffer).getUint16(1, true), 99);
+      assert.equal(new DataView(writes[0].data.buffer).getUint16(3, true), 1000);
+
+      assert.equal(writes[1].data[0], MAP_SYNC_OP_ROUTE_PUT_CHUNK);
+      assert.equal(new DataView(writes[1].data.buffer).getUint16(1, true), 0);
+      assert.equal(writes[1].data.length, 3 + 460);
+
+      assert.equal(writes[2].data[0], MAP_SYNC_OP_ROUTE_PUT_CHUNK);
+      assert.equal(new DataView(writes[2].data.buffer).getUint16(1, true), 460);
+      assert.equal(writes[2].data.length, 3 + 460);
+
+      assert.equal(writes[3].data[0], MAP_SYNC_OP_ROUTE_PUT_CHUNK);
+      assert.equal(new DataView(writes[3].data.buffer).getUint16(1, true), 920);
+      assert.equal(writes[3].data.length, 3 + 80);
+
+      assert.equal(writes[4].data[0], MAP_SYNC_OP_ROUTE_PUT_COMMIT);
+      assert.equal(new DataView(writes[4].data.buffer).getUint16(1, true), 99);
+    } finally {
+      await service.disconnect();
+    }
+  });
+
+  test('clearRoute() sends 0x14 and returns true on status=0 0x84 route_ack (and false on error status)', async () => {
+    const { service, writes, emitRouteAck } = createMockConnectedBleService();
+    try {
+      let ackStatus = 0;
+      const internal = service as unknown as {
+        mapSyncChar: { writeValueWithoutResponse: (d: BufferSource) => Promise<void> };
+      };
+      const origWrite = internal.mapSyncChar.writeValueWithoutResponse;
+      internal.mapSyncChar.writeValueWithoutResponse = async (data: BufferSource) => {
+        await origWrite(data);
+        queueMicrotask(() => emitRouteAck(ackStatus, 0, 0));
+      };
+
+      assert.equal(await service.clearRoute(), true);
+      assert.equal(writes.length, 1);
+      assert.deepEqual(Array.from(writes[0].data), [MAP_SYNC_OP_ROUTE_CLEAR]);
+
+      ackStatus = 1;
+      assert.equal(await service.clearRoute(), false);
+    } finally {
+      await service.disconnect();
+    }
+  });
+
+  test('queryMapTiles() batches by 40 tiles with 10-byte {tx, ty, crc16} entries and aggregates missingIndices', async () => {
+    const { service, writes } = createMockConnectedBleService();
+    try {
+      const internal = service as unknown as {
+        mapSyncChar: { writeValueWithoutResponse: (d: BufferSource) => Promise<void> };
+        handleMapSyncNotification: (bytes: Uint8Array) => void;
+      };
+      const origWrite = internal.mapSyncChar.writeValueWithoutResponse;
+      internal.mapSyncChar.writeValueWithoutResponse = async (data: BufferSource) => {
+        await origWrite(data);
+        const bytes = data instanceof Uint8Array ? data : new Uint8Array(data as ArrayBuffer);
+        if (bytes[0] === MAP_SYNC_OP_QUERY) {
+          const count = bytes[1];
+          const bitmaskBytes = Math.ceil(count / 8);
+          const rsp = new Uint8Array(11 + bitmaskBytes);
+          const rspView = new DataView(rsp.buffer);
+          rsp[0] = MAP_SYNC_RSP_QUERY;
+          rsp[1] = count;
+          // Mark bit 0 cached in each batch (others missing)
+          rsp[2] = 0x01;
+          rsp[2 + bitmaskBytes] = 1; // SD
+          rspView.setUint32(3 + bitmaskBytes, 10, true);
+          rspView.setUint32(7 + bitmaskBytes, 2048, true);
+          queueMicrotask(() => internal.handleMapSyncNotification(rsp));
+        }
+      };
+
+      const tiles = Array.from({ length: 42 }, (_, i) => ({
+        tx: i,
+        ty: -i,
+        crc16: (0x1000 + i) & 0xffff
+      }));
+      const res = await service.queryMapTiles(tiles);
+      assert.ok(res);
+      assert.equal(writes.length, 2);
+      assert.equal(writes[0].data.length, 2 + 40 * 10);
+      assert.equal(writes[0].data[1], 40);
+      assert.equal(writes[1].data.length, 2 + 2 * 10);
+      assert.equal(writes[1].data[1], 2);
+      assert.equal(new DataView(writes[1].data.buffer).getUint16(2 + 10 + 8, true), 0x1000 + 41);
+      // Tile 0 (batch 0 bit 0) and tile 40 (batch 1 bit 0) are cached; remaining 40 are missing
+      assert.equal(res.missingIndices.length, 40);
+      assert.equal(res.missingIndices[0], 1);
+      assert.equal(res.missingIndices[res.missingIndices.length - 1], 41);
+    } finally {
+      await service.disconnect();
     }
   });
 
