@@ -107,6 +107,8 @@ void hud_flat_map_prepare_at(int32_t disp_w, int32_t disp_h,
                              bool is_3d, uint8_t tilt_deg, int32_t horizon_y,
                              int32_t route_width_px);
 bool hud_flat_map_has_elev(uint8_t elev);
+bool hud_flat_map_has_elev_in_band(uint8_t elev, int32_t clip_y1, int32_t clip_y2);
+void hud_flat_map_draw_land(lv_layer_t *layer);
 void hud_flat_map_draw_elev(lv_layer_t *layer, uint8_t elev,
                             lv_color_t tier0_col, lv_color_t tier1_col, lv_color_t tier2_col);
 void hud_flat_map_draw_at(lv_layer_t *layer, int32_t disp_w, int32_t disp_h,

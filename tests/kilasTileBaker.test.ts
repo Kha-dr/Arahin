@@ -3,9 +3,13 @@ import assert from 'node:assert/strict';
 import type { OfflineRoadGraph } from '../src/lib/engine/OfflineGraphRouter';
 import {
   AKT_FLAG_HAS_ELEVATION,
+  AKT_FLAG_HAS_LAND,
   AKT_FLAG_HAS_ONEWAY,
   AKT_GRID_STEPS_PER_DEG,
   AKT_HEADER_BYTES,
+  AKT_LAND_KIND_PARK,
+  AKT_LAND_KIND_RAIL,
+  AKT_LAND_KIND_WATER,
   AKT_MAGIC_0,
   AKT_MAGIC_1,
   AKT_MAX_POLYLINE_POINTS,
@@ -14,6 +18,7 @@ import {
   crc16Ccitt,
   decodeAktTile,
   encodeAktTile,
+  extractLandFeaturesFromOverpassJson,
   latLngToTile,
   parseTileKey,
   selectCorridorTiles,
@@ -21,6 +26,7 @@ import {
   speedKmhToTier,
   tileBounds,
   tileKey,
+  type AktLandFeature,
   type AktPolyline,
 } from '../src/lib/engine/KilasTileBaker';
 import { ROAD_ELEV_GROUND } from '../src/lib/engine/types';
@@ -168,6 +174,47 @@ describe('KilasTileBaker .akt v1 binary codec', () => {
     const decodedV2 = decodeAktTile(5, -6, v2);
     assert.ok(decodedV2 !== null);
     assert.equal(decodedV2.tier0[0].oneway, undefined);
+  });
+
+  it('encodes/decodes AKT_FLAG_HAS_LAND (water, park, rail) and omits section when empty', () => {
+    const t0: AktPolyline[] = [{ tier: 0, points: [[100, 100], [5000, 5000]], oneway: true }];
+    const land: AktLandFeature[] = [
+      { kind: AKT_LAND_KIND_WATER, points: [[0, 0], [1000, 0], [1000, 1000], [0, 1000]] },
+      { kind: AKT_LAND_KIND_PARK, points: [[2000, 2000], [3000, 2000], [2500, 3000]] },
+      { kind: AKT_LAND_KIND_RAIL, points: [[500, 500], [4500, 4500]] },
+    ];
+    const enc = encodeAktTile(t0, [], [], land);
+    assert.notEqual(enc[3] & AKT_FLAG_HAS_LAND, 0);
+    assert.notEqual(enc[3] & AKT_FLAG_HAS_ONEWAY, 0);
+
+    const dec = decodeAktTile(21369, -1242, enc);
+    assert.ok(dec !== null);
+    assert.equal(dec.tier0[0].oneway, true);
+    assert.deepEqual(dec.land, land);
+
+    const dry = encodeAktTile(t0, [], [], []);
+    assert.equal(dry[3] & AKT_FLAG_HAS_LAND, 0);
+    const decDry = decodeAktTile(21369, -1242, dry);
+    assert.ok(decDry !== null);
+    assert.equal(decDry.land, undefined);
+  });
+
+  it('extracts water, park, and rail features from Overpass JSON while ignoring buildings', () => {
+    const features = extractLandFeaturesFromOverpassJson({
+      elements: [
+        { type: 'node', id: 1, lat: -6.208, lon: 106.846 },
+        { type: 'node', id: 2, lat: -6.208, lon: 106.848 },
+        { type: 'node', id: 3, lat: -6.207, lon: 106.847 },
+        { type: 'way', nodes: [1, 2, 3, 1], tags: { natural: 'water' } },
+        { type: 'way', nodes: [1, 2, 3, 1], tags: { leisure: 'park' } },
+        { type: 'way', nodes: [1, 2], tags: { railway: 'subway' } },
+        { type: 'way', nodes: [1, 2, 3, 1], tags: { building: 'yes' } },
+      ],
+    });
+    assert.equal(features.length, 3);
+    assert.equal(features[0].kind, AKT_LAND_KIND_WATER);
+    assert.equal(features[1].kind, AKT_LAND_KIND_PARK);
+    assert.equal(features[2].kind, AKT_LAND_KIND_RAIL);
   });
 
   it('preserves oneway direction when baking edges from OfflineRoadGraph', () => {

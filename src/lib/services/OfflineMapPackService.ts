@@ -692,7 +692,7 @@ export class OfflineMapPackService {
     bbox: [number, number, number, number]
   ): Promise<unknown> {
     const [s, w, n, e] = bbox;
-    const query = `[out:json][timeout:25];(way["highway"~"motorway|trunk|primary|secondary|tertiary|unclassified|residential|service|track|path"](${s},${w},${n},${e}););(._;>;);out body;`;
+    const query = `[out:json][timeout:25];(way["highway"~"motorway|trunk|primary|secondary|tertiary|unclassified|residential|service|track|path"](${s},${w},${n},${e});way["natural"~"water|bay"](${s},${w},${n},${e});way["waterway"~"river|canal|riverbank"](${s},${w},${n},${e});way["leisure"~"park|garden|pitch|recreation_ground"](${s},${w},${n},${e});way["landuse"~"forest|grass|park"](${s},${w},${n},${e});way["railway"~"rail|subway|light_rail"](${s},${w},${n},${e}););(._;>;);out body;`;
     let lastFetchError: Error | null = null;
 
     for (const endpoint of OVERPASS_ENDPOINTS) {

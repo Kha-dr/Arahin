@@ -23,6 +23,10 @@ extern "C" {
 #define AKT_FLAG_HAS_ONEWAY    0x02U
 #define AKT_FLAG_HAS_LANES     0x04U
 #define AKT_FLAG_COORD_U16     0x08U
+#define AKT_FLAG_HAS_LAND      0x10U
+#define AKT_LAND_KIND_WATER    0U
+#define AKT_LAND_KIND_PARK     1U
+#define AKT_LAND_KIND_RAIL     2U
 #define ROAD_ELEV_TUNNEL       0U
 #define ROAD_ELEV_GROUND       1U
 #define ROAD_ELEV_BRIDGE       2U
