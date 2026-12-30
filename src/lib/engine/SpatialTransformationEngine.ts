@@ -231,7 +231,7 @@ export class SpatialTransformationEngine {
       SpatialTransformationEngine.lastNearestIndex < nodes.length
     ) {
       const winStart = Math.max(0, SpatialTransformationEngine.lastNearestIndex - 8);
-      const winEnd = Math.min(nodes.length - 1, SpatialTransformationEngine.lastNearestIndex + 40);
+      const winEnd = Math.min(nodes.length - 1, SpatialTransformationEngine.lastNearestIndex + 60);
       best = scanBestNode(winStart, winEnd);
       if (best.trueDist > 60) {
         best = scanBestNode(0, nodes.length - 1);

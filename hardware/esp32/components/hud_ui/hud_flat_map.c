@@ -141,12 +141,12 @@ typedef struct {
 
 static inline void project_vertex(const flat_map_proj_t *p,
                                   int32_t tx, int32_t ty,
-                                  uint8_t qx, uint8_t qy,
+                                  uint16_t qx, uint16_t qy,
                                   int32_t *out_sx, int32_t *out_sy,
                                   float *out_dy)
 {
-    int32_t v_lat_e7 = (ty * 50000) + (((int32_t)qy * 50000) / 255);
-    int32_t v_lng_e7 = (tx * 50000) + (((int32_t)qx * 50000) / 255);
+    int32_t v_lat_e7 = (ty * 50000) + (int32_t)(((int64_t)qy * 50000) / AKT_COORD_MAX);
+    int32_t v_lng_e7 = (tx * 50000) + (int32_t)(((int64_t)qx * 50000) / AKT_COORD_MAX);
 
     float east_m = (float)((int64_t)v_lng_e7 - (int64_t)p->cam_lng_e7) * AKT_E7_TO_METERS * p->cos_lat;
     float north_m = (float)((int64_t)v_lat_e7 - (int64_t)p->cam_lat_e7) * AKT_E7_TO_METERS;
@@ -185,17 +185,15 @@ static bool append_akt_tier_segs(const uint8_t *buf, size_t tile_len,
                                  const flat_map_proj_t *proj,
                                  uint8_t tier, int32_t base_width,
                                  lv_opa_t base_opa, uint32_t *seg_count,
-                                 bool is_minor_tier, bool has_elev)
+                                 bool is_minor_tier, bool has_elev,
+                                 bool has_lanes, bool coord_u16)
 {
     const int32_t horizon_y = proj->horizon_y;
     int32_t denom = proj->rider_y_px - horizon_y;
     if (denom < 1) {
         denom = 1;
     }
-    int32_t w_min = ((base_width * 45) + 50) / 100;
-    if (w_min < 1) {
-        w_min = 1;
-    }
+    const size_t pt_bytes = coord_u16 ? 4U : 2U;
 
     for (uint16_t i = 0U; i < poly_count; i++) {
         if (*cursor >= tile_len) {
@@ -211,31 +209,70 @@ static bool append_akt_tier_segs(const uint8_t *buf, size_t tile_len,
             pt_count = raw_byte;
             elev = ROAD_ELEV_GROUND;
         }
+        uint8_t lanes = 0U;
+        if (has_lanes) {
+            if (*cursor >= tile_len) {
+                return false;
+            }
+            lanes = (uint8_t)(buf[(*cursor)++] & 0x0FU);
+        }
         if (pt_count < 2U || pt_count > AKT_MAX_POLY_PTS) {
             return false;
         }
-        if ((*cursor + ((size_t)pt_count * 2U)) > tile_len) {
+        if ((*cursor + ((size_t)pt_count * pt_bytes)) > tile_len) {
             return false;
+        }
+
+        int32_t poly_width = base_width;
+        if (lanes > 0U && base_width > 1) {
+            int32_t default_lanes = (tier == 0U) ? 3 : ((tier == 1U) ? 2 : 1);
+            poly_width = (base_width * (int32_t)lanes + (default_lanes / 2)) / default_lanes;
+            int32_t min_w = (base_width > 2) ? 2 : 1;
+            int32_t max_w = base_width * 2;
+            if (poly_width < min_w) poly_width = min_w;
+            if (poly_width > max_w) poly_width = max_w;
+        }
+        int32_t w_min = ((poly_width * 45) + 50) / 100;
+        if (w_min < 1) {
+            w_min = 1;
         }
 
         int32_t x0 = 0;
         int32_t y0 = 0;
         float dy0 = 0.0f;
-        uint8_t qx0 = buf[(*cursor)++];
-        uint8_t qy0 = buf[(*cursor)++];
+        uint16_t qx0;
+        uint16_t qy0;
+        if (coord_u16) {
+            qx0 = (uint16_t)(buf[*cursor] | ((uint16_t)buf[*cursor + 1U] << 8U));
+            qy0 = (uint16_t)(buf[*cursor + 2U] | ((uint16_t)buf[*cursor + 3U] << 8U));
+            *cursor += 4U;
+        } else {
+            qx0 = (uint16_t)((uint32_t)buf[*cursor] * 257U);
+            qy0 = (uint16_t)((uint32_t)buf[*cursor + 1U] * 257U);
+            *cursor += 2U;
+        }
         project_vertex(proj, tx, ty, qx0, qy0, &x0, &y0, &dy0);
 
         for (uint8_t p = 1U; p < pt_count; p++) {
             int32_t x1 = 0;
             int32_t y1 = 0;
             float dy1 = 0.0f;
-            uint8_t qx = buf[(*cursor)++];
-            uint8_t qy = buf[(*cursor)++];
+            uint16_t qx;
+            uint16_t qy;
+            if (coord_u16) {
+                qx = (uint16_t)(buf[*cursor] | ((uint16_t)buf[*cursor + 1U] << 8U));
+                qy = (uint16_t)(buf[*cursor + 2U] | ((uint16_t)buf[*cursor + 3U] << 8U));
+                *cursor += 4U;
+            } else {
+                qx = (uint16_t)((uint32_t)buf[*cursor] * 257U);
+                qy = (uint16_t)((uint32_t)buf[*cursor + 1U] * 257U);
+                *cursor += 2U;
+            }
             project_vertex(proj, tx, ty, qx, qy, &x1, &y1, &dy1);
 
             bool draw_seg = true;
             lv_opa_t seg_opa = base_opa;
-            int32_t seg_width = base_width;
+            int32_t seg_width = poly_width;
             int32_t cx0 = x0;
             int32_t cy0 = y0;
             int32_t cx1 = x1;
@@ -276,10 +313,10 @@ static bool append_akt_tier_segs(const uint8_t *buf, size_t tile_len,
 
             if (draw_seg && proj->is_3d) {
                 int32_t mid_y = (cy0 + cy1) / 2;
-                if (base_width > 1) {
+                if (poly_width > 1) {
                     int32_t dy_span = clamp_i32(mid_y - horizon_y, 0, denom);
-                    seg_width = clamp_i32(w_min + (((base_width - w_min) * dy_span) / denom),
-                                          1, base_width);
+                    seg_width = clamp_i32(w_min + (((poly_width - w_min) * dy_span) / denom),
+                                          1, poly_width);
                 }
             }
 
@@ -484,13 +521,13 @@ void hud_flat_map_prepare_at(int32_t disp_w, int32_t disp_h,
         };
 
 #if BOARD_DISP_COLOR_MODE == BOARD_COLOR_MONO_1BIT
-        int32_t w_tier0 = clamp_i32((route_width_px * 115 + 50) / 100, 2, 5);
-        int32_t w_tier1 = clamp_i32((route_width_px * 95 + 50) / 100, 1, 3);
-        int32_t w_tier2 = clamp_i32((route_width_px * 68 + 50) / 100, 1, 2);
+        int32_t w_tier0 = clamp_i32((route_width_px * 90 + 50) / 100, 1, 4);
+        int32_t w_tier1 = clamp_i32((route_width_px * 70 + 50) / 100, 1, 3);
+        int32_t w_tier2 = clamp_i32((route_width_px * 50 + 50) / 100, 1, 2);
 #else
-        int32_t w_tier0 = clamp_i32((route_width_px * 132 + 50) / 100, disp_w >= 360 ? 11 : 6, disp_w >= 360 ? 54 : 34);
-        int32_t w_tier1 = clamp_i32((route_width_px * 108 + 50) / 100, disp_w >= 360 ? 8 : 5, disp_w >= 360 ? 44 : 28);
-        int32_t w_tier2 = clamp_i32((route_width_px * 68 + 50) / 100, disp_w >= 360 ? 4 : 2, disp_w >= 360 ? 28 : 18);
+        int32_t w_tier0 = clamp_i32((route_width_px * 85 + 50) / 100, disp_w >= 360 ? 7 : 4, disp_w >= 360 ? 34 : 22);
+        int32_t w_tier1 = clamp_i32((route_width_px * 65 + 50) / 100, disp_w >= 360 ? 5 : 3, disp_w >= 360 ? 26 : 16);
+        int32_t w_tier2 = clamp_i32((route_width_px * 45 + 50) / 100, disp_w >= 360 ? 3 : 2, disp_w >= 360 ? 18 : 12);
 #endif
 
         bool any_cached = false;
@@ -521,25 +558,30 @@ void hud_flat_map_prepare_at(int32_t disp_w, int32_t disp_h,
                 }
 
                 bool has_elev = (hdr.flags & AKT_FLAG_HAS_ELEVATION) != 0U;
+                bool has_lanes = (hdr.flags & AKT_FLAG_HAS_LANES) != 0U;
+                bool coord_u16 = (hdr.flags & AKT_FLAG_COORD_U16) != 0U;
                 size_t cursor = AKT_HEADER_BYTES;
 
                 /* Strict Tier 0 -> Tier 1 -> Tier 2 order */
                 if (!append_akt_tier_segs(s_draw_tile_buf, tile_len, &cursor,
                                           hdr.tier0_count, tx, ty, &proj,
-                                          0U, w_tier0, LV_OPA_COVER, &seg_count, false, has_elev)) {
+                                          0U, w_tier0, LV_OPA_COVER, &seg_count, false,
+                                          has_elev, has_lanes, coord_u16)) {
                     continue;
                 }
 
                 if (!append_akt_tier_segs(s_draw_tile_buf, tile_len, &cursor,
                                           hdr.tier1_count, tx, ty, &proj,
-                                          1U, w_tier1, LV_OPA_COVER, &seg_count, false, has_elev)) {
+                                          1U, w_tier1, LV_OPA_COVER, &seg_count, false,
+                                          has_elev, has_lanes, coord_u16)) {
                     continue;
                 }
 
                 if (draw_minor && hdr.tier2_count > 0U) {
                     (void)append_akt_tier_segs(s_draw_tile_buf, tile_len, &cursor,
                                                hdr.tier2_count, tx, ty, &proj,
-                                               2U, w_tier2, LV_OPA_COVER, &seg_count, true, has_elev);
+                                               2U, w_tier2, LV_OPA_COVER, &seg_count, true,
+                                               has_elev, has_lanes, coord_u16);
                 }
             }
         }
@@ -646,7 +688,7 @@ void hud_flat_map_draw_elev(lv_layer_t *layer, uint8_t elev,
             continue;
         }
 #if BOARD_DISP_COLOR_MODE != BOARD_COLOR_MONO_1BIT
-        dsc.round_start = (t < 2) ? 1 : 0;
+        dsc.round_start = 1;
         dsc.round_end = 1;
 #else
         dsc.round_start = 0;

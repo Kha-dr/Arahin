@@ -660,9 +660,9 @@ static void get_flat_map_tier_colors(lv_color_t *t0, lv_color_t *t1, lv_color_t 
     *t1 = lv_color_hex(HUD_COLOR_WHITE);
     *t2 = lv_color_hex(HUD_COLOR_WHITE);
 #else
-    *t0 = lv_color_hex(0x8496AEU);
-    *t1 = lv_color_hex(0x64748BU);
-    *t2 = lv_color_hex(0x475569U);
+    *t0 = lv_color_hex(0x485668U);
+    *t1 = lv_color_hex(0x323C4AU);
+    *t2 = lv_color_hex(0x20262EU);
 #endif
 }
 
@@ -1323,21 +1323,17 @@ static void route_draw_event_cb(lv_event_t *e)
     draw_route_elev_pass(layer, ROAD_ELEV_GROUND, route_color, clip_y1, clip_y2);
     if (draw_map_bridges && hud_flat_map_has_elev(ROAD_ELEV_BRIDGE)) {
         hud_flat_map_draw_elev(layer, ROAD_ELEV_BRIDGE, t0, t1, t2);
+        draw_route_elev_xray_pass(layer, ROAD_ELEV_TUNNEL, route_color, clip_y1, clip_y2, 115U);
+        draw_route_elev_xray_pass(layer, ROAD_ELEV_GROUND, route_color, clip_y1, clip_y2, 115U);
     }
     draw_route_elev_pass(layer, ROAD_ELEV_BRIDGE, route_color, clip_y1, clip_y2);
     if (draw_map_bridges && hud_flat_map_has_elev(ROAD_ELEV_UPPER)) {
         hud_flat_map_draw_elev(layer, ROAD_ELEV_UPPER, t0, t1, t2);
+        draw_route_elev_xray_pass(layer, ROAD_ELEV_TUNNEL, route_color, clip_y1, clip_y2, 115U);
+        draw_route_elev_xray_pass(layer, ROAD_ELEV_GROUND, route_color, clip_y1, clip_y2, 115U);
+        draw_route_elev_xray_pass(layer, ROAD_ELEV_BRIDGE, route_color, clip_y1, clip_y2, 115U);
     }
     draw_route_elev_pass(layer, ROAD_ELEV_UPPER, route_color, clip_y1, clip_y2);
-    if (draw_map_bridges) {
-        if (hud_flat_map_has_elev(ROAD_ELEV_BRIDGE) || hud_flat_map_has_elev(ROAD_ELEV_UPPER)) {
-            draw_route_elev_xray_pass(layer, ROAD_ELEV_TUNNEL, route_color, clip_y1, clip_y2, 115U);
-            draw_route_elev_xray_pass(layer, ROAD_ELEV_GROUND, route_color, clip_y1, clip_y2, 115U);
-        }
-        if (hud_flat_map_has_elev(ROAD_ELEV_UPPER)) {
-            draw_route_elev_xray_pass(layer, ROAD_ELEV_BRIDGE, route_color, clip_y1, clip_y2, 115U);
-        }
-    }
 #if BOARD_DISP_COLOR_MODE != BOARD_COLOR_MONO_1BIT
     if (s_is_3d && (s_tilt_deg > 0U) && (s_horizon_y > 0)) {
         int32_t mask_h = (HUD_H * 6) / 100;

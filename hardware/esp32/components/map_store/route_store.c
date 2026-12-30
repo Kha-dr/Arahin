@@ -19,7 +19,7 @@
 #define AKR_E7_TO_DEG             1e-7f
 #define AKR_E7_TO_METERS          1.1132e-2f
 #define AKR_HINT_BACK_VERTICES    8U
-#define AKR_HINT_FWD_VERTICES     40U
+#define AKR_HINT_FWD_VERTICES     60U
 #define AKR_HINT_FALLBACK_DIST_SQ (60.0f * 60.0f)
 #define AKR_PROJ_WIN_BACK         16U
 #define AKR_PROJ_WIN_FWD          192U
@@ -823,6 +823,7 @@ bool route_store_project(int32_t cam_lat_e7, int32_t cam_lng_e7,
     uint8_t count = 0U;
     int32_t last_emitted = -1;
     bool entered_fwd = false;
+    uint8_t outside_streak = 0U;
 
     for (uint16_t k = win_start; k < win_end; k++) {
         float px1 = 0.0f;
@@ -832,6 +833,7 @@ bool route_store_project(int32_t cam_lat_e7, int32_t cam_lng_e7,
         if (segment_intersects_rect(px0, py0, px1, py1, min_x, min_y, max_x, max_y)) {
             if (k >= nearest_idx) {
                 entered_fwd = true;
+                outside_streak = 0U;
             }
             if (last_emitted != (int32_t)k) {
                 if ((uint8_t)(max_out_pts - count) < 2U) {
@@ -863,7 +865,10 @@ bool route_store_project(int32_t cam_lat_e7, int32_t cam_lng_e7,
                 last_emitted = (int32_t)(k + 1U);
             }
         } else if (!is_breadcrumb && entered_fwd && k > nearest_idx) {
-            break;
+            outside_streak++;
+            if (outside_streak >= 3U) {
+                break;
+            }
         }
 
         px0 = px1;

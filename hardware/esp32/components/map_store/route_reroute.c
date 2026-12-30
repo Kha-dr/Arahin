@@ -232,9 +232,11 @@ static void add_directed_edge(int32_t from, int32_t to, float cost)
 static void ingest_tile_tier(const uint8_t *buf, size_t poly_end, size_t *cursor,
                              uint16_t poly_count, int32_t tx, int32_t ty,
                              uint8_t tier, bool has_elev, bool has_oneway,
+                             bool has_lanes, bool coord_u16,
                              size_t oneway_off, uint32_t *io_poly_idx)
 {
     float mult = (tier < 3U) ? s_tier_mult[tier] : s_tier_mult[2];
+    const size_t pt_bytes = coord_u16 ? 4U : 2U;
 
     for (uint16_t i = 0U; i < poly_count; i++) {
         uint32_t poly_idx = (*io_poly_idx)++;
@@ -243,10 +245,16 @@ static void ingest_tile_tier(const uint8_t *buf, size_t poly_end, size_t *cursor
         }
         uint8_t raw = buf[(*cursor)++];
         uint8_t pt_count = has_elev ? (uint8_t)(raw & 0x3FU) : raw;
+        if (has_lanes) {
+            if (*cursor >= poly_end) {
+                return;
+            }
+            (*cursor)++;
+        }
         if (pt_count < 2U) {
             return;
         }
-        size_t need = (size_t)pt_count * 2U;
+        size_t need = (size_t)pt_count * pt_bytes;
         if ((*cursor + need) > poly_end) {
             return;
         }
@@ -260,10 +268,19 @@ static void ingest_tile_tier(const uint8_t *buf, size_t poly_end, size_t *cursor
         int32_t prev_lat = 0;
         int32_t prev_lng = 0;
         for (uint8_t p = 0U; p < pt_count; p++) {
-            uint8_t qx = buf[(*cursor)++];
-            uint8_t qy = buf[(*cursor)++];
-            int32_t lat_e7 = (ty * RR_TILE_E7_STEP) + (((int32_t)qy * RR_TILE_E7_STEP) / 255);
-            int32_t lng_e7 = (tx * RR_TILE_E7_STEP) + (((int32_t)qx * RR_TILE_E7_STEP) / 255);
+            uint16_t qx;
+            uint16_t qy;
+            if (coord_u16) {
+                qx = (uint16_t)(buf[*cursor] | ((uint16_t)buf[*cursor + 1U] << 8U));
+                qy = (uint16_t)(buf[*cursor + 2U] | ((uint16_t)buf[*cursor + 3U] << 8U));
+                *cursor += 4U;
+            } else {
+                qx = (uint16_t)((uint32_t)buf[*cursor] * 257U);
+                qy = (uint16_t)((uint32_t)buf[*cursor + 1U] * 257U);
+                *cursor += 2U;
+            }
+            int32_t lat_e7 = (ty * RR_TILE_E7_STEP) + (int32_t)(((int64_t)qy * RR_TILE_E7_STEP) / AKT_COORD_MAX);
+            int32_t lng_e7 = (tx * RR_TILE_E7_STEP) + (int32_t)(((int64_t)qx * RR_TILE_E7_STEP) / AKT_COORD_MAX);
 
             int32_t cur_node = get_or_add_node(lat_e7, lng_e7);
             if (p > 0U && prev_node >= 0 && cur_node >= 0 && prev_node != cur_node) {
@@ -428,6 +445,8 @@ static reroute_result_t run_reroute(const reroute_req_t *req)
 
             bool has_elev = (hdr.flags & AKT_FLAG_HAS_ELEVATION) != 0U;
             bool has_oneway = (hdr.flags & AKT_FLAG_HAS_ONEWAY) != 0U;
+            bool has_lanes = (hdr.flags & AKT_FLAG_HAS_LANES) != 0U;
+            bool coord_u16 = (hdr.flags & AKT_FLAG_COORD_U16) != 0U;
             uint32_t total_polys = (uint32_t)hdr.tier0_count +
                                    (uint32_t)hdr.tier1_count +
                                    (uint32_t)hdr.tier2_count;
@@ -440,11 +459,11 @@ static reroute_result_t run_reroute(const reroute_req_t *req)
             size_t cursor = AKT_HEADER_BYTES;
             uint32_t poly_idx = 0U;
             ingest_tile_tier(s_ws.tile_buf, poly_end, &cursor, hdr.tier0_count,
-                             ctx + dx, cty + dy, 0U, has_elev, has_oneway, oneway_off, &poly_idx);
+                             ctx + dx, cty + dy, 0U, has_elev, has_oneway, has_lanes, coord_u16, oneway_off, &poly_idx);
             ingest_tile_tier(s_ws.tile_buf, poly_end, &cursor, hdr.tier1_count,
-                             ctx + dx, cty + dy, 1U, has_elev, has_oneway, oneway_off, &poly_idx);
+                             ctx + dx, cty + dy, 1U, has_elev, has_oneway, has_lanes, coord_u16, oneway_off, &poly_idx);
             ingest_tile_tier(s_ws.tile_buf, poly_end, &cursor, hdr.tier2_count,
-                             ctx + dx, cty + dy, 2U, has_elev, has_oneway, oneway_off, &poly_idx);
+                             ctx + dx, cty + dy, 2U, has_elev, has_oneway, has_lanes, coord_u16, oneway_off, &poly_idx);
         }
         vTaskDelay(1);
     }

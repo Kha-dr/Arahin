@@ -1034,13 +1034,13 @@
           ? Math.max(0.1, getActiveScaleFactor(config))
           : scaleFactor;
       const activeRoadWidthPx = Math.max(3, roadWidthMeters * activeScaleFactor * uiScale);
-      const flatTier0Width = Math.max(displayW >= 360 ? 9 : 5.5, Math.min(displayW >= 360 ? 48 : 30, activeRoadWidthPx * 1.32));
-      const flatTier1Width = Math.max(displayW >= 360 ? 7 : 4.2, Math.min(displayW >= 360 ? 40 : 25, activeRoadWidthPx * 1.08));
-      const flatTier2Width = Math.max(displayW >= 360 ? 4.5 : 2.6, Math.min(displayW >= 360 ? 28 : 18, activeRoadWidthPx * 0.68));
+      const flatTier0Width = Math.max(displayW >= 360 ? 7 : 4.5, Math.min(displayW >= 360 ? 34 : 22, activeRoadWidthPx * 0.85));
+      const flatTier1Width = Math.max(displayW >= 360 ? 5.5 : 3.5, Math.min(displayW >= 360 ? 26 : 16, activeRoadWidthPx * 0.65));
+      const flatTier2Width = Math.max(displayW >= 360 ? 3.5 : 2.2, Math.min(displayW >= 360 ? 18 : 12, activeRoadWidthPx * 0.45));
       const isMonoTheme = activeThemeKey === 'monochrome';
-      const tier2Color = isMonoTheme ? 'rgba(255, 255, 255, 0.36)' : 'rgba(71, 85, 105, 0.65)';
-      const tier1Color = isMonoTheme ? 'rgba(255, 255, 255, 0.56)' : 'rgba(100, 116, 139, 0.78)';
-      const tier0Color = isMonoTheme ? 'rgba(255, 255, 255, 0.78)' : 'rgba(132, 150, 174, 0.88)';
+      const tier2Color = isMonoTheme ? 'rgb(64, 64, 64)' : 'rgb(32, 38, 46)';
+      const tier1Color = isMonoTheme ? 'rgb(104, 104, 104)' : 'rgb(50, 60, 74)';
+      const tier0Color = isMonoTheme ? 'rgb(148, 148, 148)' : 'rgb(72, 86, 104)';
       const showMinorRoads = activeScaleFactor >= 0.9;
       const denom = Math.max(1, riderY - horizonY);
 
@@ -1265,8 +1265,8 @@
                 const bounds = cachedBounds[tIdx];
                 const baseEastM = (bounds.minLng - centerLng) * metersPerDegLng;
                 const baseNorthM = (bounds.minLat - centerLat) * metersPerDegLat;
-                const stepEastM = ((bounds.maxLng - bounds.minLng) / 255) * metersPerDegLng;
-                const stepNorthM = ((bounds.maxLat - bounds.minLat) / 255) * metersPerDegLat;
+                const stepEastM = ((bounds.maxLng - bounds.minLng) / 65535) * metersPerDegLng;
+                const stepNorthM = ((bounds.maxLat - bounds.minLat) / 65535) * metersPerDegLat;
 
                 for (let pIdx = 0; pIdx < polys.length; pIdx++) {
                   const poly = polys[pIdx];
@@ -1319,8 +1319,8 @@
               const bounds = cachedBounds[tIdx];
               const baseEastM = (bounds.minLng - centerLng) * metersPerDegLng;
               const baseNorthM = (bounds.minLat - centerLat) * metersPerDegLat;
-              const stepEastM = ((bounds.maxLng - bounds.minLng) / 255) * metersPerDegLng;
-              const stepNorthM = ((bounds.maxLat - bounds.minLat) / 255) * metersPerDegLat;
+              const stepEastM = ((bounds.maxLng - bounds.minLng) / 65535) * metersPerDegLng;
+              const stepNorthM = ((bounds.maxLat - bounds.minLat) / 65535) * metersPerDegLat;
 
               for (let pIdx = 0; pIdx < polys.length; pIdx++) {
                 const poly = polys[pIdx];
@@ -1407,9 +1407,19 @@
                 const fillW = (key & 255) * 0.25;
                 ctx.globalAlpha = (key >> 8) * 0.125 * alphaMult;
                 ctx.beginPath();
+                let lastX = NaN;
+                let lastY = NaN;
                 for (let j = 0; j < buf.length; j += 4) {
-                  ctx.moveTo(buf[j], buf[j + 1]);
-                  ctx.lineTo(buf[j + 2], buf[j + 3]);
+                  const x0 = buf[j];
+                  const y0 = buf[j + 1];
+                  const x1 = buf[j + 2];
+                  const y1 = buf[j + 3];
+                  if (x0 !== lastX || y0 !== lastY) {
+                    ctx.moveTo(x0, y0);
+                  }
+                  ctx.lineTo(x1, y1);
+                  lastX = x1;
+                  lastY = y1;
                 }
                 if (drawCasingPass) {
                   const depthRatio = Math.min(1, Math.max(0.45, fillW * invBaseW));
@@ -2155,23 +2165,25 @@
       }
     }
 
-    // 4. Interleaved Layers 5-9: Ground Route (1), Bridge Basemap/Route (2), Upper Flyover Basemap/Route (3)
+    // 4. Interleaved Layers 5-9: Ground Route (1), Bridge Basemap/X-Ray/Route (2), Upper Flyover Basemap/X-Ray/Route (3)
     if (!isCompassView) {
-      drawRouteElev(ROAD_ELEV_GROUND);
-      drawBasemapElev(ROAD_ELEV_BRIDGE);
-      drawRouteElev(ROAD_ELEV_BRIDGE);
-      drawBasemapElev(ROAD_ELEV_UPPER);
-      drawRouteElev(ROAD_ELEV_UPPER);
-
       const hasBridgeBasemap = (basemapElevMask & (1 << ROAD_ELEV_BRIDGE)) !== 0;
       const hasUpperBasemap = (basemapElevMask & (1 << ROAD_ELEV_UPPER)) !== 0;
-      if (hasBridgeBasemap || hasUpperBasemap) {
+
+      drawRouteElev(ROAD_ELEV_GROUND);
+      drawBasemapElev(ROAD_ELEV_BRIDGE);
+      if (hasBridgeBasemap) {
         drawRouteElev(ROAD_ELEV_TUNNEL, 0.45);
         drawRouteElev(ROAD_ELEV_GROUND, 0.45);
       }
+      drawRouteElev(ROAD_ELEV_BRIDGE);
+      drawBasemapElev(ROAD_ELEV_UPPER);
       if (hasUpperBasemap) {
+        drawRouteElev(ROAD_ELEV_TUNNEL, 0.45);
+        drawRouteElev(ROAD_ELEV_GROUND, 0.45);
         drawRouteElev(ROAD_ELEV_BRIDGE, 0.45);
       }
+      drawRouteElev(ROAD_ELEV_UPPER);
     }
 
     if (!isCompassView && isPerspective3D && horizonY > 0) {

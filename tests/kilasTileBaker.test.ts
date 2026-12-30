@@ -60,7 +60,7 @@ describe('KilasTileBaker .akt v1 binary codec', () => {
     assert.equal(bytes[0], AKT_MAGIC_0);
     assert.equal(bytes[1], AKT_MAGIC_1);
     assert.equal(bytes[2], AKT_VERSION);
-    assert.equal(bytes[3], AKT_FLAG_HAS_ELEVATION);
+    assert.equal(bytes[3], 0x01 | 0x04 | 0x08);
     // counts = 0
     assert.deepEqual(Array.from(bytes.slice(4, 10)), [0, 0, 0, 0, 0, 0]);
     // crc = 0xFFFF LE
@@ -72,7 +72,7 @@ describe('KilasTileBaker .akt v1 binary codec', () => {
     assert.deepEqual(decoded, {
       tx: 21369,
       ty: -1242,
-      version: 1,
+      version: AKT_VERSION,
       tier0: [],
       tier1: [],
       tier2: [],
@@ -106,7 +106,7 @@ describe('KilasTileBaker .akt v1 binary codec', () => {
 
     // Corrupt version
     const badVersion = new Uint8Array(encoded);
-    badVersion[2] = 2;
+    badVersion[2] = AKT_VERSION + 1;
     assert.equal(decodeAktTile(10, -20, badVersion), null);
 
     // Truncated header
@@ -147,9 +147,9 @@ describe('KilasTileBaker .akt v1 binary codec', () => {
     ];
 
     const encoded = encodeAktTile(t0, t1, t2);
-    assert.equal(encoded[3], AKT_FLAG_HAS_ELEVATION | AKT_FLAG_HAS_ONEWAY);
-    // 5 polylines * (1 + 2*2) = 25 body bytes + 1 bitmask byte (ceil(5/8) = 1)
-    assert.equal(encoded.length, AKT_HEADER_BYTES + 25 + 1);
+    assert.equal(encoded[3], AKT_FLAG_HAS_ELEVATION | AKT_FLAG_HAS_ONEWAY | 0x04 | 0x08);
+    // 5 polylines * (2 + 2*4) = 50 body bytes + 1 bitmask byte (ceil(5/8) = 1)
+    assert.equal(encoded.length, AKT_HEADER_BYTES + 50 + 1);
     // Bits set: idx 0, 2, 4 => 0b00010101 = 21
     assert.equal(encoded[encoded.length - 1], 0b00010101);
 
@@ -161,13 +161,13 @@ describe('KilasTileBaker .akt v1 binary codec', () => {
     assert.equal(decoded.tier2[0].oneway, undefined);
     assert.equal(decoded.tier2[1].oneway, true);
 
-    // v1 tile without oneway does not set flag or append trailing bytes
-    const v1 = encodeAktTile([{ tier: 0, points: [[1, 2], [3, 4]] }], [], []);
-    assert.equal(v1[3], AKT_FLAG_HAS_ELEVATION);
-    assert.equal(v1.length, AKT_HEADER_BYTES + 5);
-    const decodedV1 = decodeAktTile(5, -6, v1);
-    assert.ok(decodedV1 !== null);
-    assert.equal(decodedV1.tier0[0].oneway, undefined);
+    // Tile without oneway does not set flag or append trailing bytes
+    const v2 = encodeAktTile([{ tier: 0, points: [[1, 2], [3, 4]] }], [], []);
+    assert.equal(v2[3], AKT_FLAG_HAS_ELEVATION | 0x04 | 0x08);
+    assert.equal(v2.length, AKT_HEADER_BYTES + 10);
+    const decodedV2 = decodeAktTile(5, -6, v2);
+    assert.ok(decodedV2 !== null);
+    assert.equal(decodedV2.tier0[0].oneway, undefined);
   });
 
   it('preserves oneway direction when baking edges from OfflineRoadGraph', () => {
@@ -337,7 +337,7 @@ describe('KilasTileBaker graph baking', () => {
     assert.deepEqual(decodedEmpty, {
       tx: emptyTile.tx,
       ty: emptyTile.ty,
-      version: 1,
+      version: AKT_VERSION,
       tier0: [],
       tier1: [],
       tier2: [],
