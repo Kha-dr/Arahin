@@ -231,7 +231,7 @@ export class SpatialTransformationEngine {
       SpatialTransformationEngine.lastNearestIndex < nodes.length
     ) {
       const winStart = Math.max(0, SpatialTransformationEngine.lastNearestIndex - 8);
-      const winEnd = Math.min(nodes.length - 1, SpatialTransformationEngine.lastNearestIndex + 40);
+      const winEnd = Math.min(nodes.length - 1, SpatialTransformationEngine.lastNearestIndex + 60);
       best = scanBestNode(winStart, winEnd);
       if (best.trueDist > 60) {
         best = scanBestNode(0, nodes.length - 1);
@@ -244,9 +244,14 @@ export class SpatialTransformationEngine {
     const minDistance = best.trueDist;
     SpatialTransformationEngine.lastNearestIndex = nearestIndex;
 
-    // 2. Focus transformation on visible path with generous trailing route behind vehicle
+    // 2. Focus transformation on visible path using meter-based lookahead (~700-900m) matching ESP32
+    const cumDistances = this.getCumulativeDistances(nodes);
     const startIndex = Math.max(0, nearestIndex - 12);
-    const endIndex = Math.min(nodes.length, nearestIndex + 64);
+    const fwdOriginM = cumDistances[nearestIndex] ?? 0;
+    const maxFwdM =
+      safeScaleFactor > 0.1
+        ? Math.min(900, Math.max(700, (height * 2.1) / safeScaleFactor))
+        : 750;
 
     const is3D = config.spatialTilt !== false;
     const tiltDeg = is3D ? Math.min(65, Math.max(0, Number(config.tiltAngle ?? 45))) : 0;
@@ -257,9 +262,28 @@ export class SpatialTransformationEngine {
     const riderY = height * computeHudRiderYRatio(is3D, tiltDeg, showTbt, config.tbtHeightPercent);
     let hasInsideForward = false;
 
-    for (let i = startIndex; i < endIndex; i++) {
-      const node = nodes[i];
+    for (let i = startIndex; i < nodes.length; i++) {
+      let node = nodes[i];
       if (!node || isNaN(node.lat) || isNaN(node.lng)) continue;
+
+      let stopAfterNode = false;
+      if (i > nearestIndex) {
+        const dCurr = (cumDistances[i] ?? fwdOriginM) - fwdOriginM;
+        if (dCurr > maxFwdM) {
+          const prevNode = nodes[i - 1];
+          const dPrev = (cumDistances[i - 1] ?? fwdOriginM) - fwdOriginM;
+          if (prevNode && !isNaN(prevNode.lat) && !isNaN(prevNode.lng) && dCurr > dPrev && dPrev < maxFwdM) {
+            const frac = Math.min(1, Math.max(0, (maxFwdM - dPrev) / (dCurr - dPrev)));
+            node = {
+              lat: prevNode.lat + (node.lat - prevNode.lat) * frac,
+              lng: prevNode.lng + (node.lng - prevNode.lng) * frac,
+            };
+            stopAfterNode = true;
+          } else {
+            break;
+          }
+        }
+      }
 
       const distance = GeoMath.calculateDistance(currentLocation, node);
       const absoluteBearing = GeoMath.calculateBearing(currentLocation, node);
@@ -322,13 +346,16 @@ export class SpatialTransformationEngine {
       } else if (i > nearestIndex && hasInsideForward) {
         break;
       }
+
+      if (stopAfterNode) {
+        break;
+      }
     }
 
     // Calculate remaining route distance to destination from nearest node in O(1)
     let distanceToDestinationMeters = 0;
     if (nodes.length > 0) {
       if (Number.isFinite(minDistance)) distanceToDestinationMeters += minDistance;
-      const cumDistances = this.getCumulativeDistances(nodes);
       distanceToDestinationMeters += Math.max(0, cumDistances[nodes.length - 1] - cumDistances[nearestIndex]);
     }
 

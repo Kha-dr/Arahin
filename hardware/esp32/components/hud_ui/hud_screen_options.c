@@ -120,7 +120,7 @@ static bool s_cached_tbt = true;
 #if (BOARD_HAS_SDCARD || BOARD_HAS_FLASH_STORAGE)
 static bool s_cached_flat_map = false;
 #endif
-static bool s_cached_auto_reroute = true;
+static bool s_cached_auto_reroute = false;
 static uint16_t s_cached_zoom_100 = 200U;
 #if BOARD_DISP_BRIGHTNESS_STEPS > 0
 static uint8_t s_cached_brightness = 50U;

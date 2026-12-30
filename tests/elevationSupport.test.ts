@@ -151,7 +151,7 @@ describe('KilasTileBaker .akt elevation codec', () => {
     }
   });
 
-  it('round-trips all 4 elevation levels with AKT_FLAG_HAS_ELEVATION and zero extra bytes per polyline', () => {
+  it('round-trips all 4 elevation levels with AKT_FLAG_HAS_ELEVATION, lanes, and uint16 coords', () => {
     const polys: AktPolyline[] = [
       { tier: 0, points: [[10, 20], [30, 40]], elev: ROAD_ELEV_TUNNEL },
       { tier: 0, points: [[50, 60], [70, 80], [90, 100]], elev: ROAD_ELEV_GROUND },
@@ -162,9 +162,9 @@ describe('KilasTileBaker .akt elevation codec', () => {
     const encoded = encodeAktTile(polys);
     assert.notEqual(encoded[3] & AKT_FLAG_HAS_ELEVATION, 0);
 
-    // 12B header + sum(1B count/elev + 2B * points.length) = zero extra bytes per polyline
+    // 12B header + sum(2B count/elev+lanes + 4B * points.length)
     const expectedBytes =
-      AKT_HEADER_BYTES + polys.reduce((sum, p) => sum + 1 + p.points.length * 2, 0);
+      AKT_HEADER_BYTES + polys.reduce((sum, p) => sum + 2 + p.points.length * 4, 0);
     assert.equal(encoded.length, expectedBytes);
 
     const decoded = decodeAktTile(21369, -1242, encoded);
@@ -226,7 +226,7 @@ describe('KilasTileBaker .akt elevation codec', () => {
     assert.equal(decoded.tier0.length, 1);
     assert.equal(decoded.tier0[0].points.length, 64);
     assert.equal(decoded.tier0[0].elev, ROAD_ELEV_GROUND);
-    assert.deepEqual(decoded.tier0[0].points[63], [63 * 3, 63 * 2]);
+    assert.deepEqual(decoded.tier0[0].points[63], [63 * 3 * 257, 63 * 2 * 257]);
   });
 });
 

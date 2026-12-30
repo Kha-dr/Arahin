@@ -2,6 +2,7 @@ import { get, writable } from 'svelte/store';
 import {
   bakeTilesFromRoadGraph,
   decodeAktTile,
+  extractLandFeaturesFromOverpassJson,
   latLngToTile,
   selectCorridorTiles,
   selectStandbyTiles,
@@ -9,6 +10,7 @@ import {
   tileKey,
   type BakedAktTile,
   type DecodedAktTile,
+  type LandFeature,
   type TileCoord
 } from '../engine/KilasTileBaker';
 import {
@@ -98,6 +100,7 @@ function buildCorridorFingerprint(routePoints: LatLng[], uploadToKilas: boolean)
 export class KilasMapSyncService {
   private bakedCache = new Map<string, BakedAktTile>();
   private recentGraphs = new Map<string, OfflineRoadGraph>();
+  private recentLand = new Map<string, LandFeature[]>();
   private overpassCooldowns = new Map<string, number>();
   private routeElevationHandler: ((points: LatLng[], elevs: RoadElevation[]) => void) | null = null;
 
@@ -213,7 +216,7 @@ export class KilasMapSyncService {
       }
     }
 
-    const query = `[out:json][timeout:12];(way["highway"~"${OVERPASS_HIGHWAY_REGEX}"](${s.toFixed(5)},${w.toFixed(5)},${n.toFixed(5)},${e.toFixed(5)}););(._;>;);out body;`;
+    const query = `[out:json][timeout:12];(way["highway"~"${OVERPASS_HIGHWAY_REGEX}"](${s.toFixed(5)},${w.toFixed(5)},${n.toFixed(5)},${e.toFixed(5)});way["natural"~"water|bay"](${s.toFixed(5)},${w.toFixed(5)},${n.toFixed(5)},${e.toFixed(5)});way["waterway"~"river|canal|riverbank"](${s.toFixed(5)},${w.toFixed(5)},${n.toFixed(5)},${e.toFixed(5)});way["leisure"~"park|garden|pitch|recreation_ground"](${s.toFixed(5)},${w.toFixed(5)},${n.toFixed(5)},${e.toFixed(5)});way["landuse"~"forest|grass|park"](${s.toFixed(5)},${w.toFixed(5)},${n.toFixed(5)},${e.toFixed(5)});way["railway"~"rail|subway|light_rail"](${s.toFixed(5)},${w.toFixed(5)},${n.toFixed(5)},${e.toFixed(5)}););(._;>;);out body;`;
 
     for (const endpoint of OVERPASS_ENDPOINTS) {
       if (this.cancelRequested) return null;
@@ -231,6 +234,11 @@ export class KilasMapSyncService {
         if (!res.ok) continue;
         const json = await res.json();
         const graph = buildGraphFromOverpassJson(json, `overpass_${bboxKey}`, 'Online Overpass Cache');
+        this.recentLand.set(bboxKey, extractLandFeaturesFromOverpassJson(json));
+        if (this.recentLand.size > MAX_RECENT_GRAPHS) {
+          const oldest = this.recentLand.keys().next().value;
+          if (oldest !== undefined) this.recentLand.delete(oldest);
+        }
         this.cacheRecentGraph(bboxKey, graph);
         return graph;
       } catch {
@@ -357,7 +365,9 @@ export class KilasMapSyncService {
           }
           if (!graph || this.cancelRequested) continue;
 
-          const bakedMap = bakeTilesFromRoadGraph(graph, subset);
+          const landKey = graph.id.startsWith('overpass_') ? graph.id.slice('overpass_'.length) : '';
+          const landFeatures = landKey ? this.recentLand.get(landKey) : undefined;
+          const bakedMap = bakeTilesFromRoadGraph(graph, subset, { landFeatures });
           for (const tile of bakedMap.values()) {
             this.cacheBakedTile(tile);
           }

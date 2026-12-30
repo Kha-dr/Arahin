@@ -1,7 +1,9 @@
 #include "display_hal.h"
 
 #include <stddef.h>
+#include <string.h>
 #include "board_config.h"
+#include "esp_heap_caps.h"
 #include "esp_lcd_panel_io.h"
 #include "esp_lcd_panel_ops.h"
 #include "esp_log.h"

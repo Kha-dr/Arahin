@@ -248,8 +248,8 @@
 
       if (firmwareSource === 'custom' && customBinFile) {
         fileData = await customBinFile.arrayBuffer();
-      } else if (firmwareSource === 'github' && matchingGithubAsset) {
-        binaryUrl = matchingGithubAsset.browser_download_url;
+      } else if (firmwareSource === 'github' && matchingGithubAsset && selectedReleaseTag) {
+        binaryUrl = `/firmware/releases/${encodeURIComponent(selectedReleaseTag)}/${encodeURIComponent(matchingGithubAsset.name)}`;
       } else if (dev && firmwareSource === 'local' && selectedBoard) {
         binaryUrl = `/firmware/${selectedBoard.output_bin}`;
       }
@@ -278,8 +278,15 @@
       flashStatus = 'success';
     } catch (err: any) {
       console.warn('[Flasher] Error:', err);
-      flashError = err?.message || $t.flasher.errFlashInterrupted;
-      void addLog(`ERROR: ${flashError}`);
+      const rawMsg = err?.message || $t.flasher.errFlashInterrupted;
+      if (firmwareSource === 'github' && matchingGithubAsset && /HTTP 404|Failed to fetch/i.test(rawMsg)) {
+        flashError = `${rawMsg} — Download manually from GitHub Releases and use Custom .bin.`;
+        void addLog(`ERROR: ${rawMsg}`);
+        void addLog(`HINT: Direct download: ${matchingGithubAsset.browser_download_url}`);
+      } else {
+        flashError = rawMsg;
+        void addLog(`ERROR: ${flashError}`);
+      }
       flashStatus = 'error';
       consoleOpen = true;
     } finally {

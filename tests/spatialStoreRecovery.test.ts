@@ -18,6 +18,7 @@ import {
   routesService,
   offlineStorageService,
   autoRerouteEngine,
+  autoRerouteEnabled,
   bleService,
   sendFullHudSettings,
   bleTbtDelta,
@@ -201,6 +202,7 @@ describe('spatialStore smart rerouting & recovery', () => {
   it('GPX trail off-route generates gpx_rejoin_road without overwriting currentRoute, and falls back to gpx_rejoin_compass when offline', async () => {
     const gpxRoute = makeRoute(originPt, destPt, 'custom', 'Mountain Trail');
     currentRoute.set(gpxRoute);
+    autoRerouteEnabled.set(true);
 
     // Keep subscription active so derived spatialResult triggers off-route monitor
     const unsub = spatialResult.subscribe(() => {});
@@ -252,6 +254,7 @@ describe('spatialStore smart rerouting & recovery', () => {
   it('normal road route off-route enters off_route_compass when offline, shows REROUTING... while fetching, and auto-recovers on rejoin', async () => {
     const roadRoute = makeRoute(originPt, destPt, 'google', 'Main St');
     currentRoute.set(roadRoute);
+    autoRerouteEnabled.set(true);
     const unsub = spatialResult.subscribe(() => {});
 
     try {

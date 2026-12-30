@@ -8,6 +8,8 @@ export const AKR_HEADER_BYTES = 16;
 export const AKR_FLAG_APPROACH_LEADIN = 0x01;
 export const AKR_FLAG_IS_BREADCRUMB = 0x02;
 export const AKR_FLAG_HAS_ELEVATION = 0x04;
+export const AKR_FLAG_HAS_WAYPOINTS = 0x08;
+export const AKR_MAX_WAYPOINTS = 16;
 export const AKR_DEFAULT_MAX_POINTS = 1500;
 export const AKR_HARD_MAX_POINTS = 2048;
 
@@ -23,6 +25,7 @@ export interface EncodeAkrOptions {
   isBreadcrumb?: boolean;
   simplifyMeters?: number;
   segmentElevations?: RoadElevation[];
+  waypoints?: LatLng[];
 }
 
 export interface EncodedAkrRoute {
@@ -398,12 +401,42 @@ export function encodeAkrRoute(
     flags |= AKR_FLAG_HAS_ELEVATION;
   }
 
+  const inputWps = options?.waypoints;
+  const wpIndices: number[] = [];
+  if (Array.isArray(inputWps) && inputWps.length > 0 && finalPts.length >= 3) {
+    for (const wp of inputWps) {
+      if (!wp || !Number.isFinite(wp.lat) || !Number.isFinite(wp.lng)) continue;
+      if (wpIndices.length >= AKR_MAX_WAYPOINTS) break;
+      const cosLat = Math.max(0.01, Math.cos((wp.lat * Math.PI) / 180));
+      let bestIdx = 0;
+      let bestD2 = Infinity;
+      for (let i = 1; i < finalPts.length - 1; i++) {
+        const dx = (finalPts[i].lng - wp.lng) * cosLat;
+        const dy = finalPts[i].lat - wp.lat;
+        const d2 = dx * dx + dy * dy;
+        if (d2 < bestD2) {
+          bestD2 = d2;
+          bestIdx = i;
+        }
+      }
+      if (bestIdx > 0 && bestIdx < finalPts.length - 1) {
+        wpIndices.push(bestIdx);
+      }
+    }
+  }
+  const emitWps = wpIndices.length > 0;
+  if (emitWps) {
+    flags |= AKR_FLAG_HAS_WAYPOINTS;
+  }
+
   const pointCount = finalPts.length;
   const segCount = pointCount - 1;
   const deltaBytesLen = segCount * 4;
   const elevBytesLen = emitElev ? Math.ceil(segCount / 4) : 0;
+  const wpBytesLen = emitWps ? 1 + wpIndices.length * 2 : 0;
   const elevOffset = AKR_HEADER_BYTES + deltaBytesLen;
-  const totalBytes = elevOffset + elevBytesLen;
+  const wpOffset = elevOffset + elevBytesLen;
+  const totalBytes = wpOffset + wpBytesLen;
   const bytes = new Uint8Array(totalBytes);
   const view = new DataView(bytes.buffer);
 
@@ -428,6 +461,13 @@ export function encodeAkrRoute(
   if (emitElev && finalElevs) {
     for (let i = 0; i < segCount; i++) {
       bytes[elevOffset + (i >> 2)] |= (finalElevs[i] & 0x03) << ((i & 3) * 2);
+    }
+  }
+
+  if (emitWps) {
+    bytes[wpOffset] = wpIndices.length & 0xff;
+    for (let i = 0; i < wpIndices.length; i++) {
+      view.setUint16(wpOffset + 1 + i * 2, wpIndices[i], true);
     }
   }
 
@@ -459,10 +499,19 @@ export function decodeAkrRoute(bytes: Uint8Array): DecodedAkrRoute | null {
   if (pointCount < 2 || pointCount > AKR_HARD_MAX_POINTS) return null;
 
   const hasElev = (flags & AKR_FLAG_HAS_ELEVATION) !== 0;
+  const hasWps = (flags & AKR_FLAG_HAS_WAYPOINTS) !== 0;
   const segCount = pointCount - 1;
   const deltaBytesLen = segCount * 4;
   const elevBytesLen = hasElev ? Math.ceil(segCount / 4) : 0;
-  const expectedLen = AKR_HEADER_BYTES + deltaBytesLen + elevBytesLen;
+  const wpOffset = AKR_HEADER_BYTES + deltaBytesLen + elevBytesLen;
+  let wpBytesLen = 0;
+  if (hasWps) {
+    if (bytes.length < wpOffset + 1) return null;
+    const wpCount = bytes[wpOffset];
+    if (wpCount > AKR_MAX_WAYPOINTS) return null;
+    wpBytesLen = 1 + wpCount * 2;
+  }
+  const expectedLen = wpOffset + wpBytesLen;
   if (bytes.length !== expectedLen) return null;
 
   const expectedCrc = view.getUint16(14, true);

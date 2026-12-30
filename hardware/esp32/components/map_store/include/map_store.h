@@ -14,11 +14,19 @@ extern "C" {
 #define AKT_GRID_STEPS_PER_DEG 200
 #define AKT_MAGIC_0            0x4BU
 #define AKT_MAGIC_1            0x54U
-#define AKT_VERSION            1U
+#define AKT_VERSION            2U
 #define AKT_HEADER_BYTES       12U
-#define AKT_MAX_TILE_BYTES     4096U
+#define AKT_MAX_TILE_BYTES     8192U
+#define AKT_COORD_MAX          65535
 
 #define AKT_FLAG_HAS_ELEVATION 0x01U
+#define AKT_FLAG_HAS_ONEWAY    0x02U
+#define AKT_FLAG_HAS_LANES     0x04U
+#define AKT_FLAG_COORD_U16     0x08U
+#define AKT_FLAG_HAS_LAND      0x10U
+#define AKT_LAND_KIND_WATER    0U
+#define AKT_LAND_KIND_PARK     1U
+#define AKT_LAND_KIND_RAIL     2U
 #define ROAD_ELEV_TUNNEL       0U
 #define ROAD_ELEV_GROUND       1U
 #define ROAD_ELEV_BRIDGE       2U
