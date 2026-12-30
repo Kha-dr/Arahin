@@ -28,6 +28,7 @@ export interface GithubRelease {
   name: string;
   published_at: string;
   html_url: string;
+  prerelease?: boolean;
   assets: GithubReleaseAsset[];
 }
 
@@ -143,6 +144,7 @@ export async function fetchGithubReleases(repo: string = DEFAULT_GITHUB_REPO): P
     name: String(rel.name || rel.tag_name || ''),
     published_at: String(rel.published_at ?? ''),
     html_url: String(rel.html_url ?? ''),
+    prerelease: Boolean(rel.prerelease),
     assets: Array.isArray(rel.assets)
       ? rel.assets.map((asset: any) => ({
           name: String(asset.name ?? ''),
@@ -151,6 +153,217 @@ export async function fetchGithubReleases(repo: string = DEFAULT_GITHUB_REPO): P
         }))
       : []
   }));
+}
+
+export interface EspPartitionEntry {
+  label: string;
+  type: number;
+  subtype: number;
+  offset: number;
+  size: number;
+}
+
+export interface EspAppDescriptor {
+  projectName: string;
+  version: string;
+}
+
+export interface EspBinaryInspection {
+  magic: number;
+  isValidMagic: boolean;
+  chipId: number | null;
+  chipName: string | null;
+  headerFlashBytes: number | null;
+  parts: Record<string, EspPartitionEntry>;
+  requiredFlashBytes: number;
+  appDesc: EspAppDescriptor | null;
+  isAppOnlyImage: boolean;
+  hasPartitionTable: boolean;
+}
+
+const ESP_CHIP_IDS: Record<number, string> = {
+  0x0000: 'ESP32',
+  0x0002: 'ESP32-S2',
+  0x0005: 'ESP32-C3',
+  0x0009: 'ESP32-S3',
+  0x000c: 'ESP32-C2',
+  0x000d: 'ESP32-C6',
+  0x0010: 'ESP32-H2',
+  0x0012: 'ESP32-P4'
+};
+
+function readCString(bytes: Uint8Array, offset: number, maxLen: number): string {
+  if (!bytes || offset < 0 || offset + maxLen > bytes.length) return '';
+  let end = offset;
+  const limit = offset + maxLen;
+  while (end < limit && bytes[end] !== 0) {
+    end++;
+  }
+  return new TextDecoder('utf-8').decode(bytes.subarray(offset, end)).trim();
+}
+
+export function formatFlashBytes(bytes: number): string {
+  if (bytes >= 1024 * 1024 && bytes % (1024 * 1024) === 0) {
+    return `${bytes / (1024 * 1024)} MB`;
+  }
+  if (bytes >= 1024 * 1024) {
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  }
+  return `${(bytes / 1024).toFixed(1)} KB`;
+}
+
+export function parseEspPartitionTable(tableBytes: Uint8Array): Record<string, EspPartitionEntry> {
+  if (!tableBytes || tableBytes.length < 32) return {};
+  const view = new DataView(tableBytes.buffer, tableBytes.byteOffset, tableBytes.byteLength);
+  const parts: Record<string, EspPartitionEntry> = {};
+
+  for (let off = 0; off + 32 <= tableBytes.length; off += 32) {
+    const b0 = tableBytes[off];
+    const b1 = tableBytes[off + 1];
+    if (b0 === 0xeb && b1 === 0xeb) break;
+    if (b0 !== 0xaa || b1 !== 0x50) continue;
+
+    const type = tableBytes[off + 2];
+    const subtype = tableBytes[off + 3];
+    const offset = view.getUint32(off + 4, true);
+    const size = view.getUint32(off + 8, true);
+
+    let label = '';
+    for (let i = 0; i < 16; i++) {
+      const ch = tableBytes[off + 12 + i];
+      if (ch === 0) break;
+      label += String.fromCharCode(ch);
+    }
+    if (label) {
+      parts[label] = { label, type, subtype, offset, size };
+    }
+  }
+
+  return parts;
+}
+
+export function parseEspAppDescriptor(bytes: Uint8Array, baseOffset = 0): EspAppDescriptor | null {
+  if (!bytes || baseOffset < 0 || bytes.length < baseOffset + 0x50) {
+    return null;
+  }
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (view.getUint32(baseOffset, true) !== 0xabcd5432) {
+    return null;
+  }
+  const version = readCString(bytes, baseOffset + 0x10, 32);
+  const projectName = readCString(bytes, baseOffset + 0x30, 32);
+  return { projectName, version };
+}
+
+export function inspectEspBinary(fwBytes: Uint8Array): EspBinaryInspection {
+  const view =
+    fwBytes && fwBytes.length >= 24
+      ? new DataView(fwBytes.buffer, fwBytes.byteOffset, fwBytes.byteLength)
+      : null;
+
+  const magic = fwBytes && fwBytes.length >= 1 ? fwBytes[0] : 0;
+  const isValidMagic = magic === 0xe9;
+  const chipId = view ? view.getUint16(12, true) : null;
+  const chipName = chipId !== null ? ESP_CHIP_IDS[chipId] ?? null : null;
+  const spiSizeNibble = view ? (fwBytes[3] >> 4) & 0x0f : 0x0f;
+  const headerFlashBytes = spiSizeNibble <= 7 ? 1024 * 1024 * (1 << spiSizeNibble) : null;
+
+  const parts =
+    fwBytes && fwBytes.length >= 0x9000
+      ? parseEspPartitionTable(fwBytes.subarray(0x8000, 0x9000))
+      : {};
+  const hasPartitionTable = Object.keys(parts).length > 0;
+
+  let maxPartEnd = 0;
+  for (const part of Object.values(parts)) {
+    const end = part.offset + part.size;
+    if (end > maxPartEnd) maxPartEnd = end;
+  }
+  const requiredFlashBytes = Math.max(maxPartEnd, fwBytes ? fwBytes.length : 0);
+
+  const primaryAppOffset = (parts.ota_0?.offset ?? parts.factory?.offset ?? 0x20000) + 0x20;
+  const fallbackAppOffset = (parts.factory?.offset ?? 0x10000) + 0x20;
+  const appDescAt20 = parseEspAppDescriptor(fwBytes, 0x20);
+  const appDesc =
+    parseEspAppDescriptor(fwBytes, primaryAppOffset) ??
+    parseEspAppDescriptor(fwBytes, fallbackAppOffset) ??
+    appDescAt20;
+
+  const isAppOnlyImage = !hasPartitionTable && appDescAt20 !== null;
+
+  return {
+    magic,
+    isValidMagic,
+    chipId,
+    chipName,
+    headerFlashBytes,
+    parts,
+    requiredFlashBytes,
+    appDesc,
+    isAppOnlyImage,
+    hasPartitionTable
+  };
+}
+
+export function verifyFirmwareCompatibility(
+  inspection: EspBinaryInspection,
+  device: {
+    chipName?: string | null;
+    flashSizeBytes?: number | null;
+    expectedChip?: string | null;
+    flashOffset?: number;
+  }
+): { ok: boolean; errors: string[]; warnings: string[] } {
+  const errors: string[] = [];
+  const warnings: string[] = [];
+
+  if (!inspection.isValidMagic) {
+    errors.push(
+      `Invalid ESP32 image header: expected magic 0xE9, got 0x${inspection.magic.toString(16).toUpperCase()}.`
+    );
+  }
+
+  if (device.flashOffset === 0 && inspection.isAppOnlyImage) {
+    errors.push(
+      'This is an OTA/app-only image and cannot be flashed at 0x0. Use a merged factory .bin image instead.'
+    );
+  }
+
+  if (inspection.chipName && device.chipName) {
+    const binChip = normalizeChipId(inspection.chipName);
+    const devChip = normalizeChipId(device.chipName);
+    if (binChip !== devChip) {
+      errors.push(
+        `Chip mismatch: binary targets ${inspection.chipName} (${binChip}), connected device is ${device.chipName} (${devChip}).`
+      );
+    }
+  }
+
+  if (device.expectedChip && device.chipName) {
+    try {
+      verifyChipMatch(device.chipName, device.expectedChip);
+    } catch (err) {
+      errors.push(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  if (device.flashSizeBytes && inspection.requiredFlashBytes > device.flashSizeBytes) {
+    errors.push(
+      `Flash too small: binary requires ${formatFlashBytes(inspection.requiredFlashBytes)}, connected device has ${formatFlashBytes(device.flashSizeBytes)}.`
+    );
+  }
+
+  if (
+    inspection.appDesc &&
+    inspection.appDesc.projectName &&
+    inspection.appDesc.projectName.toLowerCase() !== 'arahin'
+  ) {
+    warnings.push(
+      `Binary project name is "${inspection.appDesc.projectName}" (expected "arahin"). Confirm this is the correct firmware.`
+    );
+  }
+
+  return { ok: errors.length === 0, errors, warnings };
 }
 
 /**
@@ -242,6 +455,13 @@ export class EspFlasherService {
 
     // Fetch/validate firmware binary before touching hardware
     const binaryData = await EspFlasherService.resolveFirmwareBinary({ ...options, onLog });
+    const inspection = inspectEspBinary(binaryData);
+    const appLabel = inspection.appDesc
+      ? `${inspection.appDesc.projectName || 'unknown'} ${inspection.appDesc.version || ''}`.trim()
+      : 'no app descriptor';
+    onLog(
+      `Binary inspection: ${inspection.chipName || 'unknown chip'} · ${appLabel} · ${formatFlashBytes(inspection.requiredFlashBytes)} layout · ${inspection.isValidMagic ? 'valid header (0xE9)' : `invalid header (0x${inspection.magic.toString(16)})`}`
+    );
 
     onLog('Requesting USB Serial Port access...');
     this.port = await (navigator as any).serial.requestPort({
@@ -273,8 +493,37 @@ export class EspFlasherService {
     const chipName = await this.esploader.main();
     onLog(`Chip Connected: ${chipName}`);
 
+    let flashSizeBytes: number | null = null;
+    try {
+      const flashId = await this.esploader.readFlashId();
+      if (typeof flashId === 'number' && Number.isFinite(flashId)) {
+        const sizeCode = (flashId >> 16) & 0xff;
+        if (sizeCode >= 0x12 && sizeCode <= 0x1a) {
+          flashSizeBytes = 1 << sizeCode;
+          onLog(`Flash Size: ${formatFlashBytes(flashSizeBytes)} (JEDEC 0x${flashId.toString(16)})`);
+        } else {
+          onLog(`Flash ID 0x${flashId.toString(16)}: unknown capacity code 0x${sizeCode.toString(16)}.`);
+        }
+      }
+    } catch (flashIdErr) {
+      onLog(
+        `Could not read flash size: ${flashIdErr instanceof Error ? flashIdErr.message : String(flashIdErr)}`
+      );
+    }
+
+    const compat = verifyFirmwareCompatibility(inspection, {
+      chipName,
+      flashSizeBytes,
+      expectedChip,
+      flashOffset
+    });
+    for (const warning of compat.warnings) {
+      onLog(`WARNING: ${warning}`);
+    }
+    if (!compat.ok) {
+      throw new Error(compat.errors.join(' '));
+    }
     if (expectedChip) {
-      verifyChipMatch(chipName, expectedChip);
       onLog(`Chip verification passed: ${chipName} matches ${expectedChip}.`);
     }
 

@@ -8,12 +8,17 @@
     DEFAULT_GITHUB_REPO,
     EspFlasherService,
     fetchGithubReleases,
+    formatFlashBytes,
+    inspectEspBinary,
     loadBoardsCatalog,
     type BoardCatalogEntry,
+    type EspBinaryInspection,
     type GithubRelease
   } from '$lib/services/EspFlasherService';
 
-  type FirmwareSource = 'local' | 'github';
+  type FirmwareSource = 'local' | 'github' | 'custom';
+
+  const GITHUB_WORKFLOW_URL = `https://github.com/${DEFAULT_GITHUB_REPO}/actions/workflows/firmware_ci.yml`;
 
   let boards: BoardCatalogEntry[] = [];
   let selectedBoardId = '';
@@ -25,6 +30,9 @@
   let selectedReleaseTag = '';
   let releasesLoading = false;
   let releasesError: string | null = null;
+  let customBinFile: File | null = null;
+  let customBinInspection: EspBinaryInspection | null = null;
+  let customFileInputEl: HTMLInputElement | null = null;
 
   const FLASH_BAUD_RATE = 921600;
   let eraseFlash = false;
@@ -42,6 +50,10 @@
   let flasherService: EspFlasherService | null = null;
 
   $: selectedBoard = boards.find((b) => b.id === selectedBoardId) || null;
+  $: customBinBlocked = Boolean(
+    customBinInspection &&
+      (!customBinInspection.isValidMagic || customBinInspection.isAppOnlyImage)
+  );
   $: selectedRelease = githubReleases.find((r) => r.tag_name === selectedReleaseTag) || null;
   $: matchingGithubAsset =
     selectedBoard && selectedRelease
@@ -105,7 +117,8 @@
         void addLog(releasesError);
       } else {
         if (!selectedReleaseTag || !releases.some((r) => r.tag_name === selectedReleaseTag)) {
-          selectedReleaseTag = releases[0].tag_name;
+          const latestStable = releases.find((r) => !r.prerelease);
+          selectedReleaseTag = latestStable ? latestStable.tag_name : releases[0].tag_name;
         }
         void addLog(`Loaded ${releases.length} GitHub release(s) from ${DEFAULT_GITHUB_REPO}.`);
       }
@@ -116,6 +129,50 @@
       void addLog(`GITHUB RELEASES ERROR: ${releasesError}`);
     } finally {
       releasesLoading = false;
+    }
+  }
+
+  async function handleCustomFileChange(event: Event) {
+    const input = event.currentTarget as HTMLInputElement;
+    const file = input.files?.[0] || null;
+    if (!file) return;
+    customBinFile = file;
+    customBinInspection = null;
+    flashError = null;
+    try {
+      const buf = await file.arrayBuffer();
+      if (customBinFile !== file) return;
+      const inspection = inspectEspBinary(new Uint8Array(buf));
+      customBinInspection = inspection;
+      const chipLabel = inspection.chipName || 'Unknown chip';
+      const appLabel = inspection.appDesc
+        ? `${inspection.appDesc.projectName || 'unknown'} ${inspection.appDesc.version || ''}`.trim()
+        : 'no app descriptor';
+      void addLog(
+        `Selected custom binary: ${file.name} (${(file.size / 1024).toFixed(1)} KB) — ${chipLabel} · ${appLabel} · ${formatFlashBytes(inspection.requiredFlashBytes)} layout.`
+      );
+      if (!inspection.isValidMagic) {
+        void addLog(
+          `ERROR: Invalid ESP32 image header in ${file.name} (expected 0xE9, got 0x${inspection.magic.toString(16).toUpperCase()}).`
+        );
+      } else if (inspection.isAppOnlyImage) {
+        void addLog(
+          `WARNING: ${file.name} is an OTA/app-only image and cannot be flashed at 0x0. Use a merged factory .bin image.`
+        );
+      }
+    } catch (err: any) {
+      if (customBinFile !== file) return;
+      customBinInspection = null;
+      flashError = `Failed to inspect ${file.name}: ${err?.message || String(err)}`;
+      void addLog(`ERROR: ${flashError}`);
+    }
+  }
+
+  function clearCustomFile() {
+    customBinFile = null;
+    customBinInspection = null;
+    if (customFileInputEl) {
+      customFileInputEl.value = '';
     }
   }
 
@@ -147,8 +204,16 @@
 
     flashError = null;
 
-    if (!selectedBoard) {
+    if (firmwareSource !== 'custom' && !selectedBoard) {
       flashError = catalogError || $t.flasher.errNoBoardSelected;
+      flashStatus = 'error';
+      consoleOpen = true;
+      void addLog(`ERROR: ${flashError}`);
+      return;
+    }
+
+    if (firmwareSource === 'custom' && !customBinFile) {
+      flashError = 'Please choose a .bin firmware file to flash.';
       flashStatus = 'error';
       consoleOpen = true;
       void addLog(`ERROR: ${flashError}`);
@@ -157,7 +222,7 @@
 
     if (firmwareSource === 'github' && !matchingGithubAsset) {
       flashError = $t.flasher.errAssetMissing
-        .replace('{bin}', selectedBoard.output_bin)
+        .replace('{bin}', selectedBoard?.output_bin || '')
         .replace('{tag}', selectedReleaseTag || '(none)');
       flashStatus = 'error';
       consoleOpen = true;
@@ -175,10 +240,13 @@
       }
 
       let binaryUrl: string | undefined = undefined;
+      let fileData: ArrayBuffer | undefined = undefined;
 
-      if (firmwareSource === 'github' && matchingGithubAsset) {
+      if (firmwareSource === 'custom' && customBinFile) {
+        fileData = await customBinFile.arrayBuffer();
+      } else if (firmwareSource === 'github' && matchingGithubAsset) {
         binaryUrl = matchingGithubAsset.browser_download_url;
-      } else if (dev && firmwareSource === 'local') {
+      } else if (dev && firmwareSource === 'local' && selectedBoard) {
         binaryUrl = `/firmware/${selectedBoard.output_bin}`;
       }
 
@@ -186,9 +254,10 @@
         baudRate: FLASH_BAUD_RATE,
         eraseAll: eraseFlash,
         flashOffset: DEFAULT_FLASH_OFFSET,
-        boardEntry: selectedBoard,
-        expectedChip: selectedBoard.chip,
+        boardEntry: selectedBoard || undefined,
+        expectedChip: firmwareSource === 'custom' ? undefined : selectedBoard?.chip,
         binaryUrl,
+        fileData,
         onLog: (msg) => {
           void addLog(msg);
         },
@@ -341,8 +410,8 @@
           {/if}
         </div>
 
-        {#if dev}
-          <div class="source-tabs" role="tablist" aria-label={$t.flasher.firmwareSource}>
+        <div class="source-tabs" role="tablist" aria-label={$t.flasher.firmwareSource}>
+          {#if dev}
             <button
               type="button"
               role="tab"
@@ -354,19 +423,30 @@
               <span class="material-symbols-outlined">folder</span>
               <span>{$t.flasher.sourceLocal}</span>
             </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={firmwareSource === 'github'}
-              class="source-tab"
-              class:active={firmwareSource === 'github'}
-              on:click={() => selectSource('github')}
-            >
-              <span class="material-symbols-outlined">cloud_download</span>
-              <span>{$t.flasher.sourceGithub}</span>
-            </button>
-          </div>
-        {/if}
+          {/if}
+          <button
+            type="button"
+            role="tab"
+            aria-selected={firmwareSource === 'github'}
+            class="source-tab"
+            class:active={firmwareSource === 'github'}
+            on:click={() => selectSource('github')}
+          >
+            <span class="material-symbols-outlined">cloud_download</span>
+            <span>{$t.flasher.sourceGithub}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={firmwareSource === 'custom'}
+            class="source-tab"
+            class:active={firmwareSource === 'custom'}
+            on:click={() => selectSource('custom')}
+          >
+            <span class="material-symbols-outlined">upload_file</span>
+            <span>Custom .bin</span>
+          </button>
+        </div>
 
         {#if dev && firmwareSource === 'local'}
           {#if selectedBoard}
@@ -376,6 +456,78 @@
           {:else}
             <p class="control-hint">{$t.flasher.selectBoardPrompt}</p>
           {/if}
+        {:else if firmwareSource === 'custom'}
+          <input
+            bind:this={customFileInputEl}
+            type="file"
+            accept=".bin,application/octet-stream"
+            class="sr-only-input"
+            on:change={handleCustomFileChange}
+          />
+          <div class="custom-bin-row">
+            <button
+              type="button"
+              class="custom-bin-btn"
+              on:click={() => customFileInputEl?.click()}
+            >
+              <span class="material-symbols-outlined">upload_file</span>
+              <span>{customBinFile ? customBinFile.name : 'Choose .bin file (0x0)'}</span>
+            </button>
+            {#if customBinFile}
+              <button
+                type="button"
+                class="m3-icon-button mini-refresh"
+                on:click={clearCustomFile}
+                title="Clear file"
+                aria-label="Clear file"
+              >
+                <span class="material-symbols-outlined">close</span>
+              </button>
+            {/if}
+          </div>
+          {#if customBinFile}
+            <div class="local-path-preview">
+              <code>{customBinFile.name} · {(customBinFile.size / 1024).toFixed(1)} KB @ 0x0</code>
+            </div>
+            {#if customBinInspection}
+              {#if !customBinInspection.isValidMagic}
+                <div class="status-banner error-banner" role="alert">
+                  <span class="material-symbols-outlined">error</span>
+                  <div class="banner-body">
+                    <strong>Invalid ESP32 image</strong>
+                    <span>Expected magic byte 0xE9, got 0x{customBinInspection.magic.toString(16).toUpperCase()}.</span>
+                  </div>
+                </div>
+              {:else if customBinInspection.isAppOnlyImage}
+                <div class="status-banner warn-banner" role="alert">
+                  <span class="material-symbols-outlined">warning</span>
+                  <div class="banner-body">
+                    <strong>OTA / app-only image detected</strong>
+                    <span>
+                      {customBinInspection.chipName || 'ESP32'}{#if customBinInspection.appDesc?.projectName} · {customBinInspection.appDesc.projectName}{customBinInspection.appDesc.version ? ` v${customBinInspection.appDesc.version}` : ''}{/if} — cannot be flashed at 0x0. Use a merged factory .bin image.
+                    </span>
+                  </div>
+                </div>
+              {:else}
+                <div class="status-banner success-banner" role="status">
+                  <span class="material-symbols-outlined">check_circle</span>
+                  <span>
+                    {customBinInspection.chipName || 'ESP32'}{#if customBinInspection.appDesc?.projectName} · {customBinInspection.appDesc.projectName}{customBinInspection.appDesc.version ? ` v${customBinInspection.appDesc.version}` : ''}{/if} · {formatFlashBytes(customBinInspection.requiredFlashBytes)} layout · {customBinInspection.hasPartitionTable ? 'Valid factory image (0x0)' : 'Valid header (0x0)'}
+                  </span>
+                </div>
+              {/if}
+            {/if}
+          {/if}
+          <a
+            href={GITHUB_WORKFLOW_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            class="gh-workflow-link"
+          >
+            <span class="material-symbols-outlined">build</span>
+            <span>Build custom firmware on GitHub Actions</span>
+            <span class="material-symbols-outlined">open_in_new</span>
+          </a>
         {:else if releasesError}
           <div class="status-banner error-banner" role="alert">
             <span class="material-symbols-outlined">error</span>
@@ -385,7 +537,7 @@
           <select bind:value={selectedReleaseTag} class="m3-select">
             {#each githubReleases as rel}
               <option value={rel.tag_name}>
-                {rel.tag_name}{rel.name && rel.name !== rel.tag_name ? ` — ${rel.name}` : ''}
+                {rel.tag_name}{rel.prerelease ? ' (Pre-release)' : ''}{rel.name && rel.name !== rel.tag_name ? ` — ${rel.name}` : ''}
               </option>
             {/each}
           </select>
@@ -446,9 +598,11 @@
             disabled={
               isFlashing ||
               !isSerialSupported ||
-              catalogLoading ||
-              !selectedBoard ||
-              (firmwareSource === 'github' && (releasesLoading || !matchingGithubAsset))
+              (firmwareSource === 'custom'
+                ? !customBinFile || customBinBlocked
+                : catalogLoading ||
+                  !selectedBoard ||
+                  (firmwareSource === 'github' && (releasesLoading || !matchingGithubAsset)))
             }
             on:click={handleStartFlash}
           >
@@ -906,6 +1060,68 @@
     font-weight: 700;
     cursor: pointer;
     font-family: inherit;
+  }
+
+  .sr-only-input {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    border: 0;
+  }
+
+  .custom-bin-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .custom-bin-btn {
+    flex: 1;
+    min-width: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    padding: 10px 14px;
+    border-radius: var(--md-shape-corner-medium, 10px);
+    border: 1px dashed var(--md-sys-color-outline);
+    background: var(--md-sys-color-surface-container-low);
+    color: var(--md-sys-color-on-surface);
+    font-family: inherit;
+    font-size: 0.84rem;
+    font-weight: 600;
+    cursor: pointer;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .custom-bin-btn:hover {
+    border-color: var(--md-sys-color-primary);
+    color: var(--md-sys-color-primary);
+  }
+
+  .gh-workflow-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 0.78rem;
+    font-weight: 600;
+    color: var(--md-sys-color-primary);
+    text-decoration: none;
+    align-self: flex-start;
+  }
+
+  .gh-workflow-link:hover {
+    text-decoration: underline;
+  }
+
+  .gh-workflow-link .material-symbols-outlined {
+    font-size: 15px;
   }
 
   .erase-toggle-row {
