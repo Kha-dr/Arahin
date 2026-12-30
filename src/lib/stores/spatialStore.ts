@@ -2579,11 +2579,14 @@ if (typeof window !== 'undefined') {
       stepLookAhead(true, param1, param2);
     } else if (signal === 0x06) { // LOOK_AHEAD_BACK: 1:1 Proportional Pan Back
       stepLookAhead(false, param1, param2);
-    } else if (signal === 0x08) { // CYCLE_THEME: Cycle 6 optical color themes
+    } else if (signal === 0x08) { // CYCLE_THEME: Sync exact board theme (param1=1..6) or cycle 6 optical themes
       const themes: HudColorTheme[] = [
         'white', 'cyan', 'amber', 'emerald', 'monochrome', 'gta6_pink'
       ];
       updateFromHardware((c) => {
+        if (param1 >= 1 && param1 <= themes.length) {
+          return { ...c, colorTheme: themes[param1 - 1] };
+        }
         const currentIdx = themes.indexOf(c.colorTheme || 'white');
         const nextTheme = themes[(currentIdx + 1) % themes.length];
         return { ...c, colorTheme: nextTheme };

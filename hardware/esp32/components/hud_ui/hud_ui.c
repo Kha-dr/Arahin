@@ -5277,6 +5277,18 @@ void hud_ui_show_toast(const char *msg)
     lvgl_port_unlock();
 }
 
+uint8_t hud_ui_get_theme_id(void)
+{
+    uint8_t id = 1U;
+    if (s_initialized && lvgl_port_lock(20)) {
+        id = (uint8_t)(s_theme_idx + 1U);
+        lvgl_port_unlock();
+    } else {
+        id = (uint8_t)(s_theme_idx + 1U);
+    }
+    return id;
+}
+
 const char *hud_ui_get_theme_name(void)
 {
     return s_themes[s_theme_idx].short_name;

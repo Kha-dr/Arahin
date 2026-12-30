@@ -209,6 +209,11 @@ hud_option_action_t hud_ui_options_tap(int32_t x, int32_t y);
 void hud_ui_show_toast(const char *msg);
 
 /**
+ * @brief Return the active HUD color theme ID (1..6, matching ARAHIN_THEME_*).
+ */
+uint8_t hud_ui_get_theme_id(void);
+
+/**
  * @brief Return the active HUD color theme short display name.
  */
 const char *hud_ui_get_theme_name(void);

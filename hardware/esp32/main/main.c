@@ -202,10 +202,12 @@ static void send_signal_if_connected(arahin_kilas_signal_t signal,
 
 static void action_cycle_theme(uint16_t param1, uint16_t param2)
 {
+    (void)param1;
+    (void)param2;
     hud_ui_cycle_theme();
     snprintf(s_toast_buf, sizeof(s_toast_buf), "THEME: %s", hud_ui_get_theme_name());
     hud_ui_show_toast(s_toast_buf);
-    send_signal_if_connected(ARAHIN_SIGNAL_CYCLE_THEME, param1, param2);
+    send_signal_if_connected(ARAHIN_SIGNAL_CYCLE_THEME, (uint16_t)hud_ui_get_theme_id(), 0U);
 }
 
 static void action_step_brightness(uint16_t param1, uint16_t param2)
@@ -344,6 +346,8 @@ static void handle_ble_event(const arahin_ble_event_t *evt)
         s_ble_session_ready = false;
         note_activity();
         send_telemetry_if_connected();
+        send_signal_if_connected(ARAHIN_SIGNAL_CYCLE_THEME, (uint16_t)hud_ui_get_theme_id(), 0U);
+        send_signal_if_connected(ARAHIN_SIGNAL_STEP_BRIGHTNESS, (uint16_t)s_brightness_pct, 0U);
         hud_ui_edge_flash(HUD_EDGE_COLOR_GREEN);
         ESP_LOGI(TAG, "BLE link established (waiting for PWA sync)");
         break;
