@@ -392,7 +392,7 @@ export class BlePacketProtocol {
 
   /**
    * Encodes HUD View & Perspective settings (Opcode 0x06 on Control Characteristic).
-   * Format: [0xFF, 0x06, riderY240 (60..200), arrowSizePx (6..28), flags, heading_H, heading_L, tiltDeg (0..65)]
+   * Format: [0xFF, 0x06, riderY240 (60..210), arrowSizePx (6..28), flags, heading_H, heading_L, tiltDeg (0..65), (optional) tbtHeightPct (15..35)]
    */
   static encodeControlHudView(params: {
     riderY240: number;
@@ -404,8 +404,9 @@ export class BlePacketProtocol {
     headingDeg: number;
     displayRotation?: 0 | 90 | 180 | 270;
     tiltAngle?: number;
+    tbtHeightPercent?: number;
   }): Uint8Array {
-    const riderY = Math.min(200, Math.max(60, Math.round(params.riderY240)));
+    const riderY = Math.min(210, Math.max(60, Math.round(params.riderY240)));
     const arrowSize = Math.min(28, Math.max(6, Math.round(params.arrowSizePx)));
     const rotBits = ((Math.round((params.displayRotation || 0) / 90)) & 0x03);
     const flags =
@@ -415,6 +416,21 @@ export class BlePacketProtocol {
       (rotBits << 6);
     const heading = ((Math.round(params.headingDeg) % 360) + 360) % 360;
     const tiltByte = params.is3D ? Math.min(65, Math.max(0, Math.round(params.tiltAngle ?? 45))) : 0;
+
+    if (params.tbtHeightPercent !== undefined) {
+      const tbtPct = Math.min(35, Math.max(15, Math.round(params.tbtHeightPercent)));
+      return new Uint8Array([
+        0xFF,
+        0x06,
+        riderY,
+        arrowSize,
+        flags,
+        (heading >> 8) & 0xFF,
+        heading & 0xFF,
+        tiltByte,
+        tbtPct
+      ]);
+    }
 
     return new Uint8Array([
       0xFF,
@@ -1159,6 +1175,13 @@ export class BlePacketProtocol {
   }
 
   /**
+   * Encodes Auto-Reroute toggle command (Opcode 0xFF 0x09, 3 bytes).
+   */
+  static encodeAutoRerouteCommand(enabled: boolean): Uint8Array {
+    return new Uint8Array([0xFF, 0x09, enabled ? 1 : 0]);
+  }
+
+  /**
    * Encodes MAP_SYNC_CHAR Query Tiles frame (0x01), capped to 40 tiles.
    */
   static encodeMapQueryTiles(
@@ -1558,7 +1581,8 @@ export enum KilasSignal {
   PREV_OPTION = 0x0C,         // Rotary Up: Previous option item
   DISCONNECT = 0x0D,          // Options Menu: Intentional hardware-initiated BLE disconnect
   SET_ZOOM = 0x0E,            // Board->PWA zoom sync (param1 = scale_px_per_100m, e.g. 200 = 2.0 px/m)
-  CUSTOM_SIGNAL = 0x0F
+  CUSTOM_SIGNAL = 0x0F,
+  REROUTE_REQ = 0x10          // Board->PWA request immediate route recalculation
 }
 
 // Backward-compatibility alias
@@ -1741,6 +1765,7 @@ export type MapSyncResponse =
   | { type: 'trip_chunk'; status: number; tripId: number; offset: number; totalSize: number; data: Uint8Array };
 
 export const encodeMapPoseCommand = BlePacketProtocol.encodeMapPoseCommand;
+export const encodeAutoRerouteCommand = BlePacketProtocol.encodeAutoRerouteCommand;
 export const encodeMapQueryTiles = BlePacketProtocol.encodeMapQueryTiles;
 export const encodeMapPutSingle = BlePacketProtocol.encodeMapPutSingle;
 export const encodeMapPutStart = BlePacketProtocol.encodeMapPutStart;

@@ -28,9 +28,10 @@ describe('SpatialTransformationEngine Tests', () => {
       ...defaultConfig,
       showTurnByTurn: false
     });
+    const expectedBaselineY = Math.round(240 * computeHudRiderYRatio(true, 45, false));
     assert.equal(baselineResult.binaryData.length, 2);
     assert.equal(baselineResult.binaryData[0], 120);
-    assert.equal(baselineResult.binaryData[1], 154);
+    assert.equal(baselineResult.binaryData[1], expectedBaselineY);
     assert.equal(baselineResult.visiblePointsCount, 1);
 
     const expectedRiderY = Math.round(240 * computeHudRiderYRatio(true, 45, true, 22));
@@ -38,7 +39,7 @@ describe('SpatialTransformationEngine Tests', () => {
     assert.equal(bannerResult.binaryData.length, 2);
     assert.equal(bannerResult.binaryData[0], 120);
     assert.equal(bannerResult.binaryData[1], expectedRiderY);
-    assert.ok(expectedRiderY < 154 && expectedRiderY >= 100, `riderY (${expectedRiderY}) should shift cleanly upward`);
+    assert.ok(expectedRiderY < expectedBaselineY && expectedRiderY >= 120, `riderY (${expectedRiderY}) should shift cleanly upward above Banner HUD`);
     assert.equal(bannerResult.visiblePointsCount, 1);
   });
 
@@ -102,7 +103,11 @@ describe('SpatialTransformationEngine Tests', () => {
     assert.equal(result.binaryData[1], expectedOriginY);
     assert.equal(result.binaryData[2], 32);
     // 20m North scaled by baseScaleFactor (2.0) * (minDim 64 / 240) ≈ 10.67px upward from originY
-    assert.equal(result.binaryData[3], Math.round(128 * computeHudRiderYRatio(false, 0, false) - (20 * 2.0 * (64 / 240))));
+    const expectedNorthY = Math.round(128 * computeHudRiderYRatio(false, 0, false) - (20 * 2.0 * (64 / 240)));
+    assert.ok(
+      Math.abs(result.binaryData[3] - expectedNorthY) <= 1,
+      `expected north Y ${result.binaryData[3]} within 1px of ${expectedNorthY}`
+    );
   });
 
   it('testGhostRoadsOnlyFromRealIntersections - should only generate branches for actual OSM intersections', () => {

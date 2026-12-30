@@ -561,11 +561,11 @@ export class KilasMapSyncService {
     const fingerprint = `${cell.tx},${cell.ty}:${uploadToKilas ? 'ble' : 'local'}`;
     if (fingerprint === this.lastStandbyFingerprint) return;
 
-    if (this.activeMode === 'region' || this.activeMode === 'corridor') {
+    if (this.activeMode === 'region') {
       return;
     }
 
-    if (this.activeMode === 'standby') {
+    if (this.activeMode === 'standby' || this.activeMode === 'corridor') {
       await this.cancelActiveAndWait();
     }
 

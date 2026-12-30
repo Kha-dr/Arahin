@@ -7,6 +7,7 @@ export const AKT_MAGIC_1 = 0x54; // 'T'
 export const AKT_VERSION = 1;
 export const AKT_HEADER_BYTES = 12;
 export const AKT_FLAG_HAS_ELEVATION = 0x01;
+export const AKT_FLAG_HAS_ONEWAY = 0x02;
 export const AKT_MAX_POLYLINE_POINTS = 63;
 export const AKT_DEFAULT_MAX_TILE_BYTES = 3800;
 
@@ -20,6 +21,7 @@ export interface AktPolyline {
   tier: AktRoadTier;
   points: Array<[number, number]>;
   elev?: RoadElevation;
+  oneway?: boolean;
 }
 
 export function aktElevToWire(elev: RoadElevation): number {
@@ -142,15 +144,17 @@ function clampByte(n: number): number {
 
 function splitPolylineChunks(poly: AktPolyline, tier: AktRoadTier): AktPolyline[] {
   const elev: RoadElevation = poly.elev ?? ROAD_ELEV_GROUND;
+  const oneway = poly.oneway === true;
   if (poly.points.length < 2) return [];
   if (poly.points.length <= AKT_MAX_POLYLINE_POINTS) {
-    return [{ tier, points: poly.points, elev }];
+    return [oneway ? { tier, points: poly.points, elev, oneway: true } : { tier, points: poly.points, elev }];
   }
   const chunks: AktPolyline[] = [];
   let start = 0;
   while (start < poly.points.length - 1) {
     const end = Math.min(poly.points.length, start + AKT_MAX_POLYLINE_POINTS);
-    chunks.push({ tier, points: poly.points.slice(start, end), elev });
+    const slice = poly.points.slice(start, end);
+    chunks.push(oneway ? { tier, points: slice, elev, oneway: true } : { tier, points: slice, elev });
     if (end >= poly.points.length) break;
     start = end - 1;
   }
@@ -219,22 +223,47 @@ export function encodeAktTile(
   const t2 = normalizeTierList(raw2, 2);
 
   let bodyBytes = 0;
-  for (const p of t0) bodyBytes += 1 + p.points.length * 2;
-  for (const p of t1) bodyBytes += 1 + p.points.length * 2;
-  for (const p of t2) bodyBytes += 1 + p.points.length * 2;
+  let hasOneway = false;
+  for (const p of t0) {
+    bodyBytes += 1 + p.points.length * 2;
+    if (p.oneway === true) hasOneway = true;
+  }
+  for (const p of t1) {
+    bodyBytes += 1 + p.points.length * 2;
+    if (p.oneway === true) hasOneway = true;
+  }
+  for (const p of t2) {
+    bodyBytes += 1 + p.points.length * 2;
+    if (p.oneway === true) hasOneway = true;
+  }
 
-  const out = new Uint8Array(AKT_HEADER_BYTES + bodyBytes);
+  const totalPolylines = t0.length + t1.length + t2.length;
+  const onewayMaskBytes = hasOneway ? Math.ceil(totalPolylines / 8) : 0;
+
+  const out = new Uint8Array(AKT_HEADER_BYTES + bodyBytes + onewayMaskBytes);
   let cursor = AKT_HEADER_BYTES;
   cursor = writePolylines(out, cursor, t0);
   cursor = writePolylines(out, cursor, t1);
-  writePolylines(out, cursor, t2);
+  cursor = writePolylines(out, cursor, t2);
 
-  const crc = crc16Ccitt(out, AKT_HEADER_BYTES, bodyBytes);
+  if (hasOneway) {
+    let idx = 0;
+    for (const list of [t0, t1, t2]) {
+      for (const p of list) {
+        if (p.oneway === true) {
+          out[cursor + (idx >> 3)] |= 1 << (idx & 7);
+        }
+        idx++;
+      }
+    }
+  }
+
+  const crc = crc16Ccitt(out, AKT_HEADER_BYTES, bodyBytes + onewayMaskBytes);
 
   out[0] = AKT_MAGIC_0;
   out[1] = AKT_MAGIC_1;
   out[2] = AKT_VERSION;
-  out[3] = AKT_FLAG_HAS_ELEVATION;
+  out[3] = AKT_FLAG_HAS_ELEVATION | (hasOneway ? AKT_FLAG_HAS_ONEWAY : 0);
   out[4] = t0.length & 0xff;
   out[5] = (t0.length >> 8) & 0xff;
   out[6] = t1.length & 0xff;
@@ -259,6 +288,7 @@ export function decodeAktTile(
 
   const flags = bytes[3];
   const hasElev = (flags & AKT_FLAG_HAS_ELEVATION) !== 0;
+  const hasOneway = (flags & AKT_FLAG_HAS_ONEWAY) !== 0;
   const tier0Count = bytes[4] | (bytes[5] << 8);
   const tier1Count = bytes[6] | (bytes[7] << 8);
   const tier2Count = bytes[8] | (bytes[9] << 8);
@@ -298,6 +328,23 @@ export function decodeAktTile(
   const tier2 = readTier(tier2Count, 2);
   if (!tier2) return null;
 
+  if (hasOneway) {
+    const totalPolylines = tier0.length + tier1.length + tier2.length;
+    const maskBytes = Math.ceil(totalPolylines / 8);
+    if (cursor + maskBytes <= bytes.length) {
+      let idx = 0;
+      for (const list of [tier0, tier1, tier2]) {
+        for (const poly of list) {
+          if ((bytes[cursor + (idx >> 3)] & (1 << (idx & 7))) !== 0) {
+            poly.oneway = true;
+          }
+          idx++;
+        }
+      }
+      cursor += maskBytes;
+    }
+  }
+
   if (cursor !== bytes.length) return null;
 
   return { tx, ty, version, tier0, tier1, tier2 };
@@ -309,6 +356,7 @@ interface ClippedSegment {
   qx1: number;
   qy1: number;
   elev?: RoadElevation;
+  oneway?: boolean;
 }
 
 /**
@@ -586,13 +634,99 @@ function chainSegmentsForElev(
   return polylines;
 }
 
+function chainDirectedSegmentsForElev(
+  segments: ClippedSegment[],
+  tier: AktRoadTier,
+  elev: RoadElevation
+): AktPolyline[] {
+  if (segments.length === 0) return [];
+
+  const uniqueSegs: ClippedSegment[] = [];
+  const segSeen = new Set<string>();
+  for (const s of segments) {
+    const k0 = (s.qx0 << 8) | s.qy0;
+    const k1 = (s.qx1 << 8) | s.qy1;
+    if (k0 === k1) continue;
+    const sk = `${k0}>${k1}`;
+    if (!segSeen.has(sk)) {
+      segSeen.add(sk);
+      uniqueSegs.push(s);
+    }
+  }
+  if (uniqueSegs.length === 0) return [];
+
+  const outAdj = new Map<number, number[]>();
+  const inDeg = new Map<number, number>();
+  for (let i = 0; i < uniqueSegs.length; i++) {
+    const s = uniqueSegs[i];
+    const v0 = (s.qx0 << 8) | s.qy0;
+    const v1 = (s.qx1 << 8) | s.qy1;
+    let list = outAdj.get(v0);
+    if (!list) {
+      list = [];
+      outAdj.set(v0, list);
+    }
+    list.push(i);
+    inDeg.set(v1, (inDeg.get(v1) ?? 0) + 1);
+  }
+
+  const used = new Uint8Array(uniqueSegs.length);
+  const polylines: AktPolyline[] = [];
+
+  const trace = (firstSegIdx: number) => {
+    const first = uniqueSegs[firstSegIdx];
+    used[firstSegIdx] = 1;
+    const pts: Array<[number, number]> = [
+      [first.qx0, first.qy0],
+      [first.qx1, first.qy1],
+    ];
+    let currVk = (first.qx1 << 8) | first.qy1;
+
+    while (true) {
+      const outs = outAdj.get(currVk);
+      if (!outs || outs.length !== 1 || (inDeg.get(currVk) ?? 0) !== 1) break;
+      const nextSeg = outs[0];
+      if (used[nextSeg]) break;
+      used[nextSeg] = 1;
+      const ns = uniqueSegs[nextSeg];
+      currVk = (ns.qx1 << 8) | ns.qy1;
+      pts.push([ns.qx1, ns.qy1]);
+    }
+
+    const simplified = simplifyDouglasPeucker(pts, SIMPLIFY_EPSILON_Q);
+    if (simplified.length >= 2) {
+      polylines.push({ tier, points: simplified, elev, oneway: true });
+    }
+  };
+
+  for (let i = 0; i < uniqueSegs.length; i++) {
+    if (used[i]) continue;
+    const v0 = (uniqueSegs[i].qx0 << 8) | uniqueSegs[i].qy0;
+    const outs = outAdj.get(v0)?.length ?? 0;
+    if (outs !== 1 || (inDeg.get(v0) ?? 0) !== 1) {
+      trace(i);
+    }
+  }
+  for (let i = 0; i < uniqueSegs.length; i++) {
+    if (!used[i]) trace(i);
+  }
+
+  return polylines;
+}
+
 function chainSegments(
   segments: ClippedSegment[],
   tier: AktRoadTier
 ): AktPolyline[] {
   if (segments.length === 0) return [];
 
-  const byElev: [ClippedSegment[], ClippedSegment[], ClippedSegment[], ClippedSegment[]] = [
+  const bidiByElev: [ClippedSegment[], ClippedSegment[], ClippedSegment[], ClippedSegment[]] = [
+    [],
+    [],
+    [],
+    [],
+  ];
+  const onewayByElev: [ClippedSegment[], ClippedSegment[], ClippedSegment[], ClippedSegment[]] = [
     [],
     [],
     [],
@@ -600,13 +734,20 @@ function chainSegments(
   ];
   for (const s of segments) {
     const elev = s.elev ?? ROAD_ELEV_GROUND;
-    byElev[elev].push(s);
+    if (s.oneway) {
+      onewayByElev[elev].push(s);
+    } else {
+      bidiByElev[elev].push(s);
+    }
   }
 
   const polylines: AktPolyline[] = [];
   for (let e = 0; e < 4; e++) {
-    if (byElev[e].length > 0) {
-      polylines.push(...chainSegmentsForElev(byElev[e], tier, e as RoadElevation));
+    if (bidiByElev[e].length > 0) {
+      polylines.push(...chainSegmentsForElev(bidiByElev[e], tier, e as RoadElevation));
+    }
+    if (onewayByElev[e].length > 0) {
+      polylines.push(...chainDirectedSegmentsForElev(onewayByElev[e], tier, e as RoadElevation));
     }
   }
   return polylines;
@@ -614,6 +755,18 @@ function chainSegments(
 
 function polylineByteSize(poly: AktPolyline): number {
   return 1 + poly.points.length * 2;
+}
+
+function onewayBitmaskBytes(
+  t0: AktPolyline[],
+  t1: AktPolyline[],
+  t2: AktPolyline[]
+): number {
+  const hasOneway =
+    t0.some((p) => p.oneway === true) ||
+    t1.some((p) => p.oneway === true) ||
+    t2.some((p) => p.oneway === true);
+  return hasOneway ? Math.ceil((t0.length + t1.length + t2.length) / 8) : 0;
 }
 
 function trimPolylinesToBudget(
@@ -626,14 +779,16 @@ function trimPolylinesToBudget(
   const t1 = normalizeTierList(tier1, 1);
   const t2 = normalizeTierList(tier2, 2);
 
-  let totalBytes = AKT_HEADER_BYTES;
-  for (const p of t0) totalBytes += polylineByteSize(p);
-  for (const p of t1) totalBytes += polylineByteSize(p);
-  for (const p of t2) totalBytes += polylineByteSize(p);
+  let bodyBytes = AKT_HEADER_BYTES;
+  for (const p of t0) bodyBytes += polylineByteSize(p);
+  for (const p of t1) bodyBytes += polylineByteSize(p);
+  for (const p of t2) bodyBytes += polylineByteSize(p);
 
-  if (totalBytes <= maxTileBytes) {
+  if (bodyBytes + onewayBitmaskBytes(t0, t1, t2) <= maxTileBytes) {
     return { tier0: t0, tier1: t1, tier2: t2 };
   }
+
+  let totalBytes = bodyBytes + onewayBitmaskBytes(t0, t1, t2);
 
   const trimTier = (list: AktPolyline[]) => {
     if (totalBytes <= maxTileBytes || list.length === 0) return list;
@@ -707,13 +862,17 @@ export function bakeTilesFromRoadGraph(
   }
 
   // Step 1: Deduplicate bidirectional edges per elevation, keeping highest priority (lowest tier number).
-  const dedupEdges = new Map<string, { a: number; b: number; tier: AktRoadTier; elev: RoadElevation }>();
+  const dedupEdges = new Map<
+    string,
+    { from: number; to: number; tier: AktRoadTier; elev: RoadElevation; oneway: boolean }
+  >();
   const nodeCount = Math.floor(graph.nodes.length / 2);
 
   for (const edge of graph.edges) {
     const from = edge[0];
     const to = edge[1];
     const speedKmh = edge[3];
+    const isOneway = edge[5] === 1;
     const elev: RoadElevation = edge[6] ?? ROAD_ELEV_GROUND;
     if (from === to || from < 0 || to < 0 || from >= nodeCount || to >= nodeCount) {
       continue;
@@ -723,8 +882,15 @@ export function bakeTilesFromRoadGraph(
     const ek = `${a}:${b}:${elev}`;
     const tier = speedKmhToTier(speedKmh);
     const existing = dedupEdges.get(ek);
-    if (!existing || tier < existing.tier) {
-      dedupEdges.set(ek, { a, b, tier, elev });
+    if (!existing) {
+      dedupEdges.set(ek, { from, to, tier, elev, oneway: isOneway });
+    } else {
+      if (tier < existing.tier) existing.tier = tier;
+      if (!isOneway) {
+        existing.oneway = false;
+      } else if (existing.oneway && (existing.from !== from || existing.to !== to)) {
+        existing.oneway = false;
+      }
     }
   }
 
@@ -744,11 +910,11 @@ export function bakeTilesFromRoadGraph(
     return bucket;
   };
 
-  for (const { a, b, tier, elev } of dedupEdges.values()) {
-    const lat0 = graph.nodes[a * 2];
-    const lng0 = graph.nodes[a * 2 + 1];
-    const lat1 = graph.nodes[b * 2];
-    const lng1 = graph.nodes[b * 2 + 1];
+  for (const { from, to, tier, elev, oneway } of dedupEdges.values()) {
+    const lat0 = graph.nodes[from * 2];
+    const lng0 = graph.nodes[from * 2 + 1];
+    const lat1 = graph.nodes[to * 2];
+    const lng1 = graph.nodes[to * 2 + 1];
     if (
       !Number.isFinite(lat0) ||
       !Number.isFinite(lng0) ||
@@ -796,7 +962,7 @@ export function bakeTilesFromRoadGraph(
       const [qx1, qy1] = quantizeInTile(clipped[3], clipped[2], bounds.minLat, bounds.minLng);
       if (qx0 === qx1 && qy0 === qy1) continue;
 
-      getBucket(tx, ty).tiers[tier].push({ qx0, qy0, qx1, qy1, elev });
+      getBucket(tx, ty).tiers[tier].push({ qx0, qy0, qx1, qy1, elev, oneway });
     }
   }
 

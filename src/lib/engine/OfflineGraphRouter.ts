@@ -948,6 +948,7 @@ export function inferRouteSegmentElevations(
   const METERS_PER_DEG = (Math.PI / 180) * 6371000;
   const result: RoadElevation[] = new Array(points.length - 1);
   let hasNonGround = false;
+  let prevElev: RoadElevation = ROAD_ELEV_GROUND;
 
   for (let i = 0; i < points.length - 1; i++) {
     const p0 = points[i];
@@ -959,6 +960,7 @@ export function inferRouteSegmentElevations(
 
     if (!candidates || candidates.length === 0) {
       result[i] = ROAD_ELEV_GROUND;
+      prevElev = ROAD_ELEV_GROUND;
       continue;
     }
 
@@ -969,13 +971,14 @@ export function inferRouteSegmentElevations(
 
     if (sLen < 1e-6) {
       result[i] = ROAD_ELEV_GROUND;
+      prevElev = ROAD_ELEV_GROUND;
       continue;
     }
 
     const usx = sdx / sLen;
     const usy = sdy / sLen;
 
-    let bestDist = Infinity;
+    let bestScore = Infinity;
     let bestElev: RoadElevation = ROAD_ELEV_GROUND;
 
     for (let j = 0; j < candidates.length; j++) {
@@ -997,15 +1000,23 @@ export function inferRouteSegmentElevations(
       const py = ay + t * edy;
       const distMeters = Math.hypot(px, py);
 
-      if (distMeters <= 14 && distMeters < bestDist) {
-        bestDist = distMeters;
+      const score = distMeters - (c.elev === prevElev && prevElev !== ROAD_ELEV_GROUND ? 3.5 : 0);
+      if (distMeters <= 14 && score < bestScore) {
+        bestScore = score;
         bestElev = c.elev;
       }
     }
 
     result[i] = bestElev;
+    prevElev = bestElev;
     if (bestElev !== ROAD_ELEV_GROUND) {
       hasNonGround = true;
+    }
+  }
+
+  for (let i = 1; i < result.length - 1; i++) {
+    if (result[i - 1] === result[i + 1] && result[i] !== result[i - 1]) {
+      result[i] = result[i - 1];
     }
   }
 

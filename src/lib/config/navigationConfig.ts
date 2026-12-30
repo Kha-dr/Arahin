@@ -8,9 +8,37 @@ export const NAVIGATION_CONFIG = {
   /**
    * Distance in meters the vehicle must deviate from the active route polyline
    * to be considered "off-route".
-   * Default: 45 meters
+   * Default: 35 meters
    */
-  OFF_ROUTE_THRESHOLD_METERS: 45,
+  OFF_ROUTE_THRESHOLD_METERS: 35,
+
+  /**
+   * Tighter off-route threshold (meters) used when heading diverges significantly
+   * from the active route bearing at driving speed (e.g., missed fork / flyover split).
+   * Default: 20 meters
+   */
+  OFF_ROUTE_FORK_THRESHOLD_METERS: 20,
+
+  /**
+   * Heading divergence (degrees) relative to local route bearing required to activate
+   * the tighter fork off-route threshold.
+   * Default: 25 degrees
+   */
+  OFF_ROUTE_HEADING_DIVERGENCE_DEG: 25,
+
+  /**
+   * Minimum vehicle speed (km/h) required before applying the tighter fork off-route
+   * threshold (avoids false triggers from stationary GPS compass jitter).
+   * Default: 10 km/h
+   */
+  OFF_ROUTE_FORK_MIN_SPEED_KMH: 10,
+
+  /**
+   * Lookahead distance (meters) ahead of the vehicle for showing upcoming
+   * FLYOVER / UNDERPASS ramp level cues in the TBT banner.
+   * Default: 250 meters
+   */
+  RAMP_LEVEL_CUE_LOOKAHEAD_METERS: 250,
 
   /**
    * Tolerance in meters to consider the vehicle already at the shared start location.

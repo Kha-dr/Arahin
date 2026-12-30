@@ -356,6 +356,20 @@ describe('BlePacketProtocol Tests', () => {
       });
       assert.equal(cmd2d.length, 8);
       assert.equal(cmd2d[7], 0);
+
+      const cmdWithBanner = BlePacketProtocol.encodeControlHudView({
+        riderY240: 168,
+        arrowSizePx: 14,
+        showTurnByTurn: true,
+        showGhostRoads: true,
+        is3D: true,
+        headingDeg: 180,
+        tiltAngle: 20,
+        tbtHeightPercent: 30
+      });
+      assert.equal(cmdWithBanner.length, 9);
+      assert.equal(cmdWithBanner[2], 168);
+      assert.equal(cmdWithBanner[8], 30);
     });
   });
 });

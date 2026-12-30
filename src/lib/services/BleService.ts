@@ -1290,6 +1290,14 @@ export class BleService {
   }
 
   /**
+   * Transmits Auto-Reroute toggle (Opcode 0xFF 0x09) over `CONTROL_CHAR`.
+   */
+  async sendAutoReroute(enabled: boolean): Promise<boolean> {
+    if (this.isOtaActive) return false;
+    return await this.sendControlCommand(BlePacketProtocol.encodeAutoRerouteCommand(enabled));
+  }
+
+  /**
    * Queries which tiles in `tiles` are missing from the Kilas onboard map store (`0x01` -> `0x81`).
    */
   async queryMapTiles(

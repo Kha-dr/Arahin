@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import type { OfflineRoadGraph } from '../src/lib/engine/OfflineGraphRouter';
 import {
   AKT_FLAG_HAS_ELEVATION,
+  AKT_FLAG_HAS_ONEWAY,
   AKT_GRID_STEPS_PER_DEG,
   AKT_HEADER_BYTES,
   AKT_MAGIC_0,
@@ -130,6 +131,80 @@ describe('KilasTileBaker .akt v1 binary codec', () => {
     assert.deepEqual(decoded.tier0[0].points[62], decoded.tier0[1].points[0]);
     assert.deepEqual(decoded.tier0[1].points[62], decoded.tier0[2].points[0]);
     assert.deepEqual(decoded.tier0[2].points[6], pts[130]);
+  });
+
+  it('encodes/decodes AKT_FLAG_HAS_ONEWAY trailing bitmask across tiers and stays v1-compatible', () => {
+    const t0: AktPolyline[] = [
+      { tier: 0, points: [[0, 0], [10, 10]], oneway: true },
+      { tier: 0, points: [[20, 20], [30, 30]] },
+    ];
+    const t1: AktPolyline[] = [
+      { tier: 1, points: [[40, 40], [50, 50]], oneway: true },
+    ];
+    const t2: AktPolyline[] = [
+      { tier: 2, points: [[60, 60], [70, 70]] },
+      { tier: 2, points: [[80, 80], [90, 90]], oneway: true },
+    ];
+
+    const encoded = encodeAktTile(t0, t1, t2);
+    assert.equal(encoded[3], AKT_FLAG_HAS_ELEVATION | AKT_FLAG_HAS_ONEWAY);
+    // 5 polylines * (1 + 2*2) = 25 body bytes + 1 bitmask byte (ceil(5/8) = 1)
+    assert.equal(encoded.length, AKT_HEADER_BYTES + 25 + 1);
+    // Bits set: idx 0, 2, 4 => 0b00010101 = 21
+    assert.equal(encoded[encoded.length - 1], 0b00010101);
+
+    const decoded = decodeAktTile(5, -6, encoded);
+    assert.ok(decoded !== null);
+    assert.equal(decoded.tier0[0].oneway, true);
+    assert.equal(decoded.tier0[1].oneway, undefined);
+    assert.equal(decoded.tier1[0].oneway, true);
+    assert.equal(decoded.tier2[0].oneway, undefined);
+    assert.equal(decoded.tier2[1].oneway, true);
+
+    // v1 tile without oneway does not set flag or append trailing bytes
+    const v1 = encodeAktTile([{ tier: 0, points: [[1, 2], [3, 4]] }], [], []);
+    assert.equal(v1[3], AKT_FLAG_HAS_ELEVATION);
+    assert.equal(v1.length, AKT_HEADER_BYTES + 5);
+    const decodedV1 = decodeAktTile(5, -6, v1);
+    assert.ok(decodedV1 !== null);
+    assert.equal(decodedV1.tier0[0].oneway, undefined);
+  });
+
+  it('preserves oneway direction when baking edges from OfflineRoadGraph', () => {
+    const graph: OfflineRoadGraph = {
+      version: 1,
+      id: 'ow-graph',
+      name: 'Oneway Test',
+      createdAt: 0,
+      bounds: [-6.21, 106.845, -6.205, 106.85],
+      nodes: [
+        -6.208, 106.846,
+        -6.207, 106.849,
+        -6.206, 106.846,
+        -6.206, 106.849,
+      ],
+      edges: [
+        // Reverse-order oneway edge (node 1 -> node 0)
+        [1, 0, 350, 60, 0, 1, ROAD_ELEV_GROUND],
+        // Bidirectional edge (node 2 <-> node 3)
+        [2, 3, 330, 60, 0, 0, ROAD_ELEV_GROUND],
+      ],
+      names: ['Jl. Searah'],
+    };
+
+    const baked = bakeTilesFromRoadGraph(graph);
+    const tile = baked.get(tileKey(21369, -1242));
+    assert.ok(tile);
+    assert.equal(tile.bytes[3] & AKT_FLAG_HAS_ONEWAY, AKT_FLAG_HAS_ONEWAY);
+
+    const decoded = decodeAktTile(21369, -1242, tile.bytes);
+    assert.ok(decoded);
+    const onewayPoly = decoded.tier0.find((p) => p.oneway === true);
+    const bidiPoly = decoded.tier0.find((p) => !p.oneway);
+    assert.ok(onewayPoly);
+    assert.ok(bidiPoly);
+    // Direction preserved: start qx > end qx (east -> west)
+    assert.ok(onewayPoly.points[0][0] > onewayPoly.points[onewayPoly.points.length - 1][0]);
   });
 });
 

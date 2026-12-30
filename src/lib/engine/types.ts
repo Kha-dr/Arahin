@@ -218,7 +218,8 @@ export interface SpatialResult {
   nearestNodeIndex: number;
   distanceToDestinationMeters: number;
   crossTrackDistanceMeters: number; // Distance from current location to closest route segment
-  isOffRoute: boolean; // True if vehicle has deviated beyond threshold (> 45m)
+  isOffRoute: boolean; // True if vehicle has deviated beyond threshold
+  routeBearingDeg?: number; // Local forward route bearing (0..360) at nearestNodeIndex
   ghostSegments: ScreenSegment[]; // 2-point segments (compat)
   ghostBranches: ScreenGhostBranch[]; // Curved multi-point crossroad paths
   routeSegmentElevations?: RoadElevation[];

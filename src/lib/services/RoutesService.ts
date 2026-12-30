@@ -19,6 +19,21 @@ export interface PlaceSuggestion {
   distanceMeters?: number;
 }
 
+export interface DemoPresetRoute {
+  id: string;
+  flag: string;
+  label: string;
+  badge: string;
+  description: string;
+  origin: LatLng;
+  destination: LatLng;
+  waypoints?: LatLng[];
+  originName: string;
+  destinationName: string;
+  name: string;
+  travelMode?: 'TWO_WHEELER' | 'DRIVE' | 'BICYCLE';
+}
+
 function isAbortError(err: unknown): boolean {
   return (err instanceof Error || (typeof DOMException !== 'undefined' && err instanceof DOMException)) && err.name === 'AbortError';
 }
@@ -932,58 +947,115 @@ export class RoutesService {
     throw new Error('Routing failed across all online and offline providers.');
   }
 
+  static readonly PRESET_ROUTES: DemoPresetRoute[] = [
+    {
+      id: 'semanggi-overpass-uturn',
+      flag: '🇮🇩',
+      label: 'Semanggi Flyover',
+      badge: 'Overpass · U-Turn · Underpass',
+      description: 'Stacked flyover overpasses, cloverleaf loop U-turn, underpass dive, and frontage fork.',
+      origin: { lat: -6.2248, lng: 106.8092 },
+      waypoints: [
+        { lat: -6.2211, lng: 106.8141 },
+        { lat: -6.2317, lng: 106.8266 }
+      ],
+      destination: { lat: -6.2432, lng: 106.8435 },
+      originName: 'Senayan / Jl. Sudirman',
+      destinationName: 'Flyover Pancoran / Tegal Parang',
+      name: 'Jakarta: Semanggi Flyover & U-Turn → Pancoran'
+    },
+    {
+      id: 'antasari-underpass-bridge',
+      flag: '🇮🇩',
+      label: 'Antasari Underpass',
+      badge: 'Flyover · Underpass · Bridge',
+      description: 'Long elevated non-toll flyover directly over ground streets, ramp descent, underpass, and tight turn-back.',
+      origin: { lat: -6.2712, lng: 106.8075 },
+      waypoints: [
+        { lat: -6.2565, lng: 106.8097 },
+        { lat: -6.243, lng: 106.8256 }
+      ],
+      destination: { lat: -6.24, lng: 106.8168 },
+      originName: 'Cipete / JLNT Antasari South',
+      destinationName: 'Kapten Tendean',
+      name: 'Jakarta: Antasari Flyover → Underpass'
+    },
+    {
+      id: 'swindon-magic-roundabout',
+      flag: '🇬🇧',
+      label: 'Magic Roundabout',
+      badge: '5-Ring Roundabout',
+      description: '5 mini-roundabouts orbiting 1 central reverse roundabout with tight sequential turns.',
+      origin: { lat: 51.5648, lng: -1.7778 },
+      waypoints: [
+        { lat: 51.5629, lng: -1.7717 },
+        { lat: 51.5634, lng: -1.7689 }
+      ],
+      destination: { lat: 51.561, lng: -1.7745 },
+      originName: 'Fleming Way',
+      destinationName: 'County Rd',
+      name: 'Swindon: Magic Roundabout'
+    },
+    {
+      id: 'paris-12way-etoile',
+      flag: '🇫🇷',
+      label: 'Paris 12-Way',
+      badge: '12-Arm · Tunnel · Bridge',
+      description: '12-arm star roundabout, underpass tunnel, and Seine river bridge.',
+      origin: { lat: 48.872, lng: 2.3016 },
+      waypoints: [
+        { lat: 48.8744, lng: 2.295 },
+        { lat: 48.8641, lng: 2.3016 }
+      ],
+      destination: { lat: 48.8615, lng: 2.2975 },
+      originName: 'Champs-Élysées',
+      destinationName: 'Quai Branly',
+      name: 'Paris: 12-Way Star → Pont de l’Alma'
+    },
+    {
+      id: 'tomang-weird-fork',
+      flag: '🇮🇩',
+      label: 'Tomang 5-Way',
+      badge: 'Weird Fork · Underpass',
+      description: 'Chaotic multi-leg intersection, underpass/flyover split, and U-turn loop under overpass.',
+      origin: { lat: -6.1672, lng: 106.7905 },
+      waypoints: [
+        { lat: -6.1763, lng: 106.7929 },
+        { lat: -6.1912, lng: 106.7975 }
+      ],
+      destination: { lat: -6.2015, lng: 106.799 },
+      originName: 'Grogol / Jl. Kyai Tapa',
+      destinationName: 'Palmerah',
+      name: 'Jakarta: Tomang 5-Way → Slipi U-Turn'
+    },
+    {
+      id: 'tokyo-shuto-multi-exit',
+      flag: '🇯🇵',
+      label: 'Shuto Multi-Exit',
+      badge: 'Multi-Exit · Stacked Deck',
+      description: 'Multi-deck urban expressway with rapid consecutive exits, tight forks, and stacked bridges/tunnels.',
+      origin: { lat: 35.6915, lng: 139.7545 },
+      waypoints: [
+        { lat: 35.6838, lng: 139.7768 },
+        { lat: 35.682, lng: 139.7875 }
+      ],
+      destination: { lat: 35.6752, lng: 139.7732 },
+      originName: 'Shuto C1 / Takebashi JCT',
+      destinationName: 'Ginza / Kyobashi Exit',
+      name: 'Tokyo: Shuto C1 Multi-Exit Highway',
+      travelMode: 'DRIVE'
+    }
+  ];
+
+  static getPresetRoutes(): DemoPresetRoute[] {
+    return this.PRESET_ROUTES;
+  }
+
   /**
    * Built-in preset demo routes with human readable place names.
    */
-  static getPresetRoute(presetId: string): {
-    origin: LatLng;
-    destination: LatLng;
-    originName: string;
-    destinationName: string;
-    name: string;
-  } {
-    switch (presetId) {
-      case 'monas-to-gbk':
-        return {
-          origin: { lat: -6.175392, lng: 106.827153 },
-          destination: { lat: -6.218569, lng: 106.802613 },
-          originName: 'Monumen Nasional (Monas)',
-          destinationName: 'Gelora Bung Karno (GBK)',
-          name: 'Jakarta: Monas → GBK Senayan'
-        };
-      case 'eiffel-to-louvre':
-        return {
-          origin: { lat: 48.85837, lng: 2.294481 },
-          destination: { lat: 48.860611, lng: 2.337644 },
-          originName: 'Eiffel Tower',
-          destinationName: 'Louvre Museum',
-          name: 'Paris: Eiffel Tower → Louvre'
-        };
-      case 'shibuya-to-shinjuku':
-        return {
-          origin: { lat: 35.6595, lng: 139.7005 },
-          destination: { lat: 35.6909, lng: 139.7002 },
-          originName: 'Shibuya Crossing',
-          destinationName: 'Shinjuku Station',
-          name: 'Tokyo: Shibuya → Shinjuku'
-        };
-      case 'golden-gate':
-        return {
-          origin: { lat: 37.8085, lng: -122.4764 },
-          destination: { lat: 37.8324, lng: -122.4795 },
-          originName: 'Presidio of San Francisco',
-          destinationName: 'Marin Headlands',
-          name: 'San Francisco: Golden Gate Bridge'
-        };
-      default:
-        return {
-          origin: { lat: -6.175392, lng: 106.827153 },
-          destination: { lat: -6.218569, lng: 106.802613 },
-          originName: 'Monas',
-          destinationName: 'GBK Senayan',
-          name: 'Jakarta Default Route'
-        };
-    }
+  static getPresetRoute(presetId: string): DemoPresetRoute {
+    return this.PRESET_ROUTES.find((preset) => preset.id === presetId) ?? this.PRESET_ROUTES[0];
   }
   /**
    * Parse a GPX file XML string into a standard RouteInfo object.

@@ -3,8 +3,16 @@ import { NAVIGATION_CONFIG } from '../config/navigationConfig';
 
 export interface AutoRerouteOptions {
   offRouteThresholdMeters?: number; // Distance in meters to consider vehicle off-route (default: NAVIGATION_CONFIG.OFF_ROUTE_THRESHOLD_METERS)
+  forkThresholdMeters?: number; // Tighter threshold when heading diverges from route at speed (default: NAVIGATION_CONFIG.OFF_ROUTE_FORK_THRESHOLD_METERS)
+  headingDivergenceDeg?: number; // Heading divergence threshold in degrees (default: NAVIGATION_CONFIG.OFF_ROUTE_HEADING_DIVERGENCE_DEG)
+  forkMinSpeedKmh?: number; // Minimum speed in km/h to activate fork threshold (default: NAVIGATION_CONFIG.OFF_ROUTE_FORK_MIN_SPEED_KMH)
   consecutiveTicksRequired?: number; // Number of consecutive off-route ticks before triggering (default: NAVIGATION_CONFIG.OFF_ROUTE_CONSECUTIVE_TICKS)
   cooldownMs?: number; // Minimum cooldown between recalculations in ms (default: NAVIGATION_CONFIG.REROUTE_COOLDOWN_MS)
+}
+
+export interface AutoRerouteProcessOptions {
+  routeBearingDeg?: number;
+  speedKmh?: number;
 }
 
 export type RerouteCallback = (
@@ -15,6 +23,9 @@ export type RerouteCallback = (
 
 export class AutoRerouteEngine {
   public offRouteThresholdMeters: number;
+  public forkThresholdMeters: number;
+  public headingDivergenceDeg: number;
+  public forkMinSpeedKmh: number;
   public consecutiveTicksRequired: number;
   public cooldownMs: number;
 
@@ -24,6 +35,9 @@ export class AutoRerouteEngine {
 
   constructor(options?: AutoRerouteOptions) {
     this.offRouteThresholdMeters = options?.offRouteThresholdMeters ?? NAVIGATION_CONFIG.OFF_ROUTE_THRESHOLD_METERS;
+    this.forkThresholdMeters = options?.forkThresholdMeters ?? NAVIGATION_CONFIG.OFF_ROUTE_FORK_THRESHOLD_METERS;
+    this.headingDivergenceDeg = options?.headingDivergenceDeg ?? NAVIGATION_CONFIG.OFF_ROUTE_HEADING_DIVERGENCE_DEG;
+    this.forkMinSpeedKmh = options?.forkMinSpeedKmh ?? NAVIGATION_CONFIG.OFF_ROUTE_FORK_MIN_SPEED_KMH;
     this.consecutiveTicksRequired = options?.consecutiveTicksRequired ?? NAVIGATION_CONFIG.OFF_ROUTE_CONSECUTIVE_TICKS;
     this.cooldownMs = options?.cooldownMs ?? NAVIGATION_CONFIG.REROUTE_COOLDOWN_MS;
   }
@@ -36,6 +50,7 @@ export class AutoRerouteEngine {
    * @param currentRoute The active route polyline and destination.
    * @param crossTrackDistance Distance from vehicle to the closest polyline point in meters.
    * @param onReroute Async callback to execute the actual route recalculation.
+   * @param opts Optional route bearing and speed context for fork heading-divergence detection.
    * @returns boolean indicating if a reroute was initiated.
    */
   async process(
@@ -43,15 +58,32 @@ export class AutoRerouteEngine {
     heading: number,
     currentRoute: RouteInfo | null,
     crossTrackDistance: number,
-    onReroute: RerouteCallback
+    onReroute: RerouteCallback,
+    opts?: AutoRerouteProcessOptions
   ): Promise<boolean> {
     if (!currentLocation || !currentRoute || !currentRoute.points || currentRoute.points.length === 0) {
       this.reset();
       return false;
     }
 
-    // Check if vehicle has deviated beyond the threshold
-    if (crossTrackDistance > this.offRouteThresholdMeters) {
+    let effectiveThreshold = this.offRouteThresholdMeters;
+    const routeBearingDeg = opts?.routeBearingDeg;
+    const speedKmh = opts?.speedKmh ?? 0;
+    if (
+      routeBearingDeg !== undefined &&
+      Number.isFinite(routeBearingDeg) &&
+      Number.isFinite(heading) &&
+      speedKmh >= this.forkMinSpeedKmh
+    ) {
+      let angleDiff = Math.abs(heading - routeBearingDeg) % 360;
+      if (angleDiff > 180) angleDiff = 360 - angleDiff;
+      if (angleDiff >= this.headingDivergenceDeg) {
+        effectiveThreshold = this.forkThresholdMeters;
+      }
+    }
+
+    // Check if vehicle has deviated beyond the effective threshold
+    if (crossTrackDistance > effectiveThreshold) {
       this.consecutiveOffRouteTicks++;
 
       const now = Date.now();
