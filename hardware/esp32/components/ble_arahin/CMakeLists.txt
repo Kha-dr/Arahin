@@ -8,7 +8,9 @@ idf_component_register(
         board_config
         freertos
         esp_common
+        gps_hal
     PRIV_REQUIRES
         bt
         log
+        map_store
 )

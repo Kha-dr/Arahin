@@ -1,6 +1,11 @@
 import { writable, derived, get } from 'svelte/store';
-import type { HudConfig, TelemetryData, RouteInfo, SpatialResult, LatLng, TbtGuidanceState, TripStats } from '../engine/types';
-import { SpatialTransformationEngine } from '../engine/SpatialTransformationEngine';
+import type { HudConfig, HudColorTheme, TelemetryData, RouteInfo, SpatialResult, LatLng, TbtGuidanceState, TripStats, RoadElevation } from '../engine/types';
+import type { DecodedAktTile } from '../engine/KilasTileBaker';
+import { latLngToTile } from '../engine/KilasTileBaker';
+import { encodeAkrRoute } from '../engine/KilasRouteCodec';
+import { kilasMapSyncService } from '../services/KilasMapSyncService';
+import { pushPwaLog } from '../services/LabMetricsStore';
+import { SpatialTransformationEngine, computeHudRiderYRatio } from '../engine/SpatialTransformationEngine';
 import { TelemetryService } from '../services/TelemetryService';
 import { RoutesService } from '../services/RoutesService';
 import { UrlResolver } from '../engine/UrlResolver';
@@ -8,10 +13,10 @@ import { AutoRerouteEngine } from '../engine/AutoRerouteEngine';
 import { wakeLockService } from '../services/WakeLockService';
 import { guidanceEngine } from '../engine/NavigationGuidanceEngine';
 import { NAVIGATION_CONFIG } from '../config/navigationConfig';
-import { BlePacketProtocol } from '../engine/BlePacketProtocol';
+import { BlePacketProtocol, KilasSignal } from '../engine/BlePacketProtocol';
 import { GeoMath } from '../engine/GeoMath';
 import { GpxParser } from '../engine/GpxParser';
-import { offlineStorageService } from '../services/OfflineStorageService';
+import { offlineStorageService, type CachedRouteRecord } from '../services/OfflineStorageService';
 import { recordGpsTick, recordSpatialCalc } from '../services/LabMetricsStore';
 
 // Engine singletons
@@ -22,6 +27,25 @@ export const urlResolver = new UrlResolver();
 export const autoRerouteEngine = new AutoRerouteEngine();
 export const isRerouting = writable<boolean>(false);
 export const isRecordingGpx = writable<boolean>(false);
+
+const AUTO_REROUTE_STORAGE_KEY = 'arahin_auto_reroute';
+function loadInitialAutoReroute(): boolean {
+  if (typeof window === 'undefined') return true;
+  try {
+    const saved = window.localStorage.getItem(AUTO_REROUTE_STORAGE_KEY);
+    if (saved === 'false') return false;
+    if (saved === 'true') return true;
+  } catch {
+    // ignore storage errors
+  }
+  return true;
+}
+
+export const autoRerouteEnabled = writable<boolean>(loadInitialAutoReroute());
+export const offRouteManualState = writable<{ active: boolean; distMeters: number }>({
+  active: false,
+  distMeters: 0
+});
 export { wakeLockService, guidanceEngine, NAVIGATION_CONFIG, BlePacketProtocol, GpxParser, offlineStorageService };
 
 const defaultHudConfig: HudConfig = {
@@ -30,9 +54,10 @@ const defaultHudConfig: HudConfig = {
   height: 240,
   diameter: 240,
   scaleFactor: 2.0,
-  roadWidthMeters: 5.0, // 5.0 meters real physical road width
+  autoZoom: false,
+  roadWidthMeters: 8.5, // 8.5 meters real physical road width (1.0x baseline)
   arrowSize: 14, // 14px default vehicle chevron size
-  colorTheme: 'white', // 'white' | 'cyan' | 'amber' | 'emerald' | 'monochrome'
+  colorTheme: 'white', // 'white' | 'cyan' | 'amber' | 'emerald' | 'monochrome' | 'gta6_pink'
   brightness: 100, // 10..100%
   showGhostRoads: true,
   showTurnByTurn: true, // Show Google-style TBT & Lane Guidance inside HUD
@@ -46,9 +71,14 @@ const defaultHudConfig: HudConfig = {
   bleDeadband: false, // Spatial Deadband Throttling: Suppress redundant radio ticks when stationary
   spatialTilt: true, // 2.5D Spatial Perspective: Tilted forward for depth perception & horizon vanishing look
   tiltAngle: 45, // Default 45° perspective pitch
-  ghostRoadStyle: 'solid', // 'solid' | 'outline' | 'dashed'
-  autoResetTripOnStart: false
+  autoResetTripOnStart: false,
+  mapEngineMode: 'minimal'
 };
+
+function clampScaleFactor(val: unknown): number {
+  const n = Number(val);
+  return Number.isFinite(n) && n > 0 ? Math.min(4.5, Math.max(0.6, n)) : defaultHudConfig.scaleFactor;
+}
 
 // Load persistent HUD Configuration from localStorage if available
 function loadSavedHudConfig(): HudConfig {
@@ -57,10 +87,20 @@ function loadSavedHudConfig(): HudConfig {
       const saved = localStorage.getItem('arahin_hud_config');
       if (saved) {
         const parsed = JSON.parse(saved);
-        const { bleMode: _legacyBleMode, bleCompression: _legacyBleCompression, ...rest } = parsed ?? {};
-        return {
+        const {
+          bleMode: _legacyBleMode,
+          bleCompression: _legacyBleCompression,
+          mapRoadScale: _legacyMapRoadScale,
+          ...rest
+        } = parsed ?? {};
+        const merged = {
           ...defaultHudConfig,
           ...rest
+        };
+        return {
+          ...merged,
+          showGhostRoads: true,
+          scaleFactor: clampScaleFactor(merged.scaleFactor)
         };
       }
     } catch (err) {
@@ -71,6 +111,121 @@ function loadSavedHudConfig(): HudConfig {
 }
 
 export const hudConfig = writable<HudConfig>(loadSavedHudConfig());
+
+const MAX_FLAT_MAP_TILES = 400;
+export const flatMapTiles = writable<Map<string, DecodedAktTile>>(new Map());
+
+export function mergeFlatMapTiles(tiles: DecodedAktTile[]): void {
+  if (!tiles || tiles.length === 0) return;
+  flatMapTiles.update((prev) => {
+    const next = new Map(prev);
+    for (const t of tiles) {
+      const key = `${t.tx},${t.ty}`;
+      next.set(key, t);
+      while (next.size > MAX_FLAT_MAP_TILES) {
+        const oldestKey = next.keys().next().value;
+        if (oldestKey === undefined) break;
+        next.delete(oldestKey);
+      }
+    }
+    return next;
+  });
+}
+
+export function clearFlatMapTiles(): void {
+  flatMapTiles.set(new Map());
+}
+
+export function getEffectiveHudConfig(cfg: HudConfig): HudConfig {
+  if (cfg.mapEngineMode === 'flat_map') {
+    return { ...cfg, showGhostRoads: false };
+  }
+  return cfg;
+}
+
+export type AutoZoomBand = 'slow' | 'city' | 'fast' | 'highway';
+
+const AUTO_ZOOM_BAND_MULTIPLIERS: Record<AutoZoomBand, number> = {
+  slow: 1.20,
+  city: 1.00,
+  fast: 0.75,
+  highway: 0.58
+};
+
+/**
+ * Computes effective zoom scale (px/m) from base scale, speed, and next turn distance
+ * using 5 km/h hysteresis bands and a turn-proximity boost within 120 m.
+ */
+export function computeAutoZoomScale(
+  baseScale: number,
+  speedKmh: number,
+  nextTurnDistMeters: number | null,
+  prevBand: AutoZoomBand = 'city'
+): { scale: number; band: AutoZoomBand } {
+  const spd = Number.isFinite(speedKmh) ? Math.max(0, speedKmh) : 0;
+  let band: AutoZoomBand = prevBand;
+
+  // Step up with hysteresis
+  if (band === 'slow' && spd >= 28) band = 'city';
+  if (band === 'city' && spd >= 58) band = 'fast';
+  if (band === 'fast' && spd >= 83) band = 'highway';
+
+  // Step down with hysteresis
+  if (band === 'highway' && spd <= 77) band = 'fast';
+  if (band === 'fast' && spd <= 52) band = 'city';
+  if (band === 'city' && spd <= 22) band = 'slow';
+
+  let mult = AUTO_ZOOM_BAND_MULTIPLIERS[band];
+
+  if (
+    nextTurnDistMeters !== null &&
+    Number.isFinite(nextTurnDistMeters) &&
+    nextTurnDistMeters <= 120
+  ) {
+    const turnFactor = Math.max(0, Math.min(1, (120 - nextTurnDistMeters) / 90));
+    mult = mult + (1.20 - mult) * turnFactor;
+  }
+
+  const safeBase = Number.isFinite(baseScale) && baseScale > 0 ? baseScale : 2.0;
+  const raw = safeBase * mult;
+  const rounded = Number((Math.round(raw * 20) / 20).toFixed(2));
+  const scale = Math.min(4.5, Math.max(0.6, rounded));
+  return { scale, band };
+}
+
+let currentAutoZoomBand: AutoZoomBand = 'city';
+let lastAutoZoomEmittedScale: number | null = null;
+let cachedNextTurnDistMeters: number | null = null;
+
+/**
+ * Returns the active scale factor (px/m) without mutating the user's base scaleFactor slider.
+ * Applies output hysteresis (0.15 px/m) to prevent redundant BLE pose packets.
+ */
+export function getActiveScaleFactor(cfg: HudConfig): number {
+  const baseScale = cfg.scaleFactor || 2.0;
+  if (!cfg.autoZoom || (!get(isJourneyActive) && !get(telemetry).isSimulating)) {
+    lastAutoZoomEmittedScale = null;
+    currentAutoZoomBand = 'city';
+    return baseScale;
+  }
+
+  const t = get(telemetry);
+  const res = computeAutoZoomScale(
+    baseScale,
+    t.speed || 0,
+    cachedNextTurnDistMeters,
+    currentAutoZoomBand
+  );
+  currentAutoZoomBand = res.band;
+
+  if (
+    lastAutoZoomEmittedScale === null ||
+    Math.abs(res.scale - lastAutoZoomEmittedScale) >= 0.15
+  ) {
+    lastAutoZoomEmittedScale = res.scale;
+  }
+  return lastAutoZoomEmittedScale;
+}
 
 const STORAGE_DEBOUNCE_MS = 2500;
 let pendingHudConfigToSave: HudConfig | null = null;
@@ -288,6 +443,7 @@ function setRecoveryState(next: RecoveryState): void {
 // Active Route
 export const currentRoute = writable<RouteInfo | null>(null);
 export const customOrigin = writable<{ location: LatLng; name: string } | null>(null);
+export const activeFavoritePlan = writable<{ id: string; name: string } | null>(null);
 export const isJourneyActive = writable<boolean>(false);
 export const isLoadingRoute = writable<boolean>(false);
 export const routeError = writable<string | null>(null);
@@ -302,6 +458,10 @@ let targetLookAheadMeters = 0;
 export function stepLookAhead(forward: boolean, pixelDelta?: number, screenHeightPx?: number) {
   const config = get(hudConfig);
   if (config.navigationMode === 'compass' || config.dashboardMode === 'bike_computer') {
+    return;
+  }
+  const activeRoute = get(recoveryRouteState).approachRoute ?? get(currentRoute);
+  if (!activeRoute || activeRoute.points.length < 2) {
     return;
   }
   const radiusPx = (config.shape === 'cube' ? (config.width || 240) : (config.diameter || 240)) / 2;
@@ -377,6 +537,10 @@ export function toggleLookAheadMode() {
   if (current) {
     resetLookAhead();
   } else {
+    const activeRoute = get(recoveryRouteState).approachRoute ?? get(currentRoute);
+    if (!activeRoute || activeRoute.points.length < 2) {
+      return;
+    }
     isLookAheadMode.set(true);
     if (lookAheadTimeout) clearTimeout(lookAheadTimeout);
     lookAheadTimeout = setTimeout(() => {
@@ -608,12 +772,19 @@ export const spatialResult = derived(
       }
     }
 
+    const baseEffectiveCfg = getEffectiveHudConfig($hudConfig);
+    const activeScale = getActiveScaleFactor($hudConfig);
+    const effectiveCfg =
+      activeScale !== baseEffectiveCfg.scaleFactor
+        ? { ...baseEffectiveCfg, scaleFactor: activeScale }
+        : baseEffectiveCfg;
     const result = mathEngine.transform(
       effectiveLocation,
       activeRoute.points,
       effectiveHeading,
-      $hudConfig,
-      activeRoute.intersections
+      effectiveCfg,
+      activeRoute.intersections,
+      activeRoute.segmentElevations
     );
     recordSpatialCalc((typeof performance !== 'undefined' ? performance.now() : Date.now()) - calcStartMs);
     return result;
@@ -633,6 +804,8 @@ export const activeTbtGuidance = derived(
       activeRoute,
       $spatialResult.nearestNodeIndex
     );
+    cachedNextTurnDistMeters =
+      guidance && guidance.currentStep ? guidance.distanceToManeuverMeters : null;
 
     if ($isRerouting && !isCompassRecoveryActive($recoveryRouteState) && ($isJourneyActive || $telemetry.isSimulating)) {
       if (guidance.currentStep) {
@@ -672,36 +845,6 @@ export const activeTbtGuidance = derived(
 import type { CachedTbtState, DeltaPacketResult } from '../engine/BlePacketProtocol';
 
 let lastSentTbtState: CachedTbtState | null = null;
-
-// Derived Road Vector Packet (locked 4-bit relative nibble delta compression)
-export const bleVectorPacket = derived(
-  [spatialResult, hudConfig, breadcrumbs, telemetry, recoveryRouteState],
-  ([$spatialResult, $hudConfig, $breadcrumbs, $telemetry, $recoveryRouteState]): Uint8Array => {
-    if (isCompassRecoveryActive($recoveryRouteState)) {
-      return new Uint8Array(0);
-    }
-    if ($hudConfig.navigationMode === 'compass') {
-      if (!$telemetry.currentLocation || !$breadcrumbs || $breadcrumbs.length < 2) {
-        return new Uint8Array(0);
-      }
-      const recentTrail = $breadcrumbs.slice(-60);
-      const trailRes = mathEngine.transform(
-        $telemetry.currentLocation,
-        recentTrail,
-        $telemetry.heading,
-        $hudConfig
-      );
-      if (!trailRes.binaryData || trailRes.binaryData.length === 0) {
-        return new Uint8Array(0);
-      }
-      return BlePacketProtocol.encodeRelativeVector(trailRes.binaryData);
-    }
-    if (!$spatialResult.binaryData || $spatialResult.binaryData.length === 0) {
-      return new Uint8Array(0);
-    }
-    return BlePacketProtocol.encodeRelativeVector($spatialResult.binaryData);
-  }
-);
 
 // Derived Delta Compressed Turn-by-Turn Packet (transmits ONLY modified fields, locked compression + opcode)
 export const bleTbtDelta = derived(
@@ -759,12 +902,11 @@ export const bleIntersectionPacket = derived(
   }
 );
 
-// Derived Single Combined BLE Frame [LenA, LenB, LenC, SecA..., SecB..., SecC...]
+// Derived Single Combined BLE Frame [LenB, LenC, SecB..., SecC...]
 export const bleCombinedFrame = derived(
-  [bleVectorPacket, bleIntersectionPacket, bleTbtPacket],
-  ([$bleVectorPacket, $bleIntersectionPacket, $bleTbtPacket]): Uint8Array => {
+  [bleIntersectionPacket, bleTbtPacket],
+  ([$bleIntersectionPacket, $bleTbtPacket]): Uint8Array => {
     return BlePacketProtocol.encodeCombinedFrame(
-      $bleVectorPacket,
       $bleIntersectionPacket,
       $bleTbtPacket
     );
@@ -775,20 +917,21 @@ import { bleService } from '../services/BleService';
 export { bleService };
 
 function buildHudViewPacket(cfg: HudConfig, headingDeg: number, includeDisplayRotation = true): Uint8Array {
-  const is3D = cfg.spatialTilt !== false;
-  const tiltDeg = is3D ? Math.min(65, Math.max(0, Number(cfg.tiltAngle ?? 45))) : 0;
-  const riderY240 = is3D && tiltDeg > 0 ? Math.round(120 + 48 * Math.sin((tiltDeg * Math.PI) / 180)) : 120;
+  const effectiveCfg = getEffectiveHudConfig(cfg);
+  const is3D = effectiveCfg.spatialTilt !== false;
+  const tiltDeg = is3D ? Math.min(65, Math.max(0, Number(effectiveCfg.tiltAngle ?? 45))) : 0;
+  const showTbt = effectiveCfg.showTurnByTurn !== false;
+  const riderY240 = Math.round(240 * computeHudRiderYRatio(is3D, tiltDeg, showTbt, effectiveCfg.tbtHeightPercent));
   return BlePacketProtocol.encodeControlHudView({
     riderY240,
-    arrowSizePx: cfg.arrowSize ?? 14,
-    bleCompression: true,
-    showTurnByTurn: cfg.showTurnByTurn !== false,
-    showGhostRoads: cfg.showGhostRoads !== false,
+    arrowSizePx: effectiveCfg.arrowSize ?? 14,
+    showTurnByTurn: effectiveCfg.showTurnByTurn !== false,
+    showGhostRoads: effectiveCfg.showGhostRoads !== false,
     is3D,
     headingDeg,
-    ghostRoadStyle: cfg.ghostRoadStyle || 'solid',
-    ...(includeDisplayRotation ? { displayRotation: cfg.displayRotation ?? 0 } : {}),
-    tiltAngle: cfg.tiltAngle ?? 45
+    ...(includeDisplayRotation ? { displayRotation: effectiveCfg.displayRotation ?? 0 } : {}),
+    tiltAngle: effectiveCfg.tiltAngle ?? 45,
+    tbtHeightPercent: effectiveCfg.tbtHeightPercent ?? 22
   });
 }
 
@@ -832,7 +975,7 @@ export async function sendFullHudSettings(cfg: HudConfig, headingDeg: number): P
       )
       .catch(() => {});
   }
-  const roadWidthPx = Math.round((cfg.roadWidthMeters || 5.0) * (cfg.scaleFactor || 2.0));
+  const roadWidthPx = Math.round((cfg.roadWidthMeters || 8.5) * (cfg.scaleFactor || 2.0));
   await bleService.sendControlCommand(BlePacketProtocol.encodeControlRoadWidth(roadWidthPx)).catch(() => {});
   await bleService.sendControlCommand(buildHudViewPacket(cfg, headingDeg, false)).catch(() => {});
   await bleService.sendControlCommand(buildModeStatePacket(cfg)).catch(() => {});
@@ -871,13 +1014,185 @@ function shouldSkipForDeadband(cfg: HudConfig): boolean {
   return false;
 }
 
+let lastSyncedRouteKey = '';
+let nextAkrRouteId = 1;
+let lastBreadcrumbSyncAt = 0;
+
+function computeRouteSyncKey(prefix: string, pts: LatLng[], suffix = ''): string {
+  const first = pts[0];
+  const mid = pts[Math.floor(pts.length / 2)];
+  const last = pts[pts.length - 1];
+  return `${prefix}:${pts.length}:${first.lat.toFixed(5)},${first.lng.toFixed(5)}:${mid.lat.toFixed(5)},${mid.lng.toFixed(5)}:${last.lat.toFixed(5)},${last.lng.toFixed(5)}:${suffix}`;
+}
+
+function clearBoardAkrRouteIfSynced(): void {
+  if (lastSyncedRouteKey !== '') {
+    lastSyncedRouteKey = '';
+    bleService.clearRoute().catch(() => {});
+  }
+}
+
+export function syncActiveRouteToKilas(force = false): void {
+  if (get(bleService.metrics).status !== 'connected') return;
+
+  if (!get(isJourneyActive) && !get(telemetry).isSimulating) {
+    clearBoardAkrRouteIfSynced();
+    return;
+  }
+
+  const rec = get(recoveryRouteState);
+  const cfg = get(hudConfig);
+
+  if (isCompassRecoveryActive(rec)) {
+    clearBoardAkrRouteIfSynced();
+    return;
+  }
+
+  if (cfg.navigationMode === 'compass') {
+    const recent = get(breadcrumbs).slice(-60);
+    if (recent.length < 2) {
+      clearBoardAkrRouteIfSynced();
+      return;
+    }
+    const now = Date.now();
+    if (!force && now - lastBreadcrumbSyncAt < 3000) return;
+
+    const key = computeRouteSyncKey('bc', recent);
+    if (!force && key === lastSyncedRouteKey) return;
+
+    const encoded = encodeAkrRoute(recent, { maxPoints: 128, isBreadcrumb: true });
+    if (encoded.bytes.length < 16) return;
+
+    const routeId = (nextAkrRouteId++ & 0xffff) || 1;
+    lastSyncedRouteKey = key;
+    lastBreadcrumbSyncAt = now;
+    bleService
+      .putRoute(routeId, encoded.bytes)
+      .then((ok) => {
+        if (!ok && lastSyncedRouteKey === key) lastSyncedRouteKey = '';
+      })
+      .catch(() => {
+        if (lastSyncedRouteKey === key) lastSyncedRouteKey = '';
+      });
+    return;
+  }
+
+  const effectiveRoute = rec.approachRoute ?? get(currentRoute);
+  if (!effectiveRoute || effectiveRoute.points.length < 2) {
+    clearBoardAkrRouteIfSynced();
+    return;
+  }
+
+  const isApproachLeadIn = Boolean(rec.approachRoute);
+  const segElevs = effectiveRoute.segmentElevations;
+  let elevTag = '';
+  if (segElevs && segElevs.length === effectiveRoute.points.length - 1) {
+    let hash = 0;
+    for (let i = 0; i < segElevs.length; i++) {
+      if (segElevs[i] !== 1) {
+        hash = ((hash * 31) ^ (i + 1) ^ (segElevs[i] << 4)) | 0;
+      }
+    }
+    if (hash !== 0) elevTag = `:e${hash}`;
+  }
+  const key = computeRouteSyncKey(
+    isApproachLeadIn ? 'approach' : 'route',
+    effectiveRoute.points,
+    `${effectiveRoute.summary ?? ''}${elevTag}`
+  );
+  if (!force && key === lastSyncedRouteKey) return;
+
+  const encoded = encodeAkrRoute(effectiveRoute.points, {
+    isApproachLeadIn,
+    segmentElevations: segElevs
+  });
+  if (encoded.bytes.length < 16) return;
+
+  const routeId = (nextAkrRouteId++ & 0xffff) || 1;
+  lastSyncedRouteKey = key;
+  bleService
+    .putRoute(routeId, encoded.bytes)
+    .then((ok) => {
+      if (!ok && lastSyncedRouteKey === key) lastSyncedRouteKey = '';
+    })
+    .catch(() => {
+      if (lastSyncedRouteKey === key) lastSyncedRouteKey = '';
+    });
+}
+
+let lastPoseSentAt = 0;
+let lastLatE7 = 0;
+let lastLngE7 = 0;
+let lastHeading = 0;
+let lastScale100 = 0;
+let lastFlags = -1;
+
+function maybeSendMapPose(force = false): void {
+  if (get(bleService.metrics).status !== 'connected') return;
+
+  const t = get(telemetry);
+  if (!t.currentLocation) return;
+
+  const cfg = get(hudConfig);
+  const route = get(currentRoute);
+  const laOffset = get(lookAheadOffset);
+
+  let lat = t.currentLocation.lat;
+  let lng = t.currentLocation.lng;
+  let heading = Number.isFinite(t.heading) ? t.heading : 0;
+
+  if (laOffset > 0 && route && route.points.length >= 2) {
+    const nearest = findNearestPointOnRoute(t.currentLocation, route);
+    const lookAhead = GeoMath.findLookAheadPosition(route.points, nearest.index, laOffset);
+    if (lookAhead) {
+      lat = lookAhead.location.lat;
+      lng = lookAhead.location.lng;
+      heading = lookAhead.bearing;
+    }
+  }
+
+  const flatMap = cfg.mapEngineMode === 'flat_map';
+  const flags = flatMap ? 1 : 0;
+  const scalePxPerMeter = getActiveScaleFactor(cfg);
+  const scale100 = Math.round(scalePxPerMeter * 100);
+  const latE7 = Math.round(lat * 1e7);
+  const lngE7 = Math.round(lng * 1e7);
+  const headingDiff = Math.abs((((heading - lastHeading) % 360) + 540) % 360 - 180);
+
+  const minPoseIntervalMs = Math.max(33, Math.round(1000 / Math.max(1, Math.min(30, cfg.bleRefreshHz ?? 20))));
+  const now = Date.now();
+  if (!force) {
+    if (
+      now - lastPoseSentAt < minPoseIntervalMs ||
+      (flags === lastFlags &&
+        scale100 === lastScale100 &&
+        Math.abs(latE7 - lastLatE7) < 100 &&
+        Math.abs(lngE7 - lastLngE7) < 100 &&
+        headingDiff < 1.5)
+    ) {
+      return;
+    }
+  }
+
+  lastPoseSentAt = now;
+  lastLatE7 = latE7;
+  lastLngE7 = lngE7;
+  lastHeading = heading;
+  lastScale100 = scale100;
+  lastFlags = flags;
+
+  bleService
+    .sendMapPose(lat, lng, heading, scalePxPerMeter, { flatMap })
+    .catch(() => {});
+}
+
 // Auto-dispatch BLE combined frame packets to connected ESP32 HUD
 if (typeof window !== 'undefined') {
   bleCombinedFrame.subscribe(($frame) => {
     if (!get(isJourneyActive) && !get(telemetry).isSimulating) return;
     const config = get(hudConfig);
-    if ($frame && $frame.length > 3) {
-      const hasTbt = $frame[2] > 0;
+    if ($frame && $frame.length > 2) {
+      const hasTbt = $frame[1] > 0;
       if (!hasTbt && shouldSkipForDeadband(config)) return;
       bleService.sendCombinedFrame($frame).catch(() => {});
     }
@@ -927,11 +1242,11 @@ if (typeof window !== 'undefined') {
       }
     }
 
-    const roadWidthKey = `${$cfg.roadWidthMeters ?? 5.0}_${$cfg.scaleFactor ?? 2.0}`;
+    const roadWidthKey = `${$cfg.roadWidthMeters ?? 8.5}_${$cfg.scaleFactor ?? 2.0}`;
     if (roadWidthKey !== lastRoadWidthKey) {
       lastRoadWidthKey = roadWidthKey;
       if (!suppressHardwareEcho) {
-        const px = Math.round(($cfg.roadWidthMeters || 5.0) * ($cfg.scaleFactor || 2.0));
+        const px = Math.round(($cfg.roadWidthMeters || 8.5) * ($cfg.scaleFactor || 2.0));
         const cmd = BlePacketProtocol.encodeControlRoadWidth(px);
         bleService.sendControlCommand(cmd).catch(() => {});
       }
@@ -951,8 +1266,9 @@ if (typeof window !== 'undefined') {
       }
     }
 
-    const effectiveRotation = caps.supportsRotation ? ($cfg.displayRotation ?? 0) : 0;
-    const hudViewKey = `${$cfg.spatialTilt !== false}_${$cfg.tiltAngle ?? 45}_${$cfg.arrowSize ?? 14}_${$cfg.showTurnByTurn !== false}_${$cfg.showGhostRoads !== false}_${$cfg.ghostRoadStyle || 'solid'}_${effectiveRotation}`;
+    const effectiveCfg = getEffectiveHudConfig($cfg);
+    const effectiveRotation = caps.supportsRotation ? (effectiveCfg.displayRotation ?? 0) : 0;
+    const hudViewKey = `${effectiveCfg.spatialTilt !== false}_${effectiveCfg.tiltAngle ?? 45}_${effectiveCfg.arrowSize ?? 14}_${effectiveCfg.showTurnByTurn !== false}_${effectiveCfg.tbtHeightPercent ?? 22}_${effectiveCfg.showGhostRoads !== false}_${effectiveRotation}`;
     if (hudViewKey !== lastHudViewKey) {
       lastHudViewKey = hudViewKey;
       if (!suppressHardwareEcho) {
@@ -1074,21 +1390,63 @@ if (typeof window !== 'undefined') {
   let wasBleConnected = false;
   bleService.metrics.subscribe(($m) => {
     const isNowConnected = $m.status === 'connected';
+    if (isNowConnected && $m.device?.hardware) {
+      const hw = $m.device.hardware;
+      const caps = bleService.getBoardCapabilities(hw);
+      const forceMinimal = !caps.supportsMapStore;
+      let forcedMinimalOnConnected = false;
+      suppressHardwareEcho = true;
+      try {
+        hudConfig.update((cfg) => {
+          const needsGeometry =
+            cfg.shape !== hw.shape ||
+            cfg.width !== hw.width ||
+            cfg.height !== hw.height ||
+            cfg.diameter !== hw.diameter;
+          const needsMinimal = forceMinimal && (cfg.mapEngineMode ?? 'minimal') !== 'minimal';
+          if (needsGeometry || needsMinimal) {
+            if (needsMinimal && wasBleConnected) {
+              forcedMinimalOnConnected = true;
+            }
+            return {
+              ...cfg,
+              shape: hw.shape,
+              width: hw.width,
+              height: hw.height,
+              diameter: hw.diameter,
+              ...(needsMinimal ? { mapEngineMode: 'minimal' as const } : {})
+            };
+          }
+          return cfg;
+        });
+      } finally {
+        suppressHardwareEcho = false;
+      }
+      if (forcedMinimalOnConnected) {
+        bleService
+          .sendControlCommand(buildHudViewPacket(get(hudConfig), get(telemetry).heading || 0, caps.supportsRotation))
+          .catch(() => {});
+        maybeSendMapPose(true);
+      }
+    }
+
     if (isNowConnected && !wasBleConnected) {
       lastSentTbtState = null;
       lastBleTxLoc = null;
       lastSentModePacketKey = '';
+      lastSyncedRouteKey = '';
       const cfg = get(hudConfig);
       const initialHeading = get(telemetry).heading || 0;
       lastSentHeading = initialHeading;
       lastHeadingSendTime = Date.now();
-      // Serialize settings first (ensuring bleCompression / riderY land before initial nav frame)
+      // Serialize settings first (ensuring riderY lands before initial nav frame)
       sendFullHudSettings(cfg, initialHeading).then(() => {
+        maybeSendMapPose(true);
         if (!get(isJourneyActive) && !get(telemetry).isSimulating) {
           return;
         }
+        syncActiveRouteToKilas(true);
         const tbtState = get(activeTbtGuidance);
-        const vec = get(bleVectorPacket);
         const inter = get(bleIntersectionPacket);
         const fullTbt = BlePacketProtocol.encodeTbtDeltaPacket(
           tbtState,
@@ -1098,39 +1456,15 @@ if (typeof window !== 'undefined') {
           true
         );
         lastSentTbtState = fullTbt.newState;
-        const frame = BlePacketProtocol.encodeCombinedFrame(vec, inter, fullTbt.packet);
-        if (frame.length > 3) {
+        const frame = BlePacketProtocol.encodeCombinedFrame(inter, fullTbt.packet);
+        if (frame.length > 2) {
           bleService.sendCombinedFrame(frame).catch(() => {});
         }
       }).catch(() => {});
+    } else if (!isNowConnected && wasBleConnected) {
+      lastSyncedRouteKey = '';
     }
     wasBleConnected = isNowConnected;
-
-    if (isNowConnected && $m.device?.hardware) {
-      const hw = $m.device.hardware;
-      suppressHardwareEcho = true;
-      try {
-        hudConfig.update((cfg) => {
-          if (
-            cfg.shape !== hw.shape ||
-            cfg.width !== hw.width ||
-            cfg.height !== hw.height ||
-            cfg.diameter !== hw.diameter
-          ) {
-            return {
-              ...cfg,
-              shape: hw.shape,
-              width: hw.width,
-              height: hw.height,
-              diameter: hw.diameter
-            };
-          }
-          return cfg;
-        });
-      } finally {
-        suppressHardwareEcho = false;
-      }
-    }
   });
 }
 
@@ -1218,8 +1552,10 @@ export async function loadRoute(
 
     if (isSilentReroute) {
       isRerouting.set(false);
+      pushPwaLog('info', `[Reroute] Route updated (${route.points.length} pts, ${Math.round(route.distanceMeters)}m)`);
     } else {
       isLoadingRoute.set(false);
+      pushPwaLog('info', `[Route] Loaded "${route.originName || 'Start'} → ${route.destinationName || 'Dest'}" (${route.points.length} pts)`);
     }
     return true;
   } catch (err: unknown) {
@@ -1427,12 +1763,13 @@ export async function removeRouteStop(
 }
 
 function sendClearRouteFrameToBle(): void {
+  lastSyncedRouteKey = '';
   if (get(bleService.metrics).status !== 'connected') return;
-  const emptyVec = new Uint8Array(0);
   const emptyInter = new Uint8Array(0);
   const emptyTbt = new Uint8Array([0x00]); // Explicit TBT CLEARED byte per BlePacketProtocol.encodeTbtDeltaPacket
-  const emptyFrame = BlePacketProtocol.encodeCombinedFrame(emptyVec, emptyInter, emptyTbt);
+  const emptyFrame = BlePacketProtocol.encodeCombinedFrame(emptyInter, emptyTbt);
   bleService.sendCombinedFrame(emptyFrame, true).catch(() => {});
+  bleService.clearRoute().catch(() => {});
 }
 
 /**
@@ -1449,6 +1786,7 @@ export function startJourney(travelModeOverride?: 'TWO_WHEELER' | 'DRIVE' | 'BIC
   lastBleTxLoc = null;
   autoRerouteEngine.reset();
   isJourneyActive.set(true);
+  pushPwaLog('info', `[Journey] Started (${travelModeOverride ?? get(hudConfig).travelMode ?? 'TWO_WHEELER'})`);
 
   const tel = get(telemetry);
   if (!tel.isTracking && !tel.isSimulating && typeof window !== 'undefined' && navigator.geolocation) {
@@ -1509,8 +1847,10 @@ export function startJourney(travelModeOverride?: 'TWO_WHEELER' | 'DRIVE' | 'BIC
 
   if (get(bleService.metrics).status === 'connected') {
     bleService.sendControlCommand(buildModeStatePacket(get(hudConfig))).catch(() => {});
+    syncActiveRouteToKilas(true);
+    maybeSendMapPose(true);
     const frame = get(bleCombinedFrame);
-    if (frame && frame.length > 3) {
+    if (frame && frame.length > 2) {
       bleService.sendCombinedFrame(frame, true).catch(() => {});
     }
   }
@@ -1524,7 +1864,9 @@ export function stopJourney(keepPreview: boolean = true): void {
   activeTripTravelMode = null;
   clearRecoveryState();
   autoRerouteEngine.reset();
+  offRouteManualState.set({ active: false, distMeters: 0 });
   isJourneyActive.set(false);
+  pushPwaLog('info', `[Journey] Stopped (keepPreview=${keepPreview})`);
   if (!keepPreview) {
     clearRoute();
     return;
@@ -1532,6 +1874,8 @@ export function stopJourney(keepPreview: boolean = true): void {
   lastSentTbtState = null;
   lastBleTxLoc = null;
   sendClearRouteFrameToBle();
+  maybeSendMapPose(true);
+  pushPwaLog('info', '[Route] Cleared active route');
 }
 
 /**
@@ -1542,6 +1886,7 @@ export function clearRoute(): void {
   activeTripTravelMode = null;
   clearRecoveryState();
   autoRerouteEngine.reset();
+  offRouteManualState.set({ active: false, distMeters: 0 });
   if (get(telemetry).isSimulating) {
     telemetryService.stopSimulation();
   }
@@ -1549,6 +1894,7 @@ export function clearRoute(): void {
   resetLookAhead();
   currentRoute.set(null);
   customOrigin.set(null);
+  activeFavoritePlan.set(null);
   routeError.set(null);
   lastSentTbtState = null;
   lastBleTxLoc = null;
@@ -1560,6 +1906,8 @@ export function clearRoute(): void {
   }
 
   sendClearRouteFrameToBle();
+  maybeSendMapPose(true);
+  pushPwaLog('info', '[Route] Cleared active route');
 }
 
 /**
@@ -1572,6 +1920,55 @@ export async function saveCurrentRoute(isFavorite: boolean = false): Promise<boo
   }
   const saved = await offlineStorageService.saveRoute(route, isFavorite);
   return saved !== null;
+}
+
+/**
+ * Loads a saved route plan into the active route planner state for navigation or modification.
+ */
+export function loadSavedRoutePlan(record: CachedRouteRecord): void {
+  currentRoute.set({
+    ...record,
+    waypoints: record.waypoints ? [...record.waypoints] : undefined
+  });
+  customOrigin.set(record.customOrigin ? { ...record.customOrigin } : null);
+  if (record.travelMode) {
+    activeTripTravelMode = record.travelMode;
+  }
+  activeFavoritePlan.set(record.isFavorite ? { id: record.id, name: record.name } : null);
+  autoRerouteEngine.reset();
+
+  const tel = get(telemetry);
+  if (!tel.isTracking && !tel.currentLocation && record.points && record.points.length > 0) {
+    telemetryService.setLocation(record.points[0]);
+  }
+}
+
+/**
+ * Saves or updates the active route plan as a named favorite in offline storage.
+ */
+export async function saveFavoriteRoutePlan(
+  name: string,
+  mode: 'create' | 'update' = 'create'
+): Promise<CachedRouteRecord | null> {
+  const route = get(currentRoute);
+  if (!route) return null;
+
+  const originOverride = get(customOrigin);
+  const activeFav = get(activeFavoritePlan);
+  const modeVal = activeTripTravelMode || get(hudConfig).travelMode || 'TWO_WHEELER';
+
+  const saved = await offlineStorageService.saveFavoritePlan(route, {
+    name,
+    existingId: mode === 'update' ? activeFav?.id : undefined,
+    waypoints: route.waypoints,
+    customOrigin: originOverride,
+    travelMode: modeVal
+  });
+
+  if (saved) {
+    activeFavoritePlan.set({ id: saved.id, name: saved.name });
+  }
+  return saved;
 }
 
 /**
@@ -1922,11 +2319,163 @@ telemetry.subscribe(($t) => {
   }
 });
 
+async function executeRerouteForRoute(
+  origin: LatLng,
+  currentR: RouteInfo,
+  heading: number | undefined,
+  speed: number | undefined,
+  nearestNodeIndex: number = -1
+): Promise<boolean> {
+  const config = get(hudConfig);
+  if (currentR.source === 'custom') {
+    const provider = config.routingProvider || 'google';
+    const travelMode = activeTripTravelMode ?? config.travelMode ?? 'TWO_WHEELER';
+    if (get(currentRoute) !== currentR) return false;
+    const projected = projectRerouteOrigin(origin, heading, speed);
+    const targetNearest = findNearestPointOnRoute(projected.origin, currentR);
+    isRerouting.set(true);
+    try {
+      const rejoinRoute = await routesService.getRoute(
+        projected.origin,
+        targetNearest.point,
+        'My Location',
+        'Rejoin Trail',
+        projected.heading,
+        provider,
+        travelMode
+      );
+      if (
+        (!get(isJourneyActive) && !get(telemetry).isSimulating) ||
+        get(currentRoute) !== currentR
+      ) {
+        return false;
+      }
+      const latestLoc = get(telemetry).currentLocation || origin;
+      const latestNearest = findNearestPointOnRoute(latestLoc, currentR);
+      if (latestNearest.distanceMeters <= 40) {
+        clearRecoveryState();
+        return true;
+      }
+      setRecoveryState({
+        mode: 'gpx_rejoin_road',
+        targetPoint: targetNearest.point,
+        targetLabel: 'REJOIN TRAIL',
+        distanceMeters: Math.round(rejoinRoute.distanceMeters),
+        approachRoute: rejoinRoute
+      });
+      return true;
+    } catch {
+      if (
+        (!get(isJourneyActive) && !get(telemetry).isSimulating) ||
+        get(currentRoute) !== currentR
+      ) {
+        return false;
+      }
+      const latestLoc = get(telemetry).currentLocation || origin;
+      const latestNearest = findNearestPointOnRoute(latestLoc, currentR);
+      if (latestNearest.distanceMeters <= 40) {
+        clearRecoveryState();
+        return true;
+      }
+      setRecoveryState({
+        mode: 'gpx_rejoin_compass',
+        targetPoint: latestNearest.point,
+        targetLabel: 'REJOIN TRAIL',
+        distanceMeters: Math.round(latestNearest.distanceMeters),
+        approachRoute: null
+      });
+      return false;
+    } finally {
+      isRerouting.set(false);
+    }
+  }
+
+  const dest = currentR.destination;
+  const projected = projectRerouteOrigin(origin, heading, speed, dest);
+  let remainingWaypoints: LatLng[] | undefined = undefined;
+  if (currentR.waypoints && currentR.waypoints.length > 0 && currentR.points.length > 0) {
+    const vehiclePolyIdx =
+      projected.origin !== origin
+        ? findNearestPointOnRoute(projected.origin, currentR).index
+        : nearestNodeIndex >= 0
+          ? nearestNodeIndex
+          : findNearestPointOnRoute(origin, currentR).index;
+    remainingWaypoints = currentR.waypoints.filter((wp) => {
+      let minD = Infinity;
+      let wpPolyIdx = 0;
+      for (let i = 0; i < currentR.points.length; i++) {
+        const d = GeoMath.calculateDistance(wp, currentR.points[i]);
+        if (d < minD) {
+          minD = d;
+          wpPolyIdx = i;
+        }
+      }
+      return vehiclePolyIdx < wpPolyIdx - 2;
+    });
+    if (remainingWaypoints.length === 0) remainingWaypoints = undefined;
+  }
+
+  const ok = await loadRoute(
+    projected.origin,
+    dest,
+    currentR?.originName,
+    currentR?.destinationName,
+    projected.heading,
+    true, // silent background reroute
+    remainingWaypoints,
+    activeTripTravelMode ?? undefined
+  );
+  if (ok) {
+    clearRecoveryState();
+    return true;
+  }
+  if (
+    (!get(isJourneyActive) && !get(telemetry).isSimulating) ||
+    get(currentRoute) !== currentR
+  ) {
+    return false;
+  }
+  const latestLoc = get(telemetry).currentLocation || origin;
+  const latestNearest = findNearestPointOnRoute(latestLoc, currentR);
+  if (latestNearest.distanceMeters <= 40) {
+    clearRecoveryState();
+    return true;
+  }
+  setRecoveryState({
+    mode: 'off_route_compass',
+    targetPoint: latestNearest.point,
+    targetLabel: 'OFF ROUTE',
+    distanceMeters: Math.round(latestNearest.distanceMeters),
+    approachRoute: null
+  });
+  return false;
+}
+
+export function triggerManualReroute(): void {
+  offRouteManualState.set({ active: false, distMeters: 0 });
+  const currentT = get(telemetry);
+  const currentR = get(currentRoute);
+  if (!currentT.currentLocation || !currentR || currentR.points.length === 0) return;
+  const res = get(spatialResult);
+  pushPwaLog('info', `[Reroute] Manual reroute triggered (${Math.round(res?.crossTrackDistanceMeters ?? 0)}m off-route)`);
+  autoRerouteEngine.reset();
+  void executeRerouteForRoute(
+    currentT.currentLocation,
+    currentR,
+    currentT.heading,
+    currentT.speed ?? undefined,
+    res?.nearestNodeIndex ?? -1
+  );
+}
+
 // Automatic Off-Route Reroute Monitor:
 // Continuously evaluates distance to route when driving or simulating in Route Mode
 spatialResult.subscribe((res) => {
   const config = get(hudConfig);
   if ((!get(isJourneyActive) && !get(telemetry).isSimulating) || config.navigationMode === 'compass') {
+    if (get(offRouteManualState).active) {
+      offRouteManualState.set({ active: false, distMeters: 0 });
+    }
     return;
   }
 
@@ -1935,151 +2484,59 @@ spatialResult.subscribe((res) => {
     return; // Let to_start handoff handle reaching the route start
   }
 
-  if (res && res.isOffRoute) {
+  if (res) {
     const currentT = get(telemetry);
     const currentR = get(currentRoute);
 
-    if (currentT.currentLocation && currentR && currentR.points.length > 0) {
-      if (currentR.source === 'custom') {
-        const provider = config.routingProvider || 'google';
-        const travelMode = activeTripTravelMode ?? config.travelMode ?? 'TWO_WHEELER';
+    let effectiveThreshold: number = NAVIGATION_CONFIG.OFF_ROUTE_THRESHOLD_METERS;
+    if (
+      res.routeBearingDeg !== undefined &&
+      Number.isFinite(res.routeBearingDeg) &&
+      Number.isFinite(currentT.heading) &&
+      (currentT.speed ?? 0) >= NAVIGATION_CONFIG.OFF_ROUTE_FORK_MIN_SPEED_KMH
+    ) {
+      let angleDiff = Math.abs(currentT.heading - res.routeBearingDeg) % 360;
+      if (angleDiff > 180) angleDiff = 360 - angleDiff;
+      if (angleDiff >= NAVIGATION_CONFIG.OFF_ROUTE_HEADING_DIVERGENCE_DEG) {
+        effectiveThreshold = NAVIGATION_CONFIG.OFF_ROUTE_FORK_THRESHOLD_METERS;
+      }
+    }
+
+    const isEffectivelyOffRoute = res.isOffRoute || res.crossTrackDistanceMeters > effectiveThreshold;
+
+    if (isEffectivelyOffRoute) {
+      if (currentT.currentLocation && currentR && currentR.points.length > 0) {
+        if (!get(autoRerouteEnabled)) {
+          const nextDist = Math.round(res.crossTrackDistanceMeters);
+          const prev = get(offRouteManualState);
+          if (!prev.active) {
+            pushPwaLog('info', `[Nav] Off-route (${nextDist}m) — waiting for manual reroute`);
+          }
+          if (!prev.active || prev.distMeters !== nextDist) {
+            offRouteManualState.set({ active: true, distMeters: nextDist });
+          }
+          return;
+        }
+
+        if (get(offRouteManualState).active) {
+          offRouteManualState.set({ active: false, distMeters: 0 });
+        }
 
         autoRerouteEngine.process(
           currentT.currentLocation,
           currentT.heading,
           currentR,
           res.crossTrackDistanceMeters,
-          async (origin, _dest, heading) => {
-            if (get(currentRoute) !== currentR) return false;
-            const projected = projectRerouteOrigin(origin, heading, currentT.speed);
-            const targetNearest = findNearestPointOnRoute(projected.origin, currentR);
-            isRerouting.set(true);
-            try {
-              const rejoinRoute = await routesService.getRoute(
-                projected.origin,
-                targetNearest.point,
-                'My Location',
-                'Rejoin Trail',
-                projected.heading,
-                provider,
-                travelMode
-              );
-              if (
-                (!get(isJourneyActive) && !get(telemetry).isSimulating) ||
-                get(currentRoute) !== currentR
-              ) {
-                return false;
-              }
-              const latestLoc = get(telemetry).currentLocation || origin;
-              const latestNearest = findNearestPointOnRoute(latestLoc, currentR);
-              if (latestNearest.distanceMeters <= 40) {
-                clearRecoveryState();
-                return true;
-              }
-              setRecoveryState({
-                mode: 'gpx_rejoin_road',
-                targetPoint: targetNearest.point,
-                targetLabel: 'REJOIN TRAIL',
-                distanceMeters: Math.round(rejoinRoute.distanceMeters),
-                approachRoute: rejoinRoute
-              });
-              return true;
-            } catch {
-              if (
-                (!get(isJourneyActive) && !get(telemetry).isSimulating) ||
-                get(currentRoute) !== currentR
-              ) {
-                return false;
-              }
-              const latestLoc = get(telemetry).currentLocation || origin;
-              const latestNearest = findNearestPointOnRoute(latestLoc, currentR);
-              if (latestNearest.distanceMeters <= 40) {
-                clearRecoveryState();
-                return true;
-              }
-              setRecoveryState({
-                mode: 'gpx_rejoin_compass',
-                targetPoint: latestNearest.point,
-                targetLabel: 'REJOIN TRAIL',
-                distanceMeters: Math.round(latestNearest.distanceMeters),
-                approachRoute: null
-              });
-              return false;
-            } finally {
-              isRerouting.set(false);
-            }
-          }
+          (origin, _dest, heading) => {
+            pushPwaLog('info', `[Reroute] Auto-reroute triggered (${Math.round(res.crossTrackDistanceMeters)}m off-route)`);
+            return executeRerouteForRoute(origin, currentR, heading, currentT.speed ?? undefined, res.nearestNodeIndex);
+          },
+          { routeBearingDeg: res.routeBearingDeg, speedKmh: currentT.speed ?? 0 }
         );
-        return;
       }
-
-      autoRerouteEngine.process(
-        currentT.currentLocation,
-        currentT.heading,
-        currentR,
-        res.crossTrackDistanceMeters,
-        async (origin, dest, heading) => {
-          const projected = projectRerouteOrigin(origin, heading, currentT.speed, dest);
-          // Filter remaining waypoints that have not yet been passed by vehicle
-          let remainingWaypoints: LatLng[] | undefined = undefined;
-          if (currentR.waypoints && currentR.waypoints.length > 0 && currentR.points.length > 0) {
-            const vehiclePolyIdx =
-              projected.origin !== origin
-                ? findNearestPointOnRoute(projected.origin, currentR).index
-                : res.nearestNodeIndex >= 0
-                  ? res.nearestNodeIndex
-                  : findNearestPointOnRoute(origin, currentR).index;
-            remainingWaypoints = currentR.waypoints.filter((wp) => {
-              let minD = Infinity;
-              let wpPolyIdx = 0;
-              for (let i = 0; i < currentR.points.length; i++) {
-                const d = GeoMath.calculateDistance(wp, currentR.points[i]);
-                if (d < minD) {
-                  minD = d;
-                  wpPolyIdx = i;
-                }
-              }
-              return vehiclePolyIdx < wpPolyIdx - 2;
-            });
-            if (remainingWaypoints.length === 0) remainingWaypoints = undefined;
-          }
-
-          const ok = await loadRoute(
-            projected.origin,
-            dest,
-            currentR?.originName,
-            currentR?.destinationName,
-            projected.heading,
-            true, // silent background reroute
-            remainingWaypoints,
-            activeTripTravelMode ?? undefined
-          );
-          if (ok) {
-            clearRecoveryState();
-            return true;
-          }
-          if (
-            (!get(isJourneyActive) && !get(telemetry).isSimulating) ||
-            get(currentRoute) !== currentR
-          ) {
-            return false;
-          }
-          const latestLoc = get(telemetry).currentLocation || origin;
-          const latestNearest = findNearestPointOnRoute(latestLoc, currentR);
-          if (latestNearest.distanceMeters <= 40) {
-            clearRecoveryState();
-            return true;
-          }
-          setRecoveryState({
-            mode: 'off_route_compass',
-            targetPoint: latestNearest.point,
-            targetLabel: 'OFF ROUTE',
-            distanceMeters: Math.round(latestNearest.distanceMeters),
-            approachRoute: null
-          });
-          return false;
-        }
-      );
+    } else if (res.crossTrackDistanceMeters <= 30 && get(offRouteManualState).active) {
+      offRouteManualState.set({ active: false, distMeters: 0 });
+      pushPwaLog('info', '[Nav] Back on-route');
     }
   }
 });
@@ -2122,11 +2579,14 @@ if (typeof window !== 'undefined') {
       stepLookAhead(true, param1, param2);
     } else if (signal === 0x06) { // LOOK_AHEAD_BACK: 1:1 Proportional Pan Back
       stepLookAhead(false, param1, param2);
-    } else if (signal === 0x08) { // CYCLE_THEME: Cycle 5 optical color themes
-      const themes: ('white' | 'cyan' | 'amber' | 'emerald' | 'monochrome')[] = [
-        'white', 'cyan', 'amber', 'emerald', 'monochrome'
+    } else if (signal === 0x08) { // CYCLE_THEME: Sync exact board theme (param1=1..6) or cycle 6 optical themes
+      const themes: HudColorTheme[] = [
+        'white', 'cyan', 'amber', 'emerald', 'monochrome', 'gta6_pink'
       ];
       updateFromHardware((c) => {
+        if (param1 >= 1 && param1 <= themes.length) {
+          return { ...c, colorTheme: themes[param1 - 1] };
+        }
         const currentIdx = themes.indexOf(c.colorTheme || 'white');
         const nextTheme = themes[(currentIdx + 1) % themes.length];
         return { ...c, colorTheme: nextTheme };
@@ -2141,8 +2601,17 @@ if (typeof window !== 'undefined') {
           return { ...c, brightness: next };
         });
       }
+    } else if (signal === KilasSignal.TOGGLE_REC) { // TOGGLE_REC (0x0A): Toggle manual GPX ride recording
+      toggleGpxRecording();
     } else if (signal === 0x0D) { // DISCONNECT: Intentional hardware disconnect (no auto-reconnect)
       bleService.disconnect().catch(() => {});
+    } else if (signal === KilasSignal.SET_ZOOM) { // SET_ZOOM (0x0E): Board->PWA zoom sync (param1 = scale_px_per_100m)
+      if (param1 >= 50 && param1 <= 1000) {
+        const nextScale = Math.round(param1) / 100;
+        updateFromHardware((c) => ({ ...c, scaleFactor: nextScale, autoZoom: false }));
+      }
+    } else if (signal === KilasSignal.REROUTE_REQ) { // REROUTE_REQ (0x10): Board->PWA request immediate reroute
+      triggerManualReroute();
     }
   });
 
@@ -2168,4 +2637,187 @@ if (typeof window !== 'undefined') {
       }).catch(() => {});
     }
   }, 1500);
+
+  // Live BLE 0xFF 0x08 Map Pose streaming, .akr Route Sync & Automatic Flat Map 0.005° Standby / Route-Corridor Sync
+  function maybeTriggerAutoMapSync(): void {
+    const cfg = get(hudConfig);
+    if (cfg.mapEngineMode !== 'flat_map') return;
+
+    const t = get(telemetry);
+    const route = get(currentRoute);
+    const ble = get(bleService.metrics);
+    const storeState = get(bleService.mapStoreState);
+    const uploadToKilas = ble.status === 'connected' && storeState.ready;
+
+    if (route && route.points.length >= 2) {
+      kilasMapSyncService.syncRouteCorridor(route.points, uploadToKilas).catch(() => {});
+    } else if (t.currentLocation) {
+      kilasMapSyncService.syncStandbyPosition(t.currentLocation, uploadToKilas).catch(() => {});
+    }
+  }
+
+  let lastPoseCfgKey = '';
+  let lastRouteSyncNavMode = '';
+  let autoSyncHudInit = false;
+  let wasFlatMapMode = false;
+
+  hudConfig.subscribe(($cfg) => {
+    const poseCfgKey = `${$cfg.mapEngineMode || 'minimal'}_${$cfg.scaleFactor ?? 2.0}_${Boolean($cfg.autoZoom)}`;
+    if (poseCfgKey !== lastPoseCfgKey) {
+      const hadPrev = lastPoseCfgKey !== '';
+      lastPoseCfgKey = poseCfgKey;
+      if (hadPrev) {
+        maybeSendMapPose(true);
+      }
+    }
+
+    const navMode = $cfg.navigationMode || 'route';
+    if (navMode !== lastRouteSyncNavMode) {
+      const hadPrevNav = lastRouteSyncNavMode !== '';
+      lastRouteSyncNavMode = navMode;
+      if (hadPrevNav) {
+        syncActiveRouteToKilas();
+        if (navMode === 'route') {
+          maybeSendMapPose(true);
+          maybeTriggerAutoMapSync();
+        }
+      }
+    }
+
+    const isFlatMap = $cfg.mapEngineMode === 'flat_map';
+    if (!autoSyncHudInit) {
+      autoSyncHudInit = true;
+      wasFlatMapMode = isFlatMap;
+      if (isFlatMap) {
+        queueMicrotask(() => maybeTriggerAutoMapSync());
+      }
+    } else {
+      if (isFlatMap && !wasFlatMapMode) {
+        maybeTriggerAutoMapSync();
+      }
+      wasFlatMapMode = isFlatMap;
+    }
+  });
+
+  let autoSyncRouteInit = false;
+  currentRoute.subscribe(() => {
+    if (!autoSyncRouteInit) {
+      autoSyncRouteInit = true;
+      return;
+    }
+    syncActiveRouteToKilas();
+    maybeTriggerAutoMapSync();
+  });
+
+  recoveryRouteState.subscribe(() => {
+    syncActiveRouteToKilas();
+  });
+
+  isJourneyActive.subscribe(() => {
+    syncActiveRouteToKilas();
+  });
+
+  breadcrumbs.subscribe(() => {
+    if (get(hudConfig).navigationMode === 'compass') {
+      syncActiveRouteToKilas();
+    }
+  });
+
+  let wasLookAheadActive = false;
+  lookAheadOffset.subscribe(($la) => {
+    if ($la > 0 || wasLookAheadActive) {
+      wasLookAheadActive = $la > 0;
+      maybeSendMapPose(false);
+    }
+  });
+
+  let lastSyncCellKey: string | null = null;
+  let wasSimulatingForRouteSync = false;
+  telemetry.subscribe(($t) => {
+    if ($t.isSimulating !== wasSimulatingForRouteSync) {
+      wasSimulatingForRouteSync = $t.isSimulating;
+      syncActiveRouteToKilas();
+    }
+    maybeSendMapPose(false);
+    if ($t.currentLocation) {
+      const cell = latLngToTile($t.currentLocation.lat, $t.currentLocation.lng);
+      const cellKey = `${cell.tx},${cell.ty}`;
+      if (cellKey !== lastSyncCellKey) {
+        lastSyncCellKey = cellKey;
+        maybeTriggerAutoMapSync();
+      }
+    }
+  });
+
+  let wasMapStoreReady = false;
+  bleService.mapStoreState.subscribe(($storeState) => {
+    if ($storeState.ready && !wasMapStoreReady) {
+      kilasMapSyncService.resetSyncMemory();
+      maybeTriggerAutoMapSync();
+    }
+    wasMapStoreReady = $storeState.ready;
+  });
+
+  let initialAutoRerouteSyncSkipped = false;
+  autoRerouteEnabled.subscribe((enabled) => {
+    try {
+      window.localStorage.setItem(AUTO_REROUTE_STORAGE_KEY, String(enabled));
+    } catch {
+      // ignore storage errors
+    }
+    if (!initialAutoRerouteSyncSkipped) {
+      initialAutoRerouteSyncSkipped = true;
+      return;
+    }
+    if (get(bleService.metrics).status === 'connected') {
+      bleService.sendAutoReroute(enabled).catch(() => {});
+    }
+  });
+
+  let wasPoseBleConnected = false;
+  bleService.metrics.subscribe(($m) => {
+    const isNowConnected = $m.status === 'connected';
+    if (isNowConnected && !wasPoseBleConnected) {
+      pushPwaLog('info', `[BLE] Connected (${$m.device?.name || 'Kilas'})`);
+      maybeSendMapPose(true);
+      bleService.sendAutoReroute(get(autoRerouteEnabled)).catch(() => {});
+    } else if (!isNowConnected && wasPoseBleConnected) {
+      pushPwaLog('info', '[BLE] Disconnected');
+      kilasMapSyncService.resetSyncMemory();
+    }
+    wasPoseBleConnected = isNowConnected;
+  });
 }
+
+function isSameRoutePoints(a: LatLng[], b: LatLng[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length || a.length < 2) return false;
+  const last = a.length - 1;
+  return (
+    Math.abs(a[0].lat - b[0].lat) < 1e-6 &&
+    Math.abs(a[0].lng - b[0].lng) < 1e-6 &&
+    Math.abs(a[last].lat - b[last].lat) < 1e-6 &&
+    Math.abs(a[last].lng - b[last].lng) < 1e-6
+  );
+}
+
+function hasSameElevations(a: RoadElevation[] | undefined, b: RoadElevation[]): boolean {
+  if (!a || a.length !== b.length) return false;
+  for (let i = 0; i < b.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+kilasMapSyncService.setRouteElevationHandler((pts, elevs) => {
+  const cur = get(currentRoute);
+  if (!cur || !isSameRoutePoints(cur.points, pts)) return;
+  if (elevs.length !== cur.points.length - 1) return;
+  if (hasSameElevations(cur.segmentElevations, elevs)) return;
+
+  const prevKey = lastSyncedRouteKey;
+  currentRoute.set({ ...cur, segmentElevations: elevs });
+  if (lastSyncedRouteKey === prevKey) {
+    syncActiveRouteToKilas(true);
+  }
+});

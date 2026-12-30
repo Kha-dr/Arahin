@@ -596,7 +596,8 @@ export class OfflineMapPackService {
   async downloadAreaMapTiles(
     bbox: [number, number, number, number],
     minZoom = 11,
-    maxZoom = 15
+    maxZoom = 15,
+    forceRefresh = false
   ): Promise<number> {
     if (typeof caches === 'undefined' || typeof fetch === 'undefined') {
       return 0;
@@ -642,12 +643,21 @@ export class OfflineMapPackService {
         const url = `https://tile.openstreetmap.org/${z}/${x}/${y}.png`;
         try {
           const existing = await cache.match(url);
-          if (existing) {
+          if (!forceRefresh && existing) {
             cachedCount++;
           } else {
-            const response = await fetch(url);
-            if (response.ok) {
-              await cache.put(url, response);
+            let refreshed = false;
+            try {
+              const response = await fetch(url);
+              if (response.ok) {
+                await cache.put(url, response);
+                cachedCount++;
+                refreshed = true;
+              }
+            } catch {
+              // Fall back to existing cached response if fetch fails/offline
+            }
+            if (!refreshed && existing) {
               cachedCount++;
             }
           }
@@ -678,6 +688,34 @@ export class OfflineMapPackService {
     return cachedCount;
   }
 
+  private async fetchOverpassRoadJson(
+    bbox: [number, number, number, number]
+  ): Promise<unknown> {
+    const [s, w, n, e] = bbox;
+    const query = `[out:json][timeout:25];(way["highway"~"motorway|trunk|primary|secondary|tertiary|unclassified|residential|service|track|path"](${s},${w},${n},${e}););(._;>;);out body;`;
+    let lastFetchError: Error | null = null;
+
+    for (const endpoint of OVERPASS_ENDPOINTS) {
+      try {
+        const response = await fetch(endpoint, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8'
+          },
+          body: `data=${encodeURIComponent(query)}`
+        });
+        if (!response.ok) {
+          throw new Error(`Overpass HTTP ${response.status}`);
+        }
+        return await response.json();
+      } catch (err) {
+        lastFetchError = err instanceof Error ? err : new Error(String(err));
+      }
+    }
+
+    throw lastFetchError ?? new Error('All Overpass API endpoints failed');
+  }
+
   async downloadAreaRoadGraph(
     center: LatLng,
     radiusKm: number,
@@ -688,7 +726,6 @@ export class OfflineMapPackService {
     const fileName = `${id}.json`;
     const packName = name.trim() || 'Offline Road Graph';
     const bbox = computeBbox(center, radiusKm);
-    const [s, w, n, e] = bbox;
 
     this.updateState({
       isDownloading: true,
@@ -697,34 +734,8 @@ export class OfflineMapPackService {
       lastError: null
     });
 
-    const query = `[out:json][timeout:25];(way["highway"~"motorway|trunk|primary|secondary|tertiary|unclassified|residential|service|track|path"](${s},${w},${n},${e}););(._;>;);out body;`;
-
     try {
-      let overpassJson: unknown = null;
-      let lastFetchError: Error | null = null;
-
-      for (const endpoint of OVERPASS_ENDPOINTS) {
-        try {
-          const response = await fetch(endpoint, {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8'
-            },
-            body: `data=${encodeURIComponent(query)}`
-          });
-          if (!response.ok) {
-            throw new Error(`Overpass HTTP ${response.status}`);
-          }
-          overpassJson = await response.json();
-          break;
-        } catch (err) {
-          lastFetchError = err instanceof Error ? err : new Error(String(err));
-        }
-      }
-
-      if (!overpassJson) {
-        throw lastFetchError ?? new Error('All Overpass API endpoints failed');
-      }
+      const overpassJson = await this.fetchOverpassRoadJson(bbox);
 
       this.updateState({
         downloadProgress: 65,
@@ -759,6 +770,67 @@ export class OfflineMapPackService {
       return meta;
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Failed to download road graph';
+      this.updateState({
+        isDownloading: false,
+        downloadProgress: 0,
+        downloadLabel: '',
+        lastError: message
+      });
+      throw err;
+    }
+  }
+
+  async refreshRoadGraphPack(id: string): Promise<RoadGraphPackMeta> {
+    const existing = this.currentState.graphPacks.find((g) => g.id === id);
+    if (!existing) {
+      throw new Error('Offline road graph pack not found');
+    }
+
+    const bbox = existing.bounds;
+
+    this.updateState({
+      isDownloading: true,
+      downloadProgress: 10,
+      downloadLabel: `Fetching roads for ${existing.name}...`,
+      lastError: null
+    });
+
+    try {
+      const overpassJson = await this.fetchOverpassRoadJson(bbox);
+
+      this.updateState({
+        downloadProgress: 65,
+        downloadLabel: `Compiling road graph for ${existing.name}...`
+      });
+
+      const { buildGraphFromOverpassJson } = await import('../engine/OfflineGraphRouter');
+      const graph = buildGraphFromOverpassJson(overpassJson, existing.id, existing.name);
+
+      this.updateState({
+        downloadProgress: 85,
+        downloadLabel: `Saving ${existing.name} to offline storage...`
+      });
+
+      const meta = await this.saveRoadGraphToOpfs(graph, existing.fileName);
+
+      if ((existing.cachedTilesCount ?? 0) > 0) {
+        const cachedTilesCount = await this.downloadAreaMapTiles(bbox, 11, 15, true);
+        meta.cachedTilesCount = cachedTilesCount;
+        const graphPacks = this.currentState.graphPacks.map((g) =>
+          g.id === meta.id ? { ...g, cachedTilesCount } : g
+        );
+        this.updateState({ graphPacks });
+      }
+
+      this.updateState({
+        isDownloading: false,
+        downloadProgress: 100,
+        downloadLabel: ''
+      });
+      this.persistIndex();
+      return meta;
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Failed to refresh road graph';
       this.updateState({
         isDownloading: false,
         downloadProgress: 0,
@@ -874,7 +946,10 @@ export class OfflineMapPackService {
     };
 
     this.cacheGraph(graph.id, graph);
-    const graphPacks = [...this.currentState.graphPacks, meta];
+    const exists = this.currentState.graphPacks.some((g) => g.id === meta.id);
+    const graphPacks = exists
+      ? this.currentState.graphPacks.map((g) => (g.id === meta.id ? meta : g))
+      : [...this.currentState.graphPacks, meta];
     this.updateState({ graphPacks });
     this.persistIndex();
     return meta;

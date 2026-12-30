@@ -1,12 +1,13 @@
 <script lang="ts">
   import {
-    spatialResult,
-    bleVectorPacket,
     bleTbtPacket,
     bleTbtDelta,
     bleIntersectionPacket,
     bleCombinedFrame,
     activeTbtGuidance,
+    currentRoute,
+    isJourneyActive,
+    breadcrumbs,
     hudConfig,
     BlePacketProtocol
   } from '../stores/spatialStore';
@@ -103,38 +104,12 @@
     parsedValue: string;
   }
 
-  // 1. Live Vector Rows (locked 4-bit relative delta compression)
-  $: liveVectorRows = ((): LiveByteRow[] => {
-    const bytes = $bleVectorPacket;
-    if (!bytes || bytes.length === 0) return [];
-    const rows: LiveByteRow[] = [];
+  $: activeAkrPointCount =
+    $hudConfig.navigationMode === 'compass'
+      ? Math.min(60, $breadcrumbs.length)
+      : $currentRoute?.points.length ?? 0;
 
-    if (bytes.length >= 2) {
-      rows.push({
-        offset: '[0, 1]',
-        field: 'Anchor Origin (X0, Y0)',
-        rawHex: `0x${bytes[0].toString(16).padStart(2, '0').toUpperCase()} 0x${bytes[1].toString(16).padStart(2, '0').toUpperCase()}`,
-        parsedValue: `(${bytes[0]}, ${bytes[1]}) Screen Anchor`
-      });
-
-      let curX = bytes[0];
-      let curY = bytes[1];
-      for (let i = 2; i < bytes.length; i++) {
-        const byteVal = bytes[i];
-        const dx = ((byteVal >> 4) & 0x0F) - 8;
-        const dy = (byteVal & 0x0F) - 8;
-        curX = Math.min(255, Math.max(0, curX + dx));
-        curY = Math.min(255, Math.max(0, curY + dy));
-        rows.push({
-          offset: `[${i}]`,
-          field: `Δ Node ${i - 1}`,
-          rawHex: `0x${byteVal.toString(16).padStart(2, '0').toUpperCase()}`,
-          parsedValue: `Δ(${dx >= 0 ? '+' : ''}${dx}, ${dy >= 0 ? '+' : ''}${dy}) ➔ (${curX}, ${curY})`
-        });
-      }
-    }
-    return rows;
-  })();
+  $: estimatedAkrBytes = activeAkrPointCount >= 2 ? 16 + (activeAkrPointCount - 1) * 4 : 0;
 
   // 2. Live Intersection Rows
   $: liveIntersectionRows = ((): LiveByteRow[] => {
@@ -291,33 +266,27 @@
     return rows;
   })();
 
-  // 4. Live Unified Frame Header Rows
+  // 4. Live Unified Frame Header Rows (2-byte header: [LenB, LenC])
   $: liveUnifiedRows = ((): LiveByteRow[] => {
     const frame = $bleCombinedFrame;
-    if (!frame || frame.length < 3) return [];
+    if (!frame || frame.length < 2) return [];
     return [
       {
         offset: '[0]',
-        field: 'Length Section A (Road Vector)',
+        field: 'Length Section B (Intersections)',
         rawHex: `0x${frame[0].toString(16).padStart(2, '0').toUpperCase()}`,
         parsedValue: `${frame[0]} Bytes`
       },
       {
         offset: '[1]',
-        field: 'Length Section B (Intersections)',
+        field: 'Length Section C (TBT Delta)',
         rawHex: `0x${frame[1].toString(16).padStart(2, '0').toUpperCase()}`,
         parsedValue: `${frame[1]} Bytes`
       },
       {
-        offset: '[2]',
-        field: 'Length Section C (TBT Delta)',
-        rawHex: `0x${frame[2].toString(16).padStart(2, '0').toUpperCase()}`,
-        parsedValue: `${frame[2]} Bytes`
-      },
-      {
-        offset: `[3..${frame.length - 1}]`,
+        offset: frame.length > 2 ? `[2..${frame.length - 1}]` : '—',
         field: 'Unified Sliced Payload',
-        rawHex: `${frame.length - 3} Bytes`,
+        rawHex: `${Math.max(0, frame.length - 2)} Bytes`,
         parsedValue: `Total Envelope: ${frame.length} Bytes`
       }
     ];
@@ -330,8 +299,8 @@
       <span class="material-symbols-outlined inspector-icon">bluetooth</span>
       <span class="m3-card-title">HUD BLE Binary Stream Inspector</span>
       <span class="byte-badge">{totalBytes} B</span>
-      <span class="mode-pill">1x Unified Frame</span>
-      <span class="ultra-pill">⚡ DELTA & SIMPLIFIED PATH</span>
+      <span class="mode-pill">2-Sec Combined Frame</span>
+      <span class="ultra-pill">⚡ .AKR ROUTE + 15B POSE</span>
     </div>
 
     <div class="header-actions">
@@ -378,32 +347,36 @@
 
   {#if isExpanded}
     <div class="inspector-body">
-      <!-- 1. Live Vector Road Stream -->
+      <!-- 1. .akr Synced Route + 15B Pose Architecture Summary -->
       <div class="stream-section">
         <div class="section-title-row">
           <div class="sec-left">
-            <span class="material-symbols-outlined sec-icon">polyline</span>
-            <span class="section-label">1. ACTIVE ROAD VECTOR (`bleVectorPacket`)</span>
+            <span class="material-symbols-outlined sec-icon">route</span>
+            <span class="section-label">1. .AKR ROUTE SYNC + 15B LIVE POSE</span>
           </div>
           <span class="section-badge">
-            {$bleVectorPacket.length} Bytes (50% Nibble Compressed)
+            {activeAkrPointCount >= 2 ? `${activeAkrPointCount} pts (~${estimatedAkrBytes}B .akr) + 15B Pose` : 'Standby (15B Pose)'}
           </span>
         </div>
-        {#if $bleVectorPacket.length === 0}
-          <div class="empty-state">No route nodes inside current HUD viewport.</div>
-        {:else}
-          <div class="code-surface">
-            {#if viewMode === 'hex'}
-              <code>{toHexString($bleVectorPacket)}</code>
-            {:else}
-              <code>{toDecString($bleVectorPacket)}</code>
-            {/if}
+        <div class="arch-summary-card">
+          <div class="arch-row">
+            <span class="arch-tag">MAP_SYNC (0x10..0x14)</span>
+            <span class="arch-desc">
+              Full polyline synced once per route/mode change as <code>.akr</code> v1 (<code>16B header + 4B/vertex</code>) into board RAM; 0B road vector in <code>COMBINED_CHAR</code>.
+            </span>
           </div>
-          <div class="tbt-meta">
-            <span>Format: <code>[X0, Y0 (2B), (ΔX1:ΔY1 (1B)), (ΔX2:ΔY2 (1B))...]</code></span>
-            <span class="efficiency-badge">⚡ 50% vector bytes saved</span>
+          <div class="arch-row">
+            <span class="arch-tag pose-tag">CONTROL (0xFF 0x08)</span>
+            <span class="arch-desc">
+              15B pose <code>[0xFF, 0x08, latE7, lngE7, heading10, scale100, flags]</code> streams in both <code>minimal</code> and <code>flat_map</code> for local 3D/2D projection.
+            </span>
           </div>
-        {/if}
+        </div>
+        <div class="tbt-meta">
+          <span>Journey: <code>{$isJourneyActive ? 'ACTIVE' : 'STANDBY'}</code></span>
+          <span>Nav: <code>{$hudConfig.navigationMode === 'compass' ? 'Compass Trail' : 'Route'}</code></span>
+          <span>Engine: <code>{$hudConfig.mapEngineMode || 'minimal'}</code></span>
+        </div>
       </div>
 
       <!-- 2. Live Real Road Intersections Stream -->
@@ -504,8 +477,8 @@
           {/if}
         </div>
         <div class="tbt-meta">
-          <span>Header: <code>LenA={$bleCombinedFrame[0]}B, LenB={$bleCombinedFrame[1]}B, LenC={$bleCombinedFrame[2]}B</code></span>
-          <span>Payload: <code>{$bleCombinedFrame.length - 3}B</code></span>
+          <span>Header: <code>LenB={$bleCombinedFrame[0] ?? 0}B, LenC={$bleCombinedFrame[1] ?? 0}B</code></span>
+          <span>Payload: <code>{Math.max(0, $bleCombinedFrame.length - 2)}B</code></span>
         </div>
       </div>
 
@@ -514,15 +487,15 @@
         <div class="schema-container">
           <div class="schema-header">
             <span class="material-symbols-outlined schema-icon">table_chart</span>
-            <span class="schema-title">PAYLOAD STRUCTURE & DELTA COMPRESSION PROTOCOL</span>
+            <span class="schema-title">2-SECTION COMBINED FRAME & DELTA PROTOCOL</span>
           </div>
 
           <!-- Visual Frame Diagram -->
           <div class="packet-diagram">
             <div class="diagram-bar">
-              <div class="diagram-chunk chunk-vector" style="flex: 2;">
-                <span class="chunk-title">SECTION A: MAIN ROAD</span>
-                <span class="chunk-bytes">[X0, Y0, ΔX1:ΔY1 ...]</span>
+              <div class="diagram-chunk chunk-header" style="flex: 1;">
+                <span class="chunk-title">HEADER (2B)</span>
+                <span class="chunk-bytes">[LenB, LenC]</span>
               </div>
               <div class="diagram-chunk chunk-inter" style="flex: 2;">
                 <span class="chunk-title">SECTION B: INTERSECTIONS</span>
@@ -533,37 +506,6 @@
                 <span class="chunk-bytes">[FLAGS | DIST (2B/3B) OR + LANES + ROAD]</span>
               </div>
             </div>
-          </div>
-
-          <!-- Section A Table (Live Real-Time Data) -->
-          <div class="table-group">
-            <div class="group-caption">Section A: Active Road Polyline (`bleVectorPacket` — {liveVectorRows.length} nodes)</div>
-            <table class="layout-table">
-              <thead>
-                <tr>
-                  <th style="width: 15%;">Byte Offset</th>
-                  <th style="width: 28%;">Field</th>
-                  <th style="width: 22%;">Raw Hex</th>
-                  <th style="width: 35%;">Live Parsed Value</th>
-                </tr>
-              </thead>
-              <tbody>
-                {#if liveVectorRows.length === 0}
-                  <tr>
-                    <td colspan="4" class="muted-td">No active route nodes in current HUD viewport.</td>
-                  </tr>
-                {:else}
-                  {#each liveVectorRows as row}
-                    <tr>
-                      <td><code>{row.offset}</code></td>
-                      <td><b>{row.field}</b></td>
-                      <td><code>{row.rawHex}</code></td>
-                      <td>{row.parsedValue}</td>
-                    </tr>
-                  {/each}
-                {/if}
-              </tbody>
-            </table>
           </div>
 
           <!-- Section B Table (Live Real-Time Data) -->
@@ -656,10 +598,10 @@
       {/if}
 
       <div class="legend-row">
-        <span>Vector: <code>[X0, Y0, ΔX:ΔY (1B/pt)]</code></span>
+        <span>Route+Pose: <code>.akr (MAP_SYNC) + 15B Pose (0xFF 0x08)</code></span>
         <span>Intersections: <code>[X_st, Y_st, X_en, Y_en]</code></span>
         <span>TBT Delta: <code>[FLAGS, DIST] (2B)</code></span>
-        <span>Mode: <code>1x Unified Frame</code></span>
+        <span>Frame: <code>[LenB, LenC, SecB, SecC]</code></span>
       </div>
     </div>
   {/if}
@@ -912,7 +854,7 @@
   .section-badge {
     font-family: var(--md-sys-typescale-font-mono);
     font-size: 9px;
-    color: var(--hud-telemetry-blue, #38bdf8);
+    color: var(--md-sys-color-primary);
     font-weight: 600;
   }
 
@@ -1039,10 +981,51 @@
     text-align: center;
   }
 
-  .chunk-vector {
-    background: rgba(56, 189, 248, 0.15);
-    border: 1px solid rgba(56, 189, 248, 0.4);
-    color: #38bdf8;
+  .arch-summary-card {
+    background: var(--md-sys-color-surface-container-lowest);
+    border: 1px solid var(--md-sys-color-outline-variant);
+    border-radius: var(--md-shape-corner-medium);
+    padding: 8px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .arch-row {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .arch-tag {
+    font-family: var(--md-sys-typescale-font-mono);
+    font-size: 9px;
+    font-weight: 700;
+    padding: 2px 6px;
+    border-radius: 4px;
+    background: color-mix(in srgb, var(--md-sys-color-primary) 15%, transparent);
+    color: var(--md-sys-color-primary);
+    border: 1px solid color-mix(in srgb, var(--md-sys-color-primary) 35%, transparent);
+    white-space: nowrap;
+  }
+
+  .pose-tag {
+    background: rgba(0, 230, 118, 0.15);
+    color: #00e676;
+    border-color: rgba(0, 230, 118, 0.35);
+  }
+
+  .arch-desc {
+    font-size: 11px;
+    color: var(--md-sys-color-on-surface-variant);
+    line-height: 1.4;
+  }
+
+  .chunk-header {
+    background: color-mix(in srgb, var(--md-sys-color-primary) 15%, transparent);
+    border: 1px solid color-mix(in srgb, var(--md-sys-color-primary) 40%, transparent);
+    color: var(--md-sys-color-primary);
   }
 
   .chunk-inter {

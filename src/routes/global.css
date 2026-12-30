@@ -1,23 +1,23 @@
 :root {
   /* ==========================================================================
-     Google Material 3 (Material You) Design System
-     Accent: Google Blue (#1a73e8 / #8ab4f8)
+     Unified Arahin Design System (Material 3 Tokens)
+     Default Accent: Unified Blue (#7eb6ff dark / #1d63dc light)
      Theme: Dark Mode (Default)
      ========================================================================== */
-  --md-sys-color-primary: #8ab4f8;
-  --md-sys-color-on-primary: #041e49;
-  --md-sys-color-primary-container: #0842a0;
-  --md-sys-color-on-primary-container: #d3e3fd;
+  --md-sys-color-primary: #7eb6ff;
+  --md-sys-color-on-primary: #061e3d;
+  --md-sys-color-primary-container: #18365c;
+  --md-sys-color-on-primary-container: #dbeafe;
 
-  --md-sys-color-secondary: #c2e7ff;
-  --md-sys-color-on-secondary: #003355;
-  --md-sys-color-secondary-container: #1b3d5a;
-  --md-sys-color-on-secondary-container: #d3e3fd;
+  --md-sys-color-secondary: #a8ceff;
+  --md-sys-color-on-secondary: #0a2545;
+  --md-sys-color-secondary-container: #1b2f4a;
+  --md-sys-color-on-secondary-container: #dbeafe;
 
-  --md-sys-color-tertiary: #a8c7fa;
-  --md-sys-color-on-tertiary: #062e6f;
-  --md-sys-color-tertiary-container: #1b438f;
-  --md-sys-color-on-tertiary-container: #d3e3fd;
+  --md-sys-color-tertiary: #7eb6ff;
+  --md-sys-color-on-tertiary: #061e3d;
+  --md-sys-color-tertiary-container: #18365c;
+  --md-sys-color-on-tertiary-container: #dbeafe;
 
   --md-sys-color-error: #f28b82;
   --md-sys-color-on-error: #601410;
@@ -42,13 +42,21 @@
   /* HUD Specific Display Tokens */
   --hud-vector-white: #ffffff;
   --hud-vector-casing: #475569;
-  --hud-compass-blue: #8ab4f8;
+  --hud-compass-blue: #7eb6ff;
   --hud-telemetry-amber: #fdd663;
+
+  /* Floating Card Surface Tokens (Dark) */
+  --surface-float: rgba(24, 25, 28, 0.90);
+  --surface-float-strong: rgba(24, 25, 28, 0.95);
+  --surface-float-border: rgba(255, 255, 255, 0.12);
+  --surface-float-subtle: rgba(255, 255, 255, 0.08);
+  --surface-float-subtle-hover: rgba(255, 255, 255, 0.14);
 
   /* Material 3 Typography */
   --md-sys-typescale-font-brand: 'Google Sans', 'Roboto', -apple-system, BlinkMacSystemFont, sans-serif;
   --md-sys-typescale-font-plain: 'Roboto', -apple-system, BlinkMacSystemFont, sans-serif;
   --md-sys-typescale-font-mono: 'Roboto Mono', 'SFMono-Regular', Consolas, monospace;
+  --hud-font-display: 'Barlow Condensed', 'Roboto Condensed', sans-serif;
 
   /* Material 3 Shape Tokens */
   --md-shape-corner-extra-small: 4px;
@@ -69,20 +77,20 @@
    Light Theme Tokens (Clean Google Material 3 Light)
    ========================================================================== */
 :root[data-theme="light"], body.theme-light {
-  --md-sys-color-primary: #0b57d0;
+  --md-sys-color-primary: #1d63dc;
   --md-sys-color-on-primary: #ffffff;
-  --md-sys-color-primary-container: #d3e3fd;
-  --md-sys-color-on-primary-container: #041e49;
+  --md-sys-color-primary-container: #dbeafe;
+  --md-sys-color-on-primary-container: #0c2b66;
 
-  --md-sys-color-secondary: #004a77;
+  --md-sys-color-secondary: #2b5cb8;
   --md-sys-color-on-secondary: #ffffff;
-  --md-sys-color-secondary-container: #c2e7ff;
-  --md-sys-color-on-secondary-container: #001d32;
+  --md-sys-color-secondary-container: #e8f1fe;
+  --md-sys-color-on-secondary-container: #102a5c;
 
-  --md-sys-color-tertiary: #0b57d0;
+  --md-sys-color-tertiary: #1d63dc;
   --md-sys-color-on-tertiary: #ffffff;
-  --md-sys-color-tertiary-container: #d3e3fd;
-  --md-sys-color-on-tertiary-container: #041e49;
+  --md-sys-color-tertiary-container: #dbeafe;
+  --md-sys-color-on-tertiary-container: #0c2b66;
 
   --md-sys-color-error: #b3261e;
   --md-sys-color-on-error: #ffffff;
@@ -106,13 +114,124 @@
 
   --hud-vector-white: #ffffff;
   --hud-vector-casing: #94a3b8;
-  --hud-compass-blue: #0b57d0;
+  --hud-compass-blue: #1d63dc;
   --hud-telemetry-amber: #e37400;
+
+  /* Floating Card Surface Tokens (Light) */
+  --surface-float: rgba(255, 255, 255, 0.92);
+  --surface-float-strong: rgba(255, 255, 255, 0.96);
+  --surface-float-border: rgba(0, 0, 0, 0.12);
+  --surface-float-subtle: rgba(0, 0, 0, 0.06);
+  --surface-float-subtle-hover: rgba(0, 0, 0, 0.10);
 
   --md-elevation-1: 0px 1px 3px 1px rgba(0, 0, 0, 0.08), 0px 1px 2px 0px rgba(0, 0, 0, 0.06);
   --md-elevation-2: 0px 2px 6px 2px rgba(0, 0, 0, 0.08), 0px 1px 2px 0px rgba(0, 0, 0, 0.06);
   --md-elevation-3: 0px 4px 8px 3px rgba(0, 0, 0, 0.08), 0px 1px 3px 0px rgba(0, 0, 0, 0.06);
   --md-elevation-4: 0px 6px 10px 4px rgba(0, 0, 0, 0.08), 0px 2px 3px 0px rgba(0, 0, 0, 0.06);
+}
+
+/* ==========================================================================
+   Unified App + HUD Accent Palettes
+   Default ('white') inherits Google Blue from :root / :root[data-theme="light"]
+   ========================================================================== */
+:root[data-accent="cyan"] {
+  --md-sys-color-primary: #22d3ee;
+  --md-sys-color-on-primary: #042f38;
+  --md-sys-color-primary-container: #0c4a5e;
+  --md-sys-color-on-primary-container: #cffafe;
+  --md-sys-color-secondary: #67e8f9;
+  --md-sys-color-secondary-container: #113c4a;
+  --md-sys-color-on-secondary-container: #cffafe;
+}
+
+:root[data-theme="light"][data-accent="cyan"] {
+  --md-sys-color-primary: #0e7490;
+  --md-sys-color-on-primary: #ffffff;
+  --md-sys-color-primary-container: #cffafe;
+  --md-sys-color-on-primary-container: #083344;
+  --md-sys-color-secondary: #155e75;
+  --md-sys-color-secondary-container: #e0f2fe;
+  --md-sys-color-on-secondary-container: #083344;
+}
+
+:root[data-accent="amber"] {
+  --md-sys-color-primary: #fbbf24;
+  --md-sys-color-on-primary: #3b2200;
+  --md-sys-color-primary-container: #5c3a00;
+  --md-sys-color-on-primary-container: #fef3c7;
+  --md-sys-color-secondary: #fcd34d;
+  --md-sys-color-secondary-container: #452c04;
+  --md-sys-color-on-secondary-container: #fef3c7;
+}
+
+:root[data-theme="light"][data-accent="amber"] {
+  --md-sys-color-primary: #b45309;
+  --md-sys-color-on-primary: #ffffff;
+  --md-sys-color-primary-container: #fef3c7;
+  --md-sys-color-on-primary-container: #451a03;
+  --md-sys-color-secondary: #92400e;
+  --md-sys-color-secondary-container: #fde68a;
+  --md-sys-color-on-secondary-container: #451a03;
+}
+
+:root[data-accent="emerald"] {
+  --md-sys-color-primary: #34d399;
+  --md-sys-color-on-primary: #022c22;
+  --md-sys-color-primary-container: #065f46;
+  --md-sys-color-on-primary-container: #d1fae5;
+  --md-sys-color-secondary: #6ee7b7;
+  --md-sys-color-secondary-container: #0b3b2e;
+  --md-sys-color-on-secondary-container: #d1fae5;
+}
+
+:root[data-theme="light"][data-accent="emerald"] {
+  --md-sys-color-primary: #047857;
+  --md-sys-color-on-primary: #ffffff;
+  --md-sys-color-primary-container: #d1fae5;
+  --md-sys-color-on-primary-container: #022c22;
+  --md-sys-color-secondary: #065f46;
+  --md-sys-color-secondary-container: #a7f3d0;
+  --md-sys-color-on-secondary-container: #022c22;
+}
+
+:root[data-accent="monochrome"] {
+  --md-sys-color-primary: #e2e8f0;
+  --md-sys-color-on-primary: #0f172a;
+  --md-sys-color-primary-container: #334155;
+  --md-sys-color-on-primary-container: #f8fafc;
+  --md-sys-color-secondary: #cbd5e1;
+  --md-sys-color-secondary-container: #27292e;
+  --md-sys-color-on-secondary-container: #f1f5f9;
+}
+
+:root[data-theme="light"][data-accent="monochrome"] {
+  --md-sys-color-primary: #1f2937;
+  --md-sys-color-on-primary: #ffffff;
+  --md-sys-color-primary-container: #e5e7eb;
+  --md-sys-color-on-primary-container: #111827;
+  --md-sys-color-secondary: #374151;
+  --md-sys-color-secondary-container: #f3f4f6;
+  --md-sys-color-on-secondary-container: #111827;
+}
+
+:root[data-accent="gta6_pink"] {
+  --md-sys-color-primary: #ff5ca8;
+  --md-sys-color-on-primary: #330019;
+  --md-sys-color-primary-container: #7a1045;
+  --md-sys-color-on-primary-container: #ffd9ea;
+  --md-sys-color-secondary: #ff8bc2;
+  --md-sys-color-secondary-container: #4d1330;
+  --md-sys-color-on-secondary-container: #ffd9ea;
+}
+
+:root[data-theme="light"][data-accent="gta6_pink"] {
+  --md-sys-color-primary: #be185d;
+  --md-sys-color-on-primary: #ffffff;
+  --md-sys-color-primary-container: #fce7f3;
+  --md-sys-color-on-primary-container: #500724;
+  --md-sys-color-secondary: #9d174d;
+  --md-sys-color-secondary-container: #fbcfe8;
+  --md-sys-color-on-secondary-container: #500724;
 }
 
 * {

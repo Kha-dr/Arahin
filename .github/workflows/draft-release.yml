@@ -38,7 +38,7 @@ jobs:
           fi
 
           # Clean up any existing draft with a different version tag
-          EXISTING_DRAFT=$(gh release list --exclude-drafts=false | grep -i "Draft" | awk '{print $1}' | head -n 1)
+          EXISTING_DRAFT=$(gh release list --exclude-drafts=false --json tagName,isDraft --jq '.[] | select(.isDraft) | .tagName' | head -n 1)
           if [ -n "${EXISTING_DRAFT}" ] && [ "${EXISTING_DRAFT}" != "${VERSION}" ]; then
             echo "Removing superseded draft: ${EXISTING_DRAFT}"
             gh release delete "${EXISTING_DRAFT}" --yes || true

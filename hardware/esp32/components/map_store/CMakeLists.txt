@@ -1,0 +1,21 @@
+idf_component_register(
+    SRCS
+        "map_store.c"
+        "route_store.c"
+        "route_reroute.c"
+        "trip_store.c"
+    INCLUDE_DIRS
+        "include"
+    REQUIRES
+        board_config
+        fatfs
+        sdmmc
+        wear_levelling
+        spi_flash
+        esp_partition
+        driver
+        freertos
+        log
+        nvs_flash
+        esp_timer
+)

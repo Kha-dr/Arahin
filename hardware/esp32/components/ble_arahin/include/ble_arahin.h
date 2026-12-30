@@ -32,6 +32,7 @@ extern "C" {
 #define ARAHIN_HW_CAP_ANIMATION             (1U << 3)
 #define ARAHIN_HW_CAP_TOUCH                 (1U << 4)
 #define ARAHIN_HW_CAP_SMOOTH_FADE           (1U << 5)
+#define ARAHIN_HW_CAP_MAP_STORE             (1U << 6)
 
 #define ARAHIN_HW_DESC_LEN                  11U
 
@@ -60,18 +61,21 @@ extern "C" {
 #endif
 
 #define ARAHIN_BLE_PROTOCOL_VERSION   0x01U
-#define ARAHIN_BLE_EVENT_QUEUE_DEPTH  16U
+#define ARAHIN_BLE_EVENT_QUEUE_DEPTH  32U
 #define ARAHIN_BLE_MAX_PACKET_LEN     512U
 
 #ifndef ARAHIN_BLE_DEVICE_NAME
+#ifdef BOARD_BLE_NAME
+#define ARAHIN_BLE_DEVICE_NAME BOARD_BLE_NAME
+#else
 #define ARAHIN_BLE_DEVICE_NAME "Kilas Arahin"
+#endif
 #endif
 
 /* -------------------------------------------------------------------------- */
 /* Protocol Constants (matching src/lib/engine/BlePacketProtocol.ts)          */
 /* -------------------------------------------------------------------------- */
 
-#define ARAHIN_MAX_VECTOR_POINTS  128U
 #define ARAHIN_MAX_INTERSECTIONS  8U
 #define ARAHIN_MAX_ROAD_NAME_LEN  64U
 
@@ -129,6 +133,10 @@ typedef enum {
 #define ARAHIN_CTRL_OP_TELEMETRY_SYNC 0x05U
 #define ARAHIN_CTRL_OP_HUD_VIEW       0x06U
 #define ARAHIN_CTRL_OP_MODE_STATE     0x07U
+#define ARAHIN_CTRL_OP_MAP_POSE       0x08U
+#define ARAHIN_CTRL_OP_AUTO_REROUTE   0x09U
+
+#define ARAHIN_MAP_FLAG_FLAT_MAP      (1U << 0)
 
 #define ARAHIN_DASH_MODE_HUD          0x00U
 #define ARAHIN_DASH_MODE_BIKE_COMP    0x01U
@@ -141,6 +149,7 @@ typedef enum {
 #define ARAHIN_THEME_AMBER            0x03U
 #define ARAHIN_THEME_EMERALD          0x04U
 #define ARAHIN_THEME_MONOCHROME       0x05U
+#define ARAHIN_THEME_GTA6_PINK        0x06U
 
 #define ARAHIN_SCREEN_SHAPE_CIRCLE    0x00U
 #define ARAHIN_SCREEN_SHAPE_CUBE      0x01U
@@ -161,27 +170,18 @@ typedef enum {
     ARAHIN_SIGNAL_NEXT_OPTION        = 0x0B,
     ARAHIN_SIGNAL_PREV_OPTION        = 0x0C,
     ARAHIN_SIGNAL_DISCONNECT         = 0x0D,
+    ARAHIN_SIGNAL_SET_ZOOM           = 0x0E,
     ARAHIN_SIGNAL_CUSTOM_SIGNAL      = 0x0F,
+    ARAHIN_SIGNAL_REROUTE_REQ        = 0x10,
 } arahin_kilas_signal_t;
 
 /* Bitmask of sections updated by a nav packet */
-#define ARAHIN_UPDATE_VECTOR          (1U << 0)
 #define ARAHIN_UPDATE_INTERSECTIONS   (1U << 1)
 #define ARAHIN_UPDATE_TBT             (1U << 2)
 
 /* -------------------------------------------------------------------------- */
 /* Fixed-Size Static State & Event Structures (Zero Heap Allocation)          */
 /* -------------------------------------------------------------------------- */
-
-typedef struct {
-    uint8_t x;
-    uint8_t y;
-} arahin_point_t;
-
-typedef struct {
-    uint8_t count;
-    arahin_point_t points[ARAHIN_MAX_VECTOR_POINTS];
-} arahin_vector_state_t;
 
 typedef struct {
     uint8_t x1;
@@ -205,7 +205,6 @@ typedef struct {
 } arahin_tbt_state_t;
 
 typedef struct {
-    arahin_vector_state_t vector;
     arahin_intersection_state_t intersections;
     arahin_tbt_state_t tbt;
 } arahin_nav_state_t;
@@ -231,6 +230,23 @@ typedef struct {
 } arahin_mode_state_t;
 
 typedef struct {
+    int32_t lat_e7;
+    int32_t lng_e7;
+    uint16_t heading_deg;
+    uint16_t scale_px_per_100m;
+    uint8_t flags;
+} arahin_map_pose_t;
+
+typedef struct {
+    uint8_t rider_y_240;
+    uint8_t arrow_size_px;
+    uint8_t flags;
+    uint16_t heading_deg;
+    uint8_t tilt_deg;
+    uint8_t tbt_height_pct;
+} arahin_hud_view_t;
+
+typedef struct {
     uint8_t opcode;
     union {
         uint8_t brightness_pct;
@@ -242,15 +258,11 @@ typedef struct {
             uint16_t height;
             uint16_t diameter;
         } geometry;
-        struct {
-            uint8_t rider_y_240;
-            uint8_t arrow_size_px;
-            uint8_t flags;
-            uint16_t heading_deg;
-            uint8_t tilt_deg;
-        } hud_view;
+        arahin_hud_view_t hud_view;
         arahin_telemetry_sync_t telemetry;
         arahin_mode_state_t mode_state;
+        arahin_map_pose_t map_pose;
+        bool auto_reroute;
     };
 } arahin_control_cmd_t;
 
@@ -259,6 +271,7 @@ typedef enum {
     ARAHIN_BLE_EVT_DISCONNECTED,
     ARAHIN_BLE_EVT_NAV_UPDATE,
     ARAHIN_BLE_EVT_CONTROL_CMD,
+    ARAHIN_BLE_EVT_ROUTE_UPDATE,
 } arahin_ble_event_type_t;
 
 typedef struct {
@@ -270,20 +283,6 @@ typedef struct {
 /* -------------------------------------------------------------------------- */
 /* Pure C Protocol Codec Functions (Unit-Testable on Host & ESP32)            */
 /* -------------------------------------------------------------------------- */
-
-/**
- * @brief Configure whether arahin_proto_decode_vector() decodes 4-bit nibble
- *        relative deltas (true) or raw [x, y] coordinate pairs (false).
- */
-void arahin_proto_set_vector_compressed(bool compressed);
-
-/**
- * @brief Decode vector polyline packet into absolute uint8 points.
- *
- * When compressed == false (default): raw [x0, y0, x1, y1, ...] pairs.
- * When compressed == true: 2-byte anchor (X0, Y0) + 1B/point 4-bit nibble deltas.
- */
-bool arahin_proto_decode_vector(const uint8_t *data, size_t len, arahin_vector_state_t *out);
 
 /**
  * @brief Decode intersection cross-street branch segments (4 bytes per branch).
@@ -303,7 +302,7 @@ size_t arahin_proto_detokenize_road_name(const uint8_t *data, size_t len, char *
 bool arahin_proto_decode_tbt_delta(const uint8_t *data, size_t len, arahin_tbt_state_t *state);
 
 /**
- * @brief Unpack a Combined Frame [lenA, lenB, lenC, secA..., secB..., secC...]
+ * @brief Unpack a Combined Frame [lenB, lenC, secB..., secC...]
  *        and update `nav_state` in-place.
  */
 bool arahin_proto_decode_combined(const uint8_t *data, size_t len, arahin_nav_state_t *nav_state, uint8_t *out_updated_mask);
@@ -354,9 +353,19 @@ bool ble_arahin_is_connected(void);
 void ble_arahin_get_latest_nav(arahin_nav_state_t *out);
 
 /**
- * @brief Set whether incoming vector packets use 4-bit nibble delta compression.
+ * @brief Thread-safe snapshot copy of the latest coalesced map pose (clears pending flag).
  */
-void ble_arahin_set_vector_compressed(bool compressed);
+bool ble_arahin_get_latest_map_pose(arahin_map_pose_t *out_pose);
+
+/**
+ * @brief Thread-safe snapshot copy of the latest coalesced HUD view (clears pending flag).
+ */
+bool ble_arahin_get_latest_hud_view(arahin_hud_view_t *out_view);
+
+/**
+ * @brief Thread-safe snapshot copy of the latest coalesced telemetry sync (clears pending flag).
+ */
+bool ble_arahin_get_latest_telemetry(arahin_telemetry_sync_t *out_tel);
 
 /**
  * @brief Send a 6-byte KilasSignal notification (0xBB) on CONTROL_CHAR.

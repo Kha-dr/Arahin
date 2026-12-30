@@ -1,6 +1,7 @@
 idf_component_register(
     SRCS
         "hud_ui.c"
+        "hud_flat_map.c"
         "hud_screen_dash.c"
         "hud_screen_options.c"
         "hud_screen_standby.c"
@@ -14,10 +15,12 @@ idf_component_register(
     REQUIRES
         board_config
         ble_arahin
+        map_store
         lvgl
         esp_lvgl_port
         esp_common
     PRIV_REQUIRES
         freertos
+        gps_hal
         log
 )

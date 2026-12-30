@@ -87,6 +87,16 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="Enable CONFIG_ARAHIN_DEV_METRICS via sdkconfig.dev_metrics (dev builds only)",
     )
+    parser.add_argument(
+        "--extra-idf-args",
+        default="",
+        help="Extra CMake/IDF arguments forwarded to idf.py via shlex.split",
+    )
+    parser.add_argument(
+        "--version",
+        default=None,
+        help="Override firmware semver (e.g. '1.2.3' or 'v1.2.3'; defaults to env/git tag/ble_arahin.h)",
+    )
     return parser.parse_args(argv)
 
 
@@ -231,7 +241,38 @@ def resolve_flash_segments(build_dir: Path) -> list[str]:
     ]
 
 
-def read_firmware_version(firmware_dir: Path, fallback: str = "1.1.0") -> str:
+def parse_semver(raw: str | None) -> str | None:
+    if not raw:
+        return None
+    m = re.match(r"^v?(\d+)\.(\d+)\.(\d+)", raw.strip())
+    if not m:
+        return None
+    return f"{int(m[1])}.{int(m[2])}.{int(m[3])}"
+
+
+def read_firmware_version(
+    firmware_dir: Path,
+    override: str | None = None,
+    fallback: str = "1.1.0",
+) -> str:
+    for raw in (override, os.environ.get("FW_VERSION"), os.environ.get("GITHUB_REF_NAME")):
+        parsed = parse_semver(raw)
+        if parsed:
+            return parsed
+
+    try:
+        git_tag = subprocess.check_output(
+            ["git", "describe", "--tags", "--abbrev=0"],
+            cwd=str(firmware_dir),
+            stderr=subprocess.DEVNULL,
+            text=True,
+        ).strip()
+        parsed = parse_semver(git_tag)
+        if parsed:
+            return parsed
+    except Exception:
+        pass
+
     header = firmware_dir / "components" / "ble_arahin" / "include" / "ble_arahin.h"
     if not header.is_file():
         return fallback
@@ -253,6 +294,7 @@ def update_ota_manifest(
     board_id: str,
     board_entry: dict | None,
     ota_bin: Path,
+    version: str | None = None,
 ) -> Path:
     web_manifest_path = (firmware_dir / ".." / ".." / "static" / "firmware" / "ota_manifest.json").resolve()
     build_manifest_path = build_dir / "ota_manifest.json"
@@ -269,13 +311,13 @@ def update_ota_manifest(
 
     ota_bytes = ota_bin.read_bytes()
     sha256_hex = hashlib.sha256(ota_bytes).hexdigest()
-    version = read_firmware_version(firmware_dir)
+    resolved_version = version or read_firmware_version(firmware_dir)
 
     boards_map[board_id] = {
         "id": board_id,
         "name": (board_entry.get("name") if board_entry else None) or board_id,
         "hardware_type_id": board_entry.get("hardware_type_id") if board_entry else None,
-        "version": version,
+        "version": resolved_version,
         "ota_bin": ota_bin.name,
         "size": len(ota_bytes),
         "sha256": sha256_hex,
@@ -285,7 +327,7 @@ def update_ota_manifest(
     build_manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     print(
         f"[package_firmware] Updated {build_manifest_path.name}: "
-        f"{board_id} v{version} ({len(ota_bytes)} bytes, sha256={sha256_hex[:12]}...)"
+        f"{board_id} v{resolved_version} ({len(ota_bytes)} bytes, sha256={sha256_hex[:12]}...)"
     )
     return build_manifest_path
 
@@ -348,7 +390,8 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     extra_idf_args = (
-        os.environ.get("EXTRA_IDF_ARGS")
+        args.extra_idf_args
+        or os.environ.get("EXTRA_IDF_ARGS")
         or (board_entry.get("extra_idf_args") if board_entry else None)
         or f"-DBOARD_PROFILE={board_id}"
     )
@@ -365,6 +408,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     firmware_dir = Path(__file__).resolve().parent
+    fw_version = read_firmware_version(firmware_dir, override=args.version)
     defaults_file = firmware_dir / "sdkconfig.defaults"
     local_defaults = firmware_dir / "sdkconfig.local"
     defaults_files = [defaults_file]
@@ -400,9 +444,14 @@ def main(argv: list[str] | None = None) -> int:
             config_args.append(f"-DSDKCONFIG={str(target_sdkconfig.resolve())}")
         if not any(arg.startswith("-DSDKCONFIG_DEFAULTS=") or arg == "-DSDKCONFIG_DEFAULTS" for arg in extra_args_list):
             config_args.append(f"-DSDKCONFIG_DEFAULTS={defaults_arg}")
+        if not any(arg.startswith("-DFW_VERSION=") or arg == "-DFW_VERSION" for arg in extra_args_list):
+            config_args.append(f"-DFW_VERSION={fw_version}")
+        board_ble_name = str(board_entry.get("ble_name") or "").strip() if board_entry else ""
+        if board_ble_name and not any(arg.startswith("-DBOARD_BLE_NAME=") or arg == "-DBOARD_BLE_NAME" for arg in extra_args_list):
+            config_args.append(f"-DBOARD_BLE_NAME={board_ble_name}")
 
         board_id_file = target_build_dir / ".board_id"
-        config_signature = f"{board_id} {extra_idf_args}".strip()
+        config_signature = f"{board_id} {fw_version} {board_ble_name} {extra_idf_args}".strip()
         if args.dev_metrics:
             config_signature = f"{config_signature} dev_metrics=1"
 
@@ -475,6 +524,7 @@ def main(argv: list[str] | None = None) -> int:
         board_id=board_id,
         board_entry=board_entry,
         ota_bin=ota_bin,
+        version=fw_version,
     )
 
     if args.sync_web:

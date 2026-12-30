@@ -15,6 +15,9 @@ export interface CachedRouteRecord {
   points: LatLng[];
   steps?: RouteStep[];
   intersections?: RoadIntersection[];
+  waypoints?: LatLng[];
+  customOrigin?: { location: LatLng; name: string } | null;
+  travelMode?: 'TWO_WHEELER' | 'DRIVE' | 'BICYCLE';
   savedAt: number;
   isFavorite?: boolean;
 }
@@ -134,11 +137,11 @@ export class OfflineStorageService {
         const tx = db.transaction(STORE_NAME, 'readwrite');
         const store = tx.objectStore(STORE_NAME);
 
-        // Check if existing to preserve favorite status if not explicitly passed
+        // Never let background auto-cache overwrite an explicitly saved favorite
         const getReq = store.get(id);
         getReq.onsuccess = () => {
-          if (getReq.result && isFavorite === undefined) {
-            record.isFavorite = getReq.result.isFavorite;
+          if (getReq.result?.isFavorite && !isFavorite) {
+            return;
           }
           store.put(record);
         };
@@ -151,6 +154,75 @@ export class OfflineStorageService {
 
         tx.onerror = () => {
           console.warn('[OfflineStorage] Error putting route:', tx.error);
+          resolve(null);
+        };
+      } catch (err) {
+        console.warn('[OfflineStorage] Transaction error:', err);
+        resolve(null);
+      }
+    });
+  }
+
+  public async saveFavoritePlan(
+    route: RouteInfo,
+    options: {
+      name: string;
+      existingId?: string;
+      waypoints?: LatLng[];
+      customOrigin?: { location: LatLng; name: string } | null;
+      travelMode?: 'TWO_WHEELER' | 'DRIVE' | 'BICYCLE';
+    }
+  ): Promise<CachedRouteRecord | null> {
+    if (!route || !route.points || route.points.length === 0) return null;
+
+    const cleanName =
+      options.name.trim() ||
+      route.summary ||
+      `${route.originName || 'Start'} → ${route.destinationName || 'Destination'}`;
+    const id = options.existingId || `fav_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+
+    const record: CachedRouteRecord = {
+      id,
+      name: cleanName,
+      origin: route.origin,
+      destination: route.destination,
+      originName: route.originName || 'Origin',
+      destinationName: route.destinationName || 'Destination',
+      distanceMeters: route.distanceMeters,
+      durationSeconds: route.durationSeconds,
+      summary: route.summary,
+      source: route.source,
+      points: route.points,
+      steps: route.steps,
+      intersections: route.intersections,
+      waypoints: options.waypoints ? [...options.waypoints] : route.waypoints ? [...route.waypoints] : undefined,
+      customOrigin: options.customOrigin ? { ...options.customOrigin } : null,
+      travelMode: options.travelMode,
+      savedAt: Date.now(),
+      isFavorite: true
+    };
+
+    const db = await this.getDB();
+    if (!db) {
+      this.saveToLocalStorageFallback(record);
+      await this.refreshCachedRoutes();
+      return record;
+    }
+
+    return new Promise((resolve) => {
+      try {
+        const tx = db.transaction(STORE_NAME, 'readwrite');
+        const store = tx.objectStore(STORE_NAME);
+        store.put(record);
+
+        tx.oncomplete = async () => {
+          await this.pruneOldRoutes();
+          await this.refreshCachedRoutes();
+          resolve(record);
+        };
+
+        tx.onerror = () => {
+          console.warn('[OfflineStorage] Error putting favorite plan:', tx.error);
           resolve(null);
         };
       } catch (err) {

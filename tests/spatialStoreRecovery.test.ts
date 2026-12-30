@@ -21,7 +21,7 @@ import {
   bleService,
   sendFullHudSettings,
   bleTbtDelta,
-  bleVectorPacket,
+  bleCombinedFrame,
   bleIntersectionPacket,
   projectRerouteOrigin
 } from '../src/lib/stores/spatialStore';
@@ -282,7 +282,9 @@ describe('spatialStore smart rerouting & recovery', () => {
       assert.equal(rec.targetLabel, 'OFF ROUTE');
       assert.equal(isCompassRecoveryActive(rec), true);
       assert.equal(get(currentRoute), roadRoute);
-      assert.equal(get(bleVectorPacket).length, 0);
+      const combined = get(bleCombinedFrame);
+      assert.equal(combined[0], 0);
+      assert.equal(combined[1], 0);
       assert.equal(get(bleIntersectionPacket).length, 0);
       assert.equal(get(bleTbtDelta).changedFields[0], 'COMPASS');
 

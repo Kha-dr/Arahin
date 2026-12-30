@@ -21,6 +21,8 @@ static lv_obj_t *s_ticks_overlay = NULL;
 static lv_obj_t *s_clock_lbl = NULL;
 static lv_obj_t *s_power_lbl = NULL;
 static lv_obj_t *s_ble_dot = NULL;
+static lv_obj_t *s_rec_box = NULL;
+static lv_obj_t *s_rec_dot = NULL;
 static lv_obj_t *s_hero_lbl = NULL;
 static lv_obj_t *s_hero_sub_lbl = NULL;
 static lv_obj_t *s_trip_lbl = NULL;
@@ -35,6 +37,7 @@ static bool s_last_has_clock = false;
 static uint8_t s_last_clock_hour = 0U;
 static uint8_t s_last_clock_min = 0U;
 static uint8_t s_last_phone_batt = 0xFFU;
+static uint8_t s_last_hud_batt = 0xFFU;
 static uint16_t s_last_accu_volts_x10 = 0U;
 static uint32_t s_last_power_color_hex = 0U;
 static bool s_last_moving = false;
@@ -132,6 +135,7 @@ lv_obj_t *hud_screen_dash_create(lv_obj_t *parent, const hud_theme_palette_t *th
     s_last_clock_hour = 0U;
     s_last_clock_min = 0U;
     s_last_phone_batt = 0xFFU;
+    s_last_hud_batt = 0xFFU;
     s_last_accu_volts_x10 = 0U;
     s_last_power_color_hex = s_theme.accent_hex;
     s_last_moving = false;
@@ -174,15 +178,49 @@ lv_obj_t *hud_screen_dash_create(lv_obj_t *parent, const hud_theme_palette_t *th
     lv_obj_add_event_cb(s_ticks_overlay, dash_ticks_draw_event_cb, LV_EVENT_DRAW_MAIN, NULL);
 #endif
 
-    /* Spread top header (~18% from top): Clock (left), BLE dot (center), Power (right) */
-    int32_t header_y = (HUD_H * 18) / 100;
+    /* Subtle REC indicator centered above top header (hidden when idle) */
+    s_rec_box = lv_obj_create(s_root);
+    lv_obj_set_size(s_rec_box, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    lv_obj_set_style_bg_opa(s_rec_box, LV_OPA_TRANSP, LV_PART_MAIN);
+    lv_obj_set_style_border_width(s_rec_box, 0, LV_PART_MAIN);
+    lv_obj_set_style_pad_all(s_rec_box, 0, LV_PART_MAIN);
+    lv_obj_set_style_pad_column(s_rec_box, HUD_SCALE(4), LV_PART_MAIN);
+    lv_obj_set_flex_flow(s_rec_box, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(s_rec_box, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_remove_flag(s_rec_box, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_flag(s_rec_box, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_align(s_rec_box, LV_ALIGN_TOP_MID, 0, (HUD_H * 9) / 100);
+
+    int32_t rec_sz = HUD_SCALE(8);
+    if (rec_sz < 6) {
+        rec_sz = 6;
+    }
+    s_rec_dot = lv_obj_create(s_rec_box);
+    lv_obj_set_size(s_rec_dot, rec_sz, rec_sz);
+    lv_obj_set_style_radius(s_rec_dot, LV_RADIUS_CIRCLE, LV_PART_MAIN);
+    lv_obj_set_style_bg_color(s_rec_dot, lv_color_hex(DASH_COLOR_VOLT_CRIT), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(s_rec_dot, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_set_style_border_width(s_rec_dot, 0, LV_PART_MAIN);
+    lv_obj_set_style_pad_all(s_rec_dot, 0, LV_PART_MAIN);
+    lv_obj_remove_flag(s_rec_dot, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+
+    if (HUD_MIN_DIM >= 180) {
+        lv_obj_t *rec_lbl = lv_label_create(s_rec_box);
+        lv_obj_set_style_text_font(rec_lbl, (HUD_MIN_DIM >= 360) ? &hud_font_barlow_18 : LV_FONT_DEFAULT, LV_PART_MAIN);
+        lv_obj_set_style_text_color(rec_lbl, lv_color_hex(DASH_COLOR_METRIC_TXT), LV_PART_MAIN);
+        lv_label_set_text_static(rec_lbl, "REC");
+    }
+
+    /* Spread top header (~17% from top): Clock (left), BLE dot (center), Power (right) */
+    int32_t header_y = (HUD_H * 17) / 100;
+    int32_t header_x_off = (HUD_W * 20) / 100;
 
     snprintf(s_clock_buf, sizeof(s_clock_buf), "--:--");
     s_clock_lbl = lv_label_create(s_root);
     lv_obj_set_style_text_font(s_clock_lbl, HUD_FONT_DIST, LV_PART_MAIN);
     lv_obj_set_style_text_color(s_clock_lbl, lv_color_hex(DASH_COLOR_CLOCK_TXT), LV_PART_MAIN);
     lv_label_set_text_static(s_clock_lbl, s_clock_buf);
-    lv_obj_align(s_clock_lbl, LV_ALIGN_TOP_MID, -HUD_SCALE(44), header_y);
+    lv_obj_align(s_clock_lbl, LV_ALIGN_TOP_MID, -header_x_off, header_y);
 
     int32_t dot_sz = HUD_SCALE(6);
     if (dot_sz < 6) {
@@ -207,37 +245,32 @@ lv_obj_t *hud_screen_dash_create(lv_obj_t *parent, const hud_theme_palette_t *th
     lv_obj_set_style_text_font(s_power_lbl, HUD_FONT_DIST, LV_PART_MAIN);
     lv_obj_set_style_text_color(s_power_lbl, lv_color_hex(s_theme.accent_hex), LV_PART_MAIN);
     lv_label_set_text_static(s_power_lbl, s_power_buf);
-    lv_obj_align(s_power_lbl, LV_ALIGN_TOP_MID, HUD_SCALE(44), header_y);
+    lv_obj_align(s_power_lbl, LV_ALIGN_TOP_MID, header_x_off, header_y);
 
-    /* Center hero: Large Speed or Standby Clock (placed directly on s_root so transform_scale never clips) */
+    /* Center hero: Large Speed or Standby Clock (native 1:1 font scale — crisp, zero LVGL transform-layer glitches on dim) */
     snprintf(s_hero_buf, sizeof(s_hero_buf), "0");
     s_hero_lbl = lv_label_create(s_root);
     lv_obj_set_style_text_font(s_hero_lbl, HUD_FONT_SPEED, LV_PART_MAIN);
     lv_obj_set_style_text_color(s_hero_lbl, lv_color_hex(s_theme.route_hex), LV_PART_MAIN);
     lv_obj_set_style_text_align(s_hero_lbl, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
-    if (HUD_MIN_DIM >= 360) {
-        lv_obj_set_style_transform_pivot_x(s_hero_lbl, LV_PCT(50), LV_PART_MAIN);
-        lv_obj_set_style_transform_pivot_y(s_hero_lbl, LV_PCT(50), LV_PART_MAIN);
-        lv_obj_set_style_transform_scale(s_hero_lbl, 360, LV_PART_MAIN);
-    }
     lv_label_set_text_static(s_hero_lbl, s_hero_buf);
-    lv_obj_align(s_hero_lbl, LV_ALIGN_CENTER, 0, -HUD_SCALE(12));
+    lv_obj_align(s_hero_lbl, LV_ALIGN_CENTER, 0, -HUD_SCALE(10));
 
     s_hero_sub_lbl = lv_label_create(s_root);
     lv_obj_set_style_text_font(s_hero_sub_lbl, HUD_FONT_DIST, LV_PART_MAIN);
     lv_obj_set_style_text_color(s_hero_sub_lbl, lv_color_hex(DASH_COLOR_DIM_SLATE), LV_PART_MAIN);
     lv_obj_set_style_text_align(s_hero_sub_lbl, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
     lv_label_set_text_static(s_hero_sub_lbl, "STANDBY - PARKED");
-    lv_obj_align(s_hero_sub_lbl, LV_ALIGN_CENTER, 0, HUD_SCALE(28));
+    lv_obj_align(s_hero_sub_lbl, LV_ALIGN_CENTER, 0, HUD_SCALE(24));
 
-    /* Bottom metrics (~70% and ~80% from top) */
+    /* Bottom metrics (~68% and ~77% from top) */
     snprintf(s_trip_buf, sizeof(s_trip_buf), "TRIP: 0.0 KM");
     s_trip_lbl = lv_label_create(s_root);
     lv_obj_set_style_text_font(s_trip_lbl, HUD_FONT_DIST, LV_PART_MAIN);
     lv_obj_set_style_text_color(s_trip_lbl, lv_color_hex(DASH_COLOR_METRIC_TXT), LV_PART_MAIN);
     lv_obj_set_style_text_align(s_trip_lbl, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
     lv_label_set_text_static(s_trip_lbl, s_trip_buf);
-    lv_obj_align(s_trip_lbl, LV_ALIGN_TOP_MID, 0, (HUD_H * 70) / 100);
+    lv_obj_align(s_trip_lbl, LV_ALIGN_TOP_MID, 0, (HUD_H * 68) / 100);
 
     snprintf(s_time_buf, sizeof(s_time_buf), "TIME: 00:00:00");
     s_time_lbl = lv_label_create(s_root);
@@ -245,15 +278,15 @@ lv_obj_t *hud_screen_dash_create(lv_obj_t *parent, const hud_theme_palette_t *th
     lv_obj_set_style_text_color(s_time_lbl, lv_color_hex(DASH_COLOR_METRIC_TXT), LV_PART_MAIN);
     lv_obj_set_style_text_align(s_time_lbl, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
     lv_label_set_text_static(s_time_lbl, s_time_buf);
-    lv_obj_align(s_time_lbl, LV_ALIGN_TOP_MID, 0, (HUD_H * 80) / 100);
+    lv_obj_align(s_time_lbl, LV_ALIGN_TOP_MID, 0, (HUD_H * 77) / 100);
 
-    /* Subtle bottom hint (~90% from top) */
+    /* Subtle bottom hint (~88% from top) */
     s_hint_lbl = lv_label_create(s_root);
     lv_obj_set_style_text_font(s_hint_lbl, LV_FONT_DEFAULT, LV_PART_MAIN);
     lv_obj_set_style_text_color(s_hint_lbl, lv_color_hex(DASH_COLOR_DIM_SLATE), LV_PART_MAIN);
     lv_obj_set_style_text_align(s_hint_lbl, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
     lv_label_set_text_static(s_hint_lbl, "SWIPE: HUD / OPT");
-    lv_obj_align(s_hint_lbl, LV_ALIGN_TOP_MID, 0, (HUD_H * 90) / 100);
+    lv_obj_align(s_hint_lbl, LV_ALIGN_TOP_MID, 0, (HUD_H * 88) / 100);
 
     return s_root;
 }
@@ -280,13 +313,14 @@ void hud_screen_dash_update_telemetry(const arahin_telemetry_sync_t *tel)
         lv_label_set_text_static(s_clock_lbl, s_clock_buf);
     }
 
-    /* 2. Top phone battery / accu voltage */
+    /* 2. Top phone/HUD battery or accu voltage (falls back to hud_batt when standalone, never shows 0%) */
     bool curr_is_accu = (tel->accu_volts_x10 > 0U);
     bool prev_is_accu = (s_last_accu_volts_x10 > 0U);
     bool power_text_changed = !s_has_telemetry ||
                               (curr_is_accu != prev_is_accu) ||
                               (curr_is_accu && (tel->accu_volts_x10 != s_last_accu_volts_x10)) ||
-                              (!curr_is_accu && (tel->phone_batt != s_last_phone_batt));
+                              (!curr_is_accu && (tel->phone_batt != s_last_phone_batt ||
+                                                 tel->hud_batt != s_last_hud_batt));
 
     if (power_text_changed) {
         if (curr_is_accu) {
@@ -294,8 +328,13 @@ void hud_screen_dash_update_telemetry(const arahin_telemetry_sync_t *tel)
                      (unsigned)(tel->accu_volts_x10 / 10U),
                      (unsigned)(tel->accu_volts_x10 % 10U));
         } else {
-            uint8_t pct = (tel->phone_batt > 100U) ? 100U : tel->phone_batt;
-            snprintf(s_power_buf, sizeof(s_power_buf), "%u%%", (unsigned)pct);
+            uint8_t src_batt = (tel->phone_batt > 0U) ? tel->phone_batt : tel->hud_batt;
+            if (src_batt > 0U) {
+                uint8_t pct = (src_batt > 100U) ? 100U : src_batt;
+                snprintf(s_power_buf, sizeof(s_power_buf), "%u%%", (unsigned)pct);
+            } else {
+                snprintf(s_power_buf, sizeof(s_power_buf), "--%%");
+            }
         }
         lv_label_set_text_static(s_power_lbl, s_power_buf);
     }
@@ -317,9 +356,6 @@ void hud_screen_dash_update_telemetry(const arahin_telemetry_sync_t *tel)
             lv_label_set_text_static(s_hero_lbl, s_hero_buf);
         }
         if (mode_changed) {
-            if (HUD_MIN_DIM >= 360) {
-                lv_obj_set_style_transform_scale(s_hero_lbl, 512, LV_PART_MAIN);
-            }
             lv_label_set_text_static(s_hero_sub_lbl, "KM/H");
         }
         if (s_last_sub_color_hex != s_theme.accent_hex) {
@@ -336,9 +372,6 @@ void hud_screen_dash_update_telemetry(const arahin_telemetry_sync_t *tel)
             lv_label_set_text_static(s_hero_lbl, s_hero_buf);
         }
         if (mode_changed) {
-            if (HUD_MIN_DIM >= 360) {
-                lv_obj_set_style_transform_scale(s_hero_lbl, 360, LV_PART_MAIN);
-            }
             lv_label_set_text_static(s_hero_sub_lbl, "STANDBY - PARKED");
         }
         if (s_last_sub_color_hex != DASH_COLOR_DIM_SLATE) {
@@ -372,6 +405,7 @@ void hud_screen_dash_update_telemetry(const arahin_telemetry_sync_t *tel)
     s_last_clock_hour = hh;
     s_last_clock_min = mm;
     s_last_phone_batt = tel->phone_batt;
+    s_last_hud_batt = tel->hud_batt;
     s_last_accu_volts_x10 = tel->accu_volts_x10;
     s_last_moving = moving;
     s_last_speed_int = speed_int;
@@ -452,19 +486,103 @@ void hud_screen_dash_set_dimmed(bool dimmed)
     if (s_power_lbl != NULL) {
         lv_obj_set_style_opa(s_power_lbl, sec_opa, LV_PART_MAIN);
     }
+    if (s_rec_box != NULL) {
+        lv_obj_set_style_opa(s_rec_box, sec_opa, LV_PART_MAIN);
+    }
     if (s_hero_sub_lbl != NULL) {
+        lv_anim_delete(s_hero_sub_lbl, NULL);
+        lv_obj_set_style_translate_y(s_hero_sub_lbl, 0, LV_PART_MAIN);
         lv_obj_set_style_opa(s_hero_sub_lbl, sec_opa, LV_PART_MAIN);
     }
     if (s_trip_lbl != NULL) {
+        lv_anim_delete(s_trip_lbl, NULL);
+        lv_obj_set_style_translate_y(s_trip_lbl, 0, LV_PART_MAIN);
         lv_obj_set_style_opa(s_trip_lbl, sec_opa, LV_PART_MAIN);
     }
     if (s_time_lbl != NULL) {
+        lv_anim_delete(s_time_lbl, NULL);
+        lv_obj_set_style_translate_y(s_time_lbl, 0, LV_PART_MAIN);
         lv_obj_set_style_opa(s_time_lbl, sec_opa, LV_PART_MAIN);
     }
     if (s_hint_lbl != NULL) {
         lv_obj_set_style_opa(s_hint_lbl, hint_opa, LV_PART_MAIN);
     }
     if (s_hero_lbl != NULL) {
+        lv_anim_delete(s_hero_lbl, NULL);
+        lv_obj_set_style_translate_y(s_hero_lbl, 0, LV_PART_MAIN);
         lv_obj_set_style_opa(s_hero_lbl, hero_opa, LV_PART_MAIN);
     }
+}
+
+void hud_screen_dash_set_recording(uint8_t rec_state)
+{
+    if (s_rec_box == NULL || s_rec_dot == NULL) {
+        return;
+    }
+
+    if (rec_state == 0U) {
+        lv_obj_add_flag(s_rec_box, LV_OBJ_FLAG_HIDDEN);
+        return;
+    }
+
+    uint32_t col = (rec_state == 1U) ? 0xF59E0BU : 0xEF4444U;
+    lv_obj_set_style_bg_color(s_rec_dot, lv_color_hex(col), LV_PART_MAIN);
+    lv_obj_remove_flag(s_rec_box, LV_OBJ_FLAG_HIDDEN);
+}
+
+#if HUD_ANIM_ENABLED
+static void dash_anim_y_cb(void *obj, int32_t val)
+{
+    lv_obj_set_style_translate_y((lv_obj_t *)obj, val, LV_PART_MAIN);
+}
+
+static void dash_anim_opa_cb(void *obj, int32_t val)
+{
+    lv_obj_set_style_opa((lv_obj_t *)obj, (lv_opa_t)val, LV_PART_MAIN);
+}
+#endif
+
+void hud_screen_dash_play_enter_anim(int dir)
+{
+#if !HUD_ANIM_ENABLED
+    (void)dir;
+    return;
+#else
+    if (s_root == NULL) {
+        return;
+    }
+
+    int32_t offset_y = (dir < 0) ? -HUD_SCALE(22) : HUD_SCALE(22);
+    lv_obj_t *const objs[4] = { s_hero_lbl, s_hero_sub_lbl, s_trip_lbl, s_time_lbl };
+    static const uint32_t delays[4] = { 0U, 20U, 40U, 55U };
+
+    for (size_t i = 0; i < 4; i++) {
+        lv_obj_t *obj = objs[i];
+        if (obj == NULL) {
+            continue;
+        }
+        lv_anim_delete(obj, NULL);
+        lv_obj_set_style_translate_y(obj, offset_y, LV_PART_MAIN);
+        lv_obj_set_style_opa(obj, 0, LV_PART_MAIN);
+
+        lv_anim_t a;
+        lv_anim_init(&a);
+        lv_anim_set_var(&a, obj);
+        lv_anim_set_exec_cb(&a, dash_anim_y_cb);
+        lv_anim_set_values(&a, offset_y, 0);
+        lv_anim_set_delay(&a, delays[i]);
+        lv_anim_set_duration(&a, 180U);
+        lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+        lv_anim_start(&a);
+
+        lv_anim_init(&a);
+        lv_anim_set_var(&a, obj);
+        lv_anim_set_exec_cb(&a, dash_anim_opa_cb);
+        lv_anim_set_values(&a, 0, 255);
+        lv_anim_set_delay(&a, delays[i]);
+        lv_anim_set_duration(&a, 160U);
+        lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+        lv_anim_start(&a);
+    }
+#endif
 }

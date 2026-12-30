@@ -15,6 +15,10 @@ static const char *TAG = "input_button";
 #define BTN_RAW_QUEUE_DEPTH        16
 #define BTN_DEBOUNCE_US            30000LL
 #define BTN_DOUBLE_CLICK_US        380000LL
+#define BTN_HOLD_REROUTE_START_US  200000LL
+#define BTN_HOLD_REROUTE_FULL_US   1000000LL
+#define BTN_HOLD_REROUTE_SPAN_MS   800LL
+#define BTN_HOLD_REROUTE_STEP_US   33000LL
 #define BTN_TASK_STACK_SIZE        3072
 #define BTN_TASK_PRIO              3
 
@@ -35,7 +39,11 @@ typedef struct {
     bool stable_pressed;
     bool release_check_pending;
     bool tap_pending;
+    bool hold_active;
+    bool hold_consumed;
     int64_t last_edge_us;
+    int64_t press_ts_us;
+    int64_t last_hold_emit_us;
     int64_t tap_deadline_us;
     arahin_kilas_signal_t single_signal;
     uint16_t single_param1;
@@ -108,6 +116,19 @@ static void button_task(void *arg)
             if (b->tap_pending && b->tap_deadline_us < next_deadline_us) {
                 next_deadline_us = b->tap_deadline_us;
             }
+            if (i == BTN_ID_BOOT && b->stable_pressed && !b->hold_consumed &&
+                input_hal_is_hold_reroute_armed()) {
+                int64_t full_d = b->press_ts_us + BTN_HOLD_REROUTE_FULL_US;
+                int64_t d = b->hold_active
+                    ? (b->last_hold_emit_us + BTN_HOLD_REROUTE_STEP_US)
+                    : (b->press_ts_us + BTN_HOLD_REROUTE_START_US);
+                if (d > full_d) {
+                    d = full_d;
+                }
+                if (d < next_deadline_us) {
+                    next_deadline_us = d;
+                }
+            }
         }
 
         TickType_t wait_ticks = portMAX_DELAY;
@@ -144,7 +165,17 @@ static void button_task(void *arg)
                             b->stable_pressed = pressed;
                             b->release_check_pending = false;
                             if (pressed) {
+                                b->press_ts_us = raw.ts_us;
+                                b->hold_active = false;
+                                b->hold_consumed = false;
+                                b->last_hold_emit_us = 0;
                                 handle_btn_click(b, raw.ts_us);
+                            } else {
+                                if (raw.btn_id == BTN_ID_BOOT && b->hold_active) {
+                                    b->hold_active = false;
+                                    input_hal_emit(INPUT_EVT_HOLD_PROGRESS, ARAHIN_SIGNAL_NONE, 0, 0);
+                                }
+                                b->hold_consumed = false;
                             }
                         }
                     }
@@ -160,6 +191,38 @@ static void button_task(void *arg)
                 if (b->pin >= 0 && gpio_get_level((gpio_num_t)b->pin) != 0) {
                     b->stable_pressed = false;
                     b->last_edge_us = now_us;
+                    if (i == BTN_ID_BOOT && b->hold_active) {
+                        b->hold_active = false;
+                        input_hal_emit(INPUT_EVT_HOLD_PROGRESS, ARAHIN_SIGNAL_NONE, 0, 0);
+                    }
+                    b->hold_consumed = false;
+                }
+            }
+            if (i == BTN_ID_BOOT && b->stable_pressed && !b->hold_consumed) {
+                if (input_hal_is_hold_reroute_armed()) {
+                    int64_t elapsed_us = now_us - b->press_ts_us;
+                    if (elapsed_us >= BTN_HOLD_REROUTE_FULL_US) {
+                        b->hold_active = false;
+                        b->hold_consumed = true;
+                        b->tap_pending = false;
+                        input_hal_emit(INPUT_EVT_HOLD_PROGRESS, ARAHIN_SIGNAL_NONE, 1000, 2);
+                    } else if (elapsed_us >= BTN_HOLD_REROUTE_START_US &&
+                               (!b->hold_active ||
+                                (now_us - b->last_hold_emit_us) >= BTN_HOLD_REROUTE_STEP_US)) {
+                        b->hold_active = true;
+                        b->tap_pending = false;
+                        b->last_hold_emit_us = now_us;
+                        int64_t elapsed_ms = elapsed_us / 1000LL;
+                        uint16_t permille = (uint16_t)(((elapsed_ms - 200LL) * 1000LL) /
+                                                       BTN_HOLD_REROUTE_SPAN_MS);
+                        if (permille > 1000U) {
+                            permille = 1000U;
+                        }
+                        input_hal_emit(INPUT_EVT_HOLD_PROGRESS, ARAHIN_SIGNAL_NONE, permille, 1);
+                    }
+                } else if (b->hold_active) {
+                    b->hold_active = false;
+                    input_hal_emit(INPUT_EVT_HOLD_PROGRESS, ARAHIN_SIGNAL_NONE, 0, 0);
                 }
             }
             if (b->tap_pending && now_us >= b->tap_deadline_us) {

@@ -9,7 +9,10 @@ idf_component_register(
         power_mgr
         display_hal
         input_hal
+        imu_hal
+        gps_hal
         ble_arahin
+        map_store
         hud_ui
         ota_mgr
         app_update

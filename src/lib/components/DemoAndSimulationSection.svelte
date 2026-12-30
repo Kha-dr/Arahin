@@ -1,11 +1,19 @@
 <script lang="ts">
   import { onDestroy } from 'svelte';
+  import { dev } from '$app/environment';
   import {
     telemetry,
     currentRoute,
     telemetryService,
-    loadRoute
+    loadRoute,
+    hudConfig,
+    flatMapTiles,
+    isJourneyActive
   } from '../stores/spatialStore';
+  import { bleService, kilasMapStoreState } from '../services/BleService';
+  import { kilasMapSyncState } from '../services/KilasMapSyncService';
+  import type { HudShape } from '../engine/types';
+  import boardsManifest from '../../../hardware/esp32/boards/boards.json';
   import { RoutesService } from '../services/RoutesService';
   import BinaryStreamInspector from './BinaryStreamInspector.svelte';
   import { t } from '../stores/localeStore';
@@ -18,6 +26,7 @@
     pwaMetrics,
     boardMetrics,
     serialLogs,
+    pwaLogs,
     recordingState,
     isBoardSerialSupported,
     connectBoardSerial,
@@ -29,6 +38,8 @@
     type MetricStats
   } from '../services/LabMetricsStore';
 
+  const bleMetrics = bleService.metrics;
+
   // Section collapse state (open by default)
   let isSectionOpen = true;
   let isArcadeOpen = true;
@@ -39,7 +50,76 @@
   let serialBusy = false;
   let recordingElapsedSec = 0;
   let elapsedTimer: ReturnType<typeof setInterval> | null = null;
+  let copiedDiag = false;
+  let copiedTimer: ReturnType<typeof setTimeout> | null = null;
   let keysAttached = false;
+
+  interface DevBoardPreset {
+    id: string;
+    label: string;
+    shape: HudShape;
+    width: number;
+    height: number;
+    planned: boolean;
+  }
+
+  const devBoardPresets: DevBoardPreset[] = dev
+    ? (boardsManifest.boards ?? []).map((b) => ({
+        id: b.id,
+        label: b.short_name || b.name,
+        shape: b.display.shape === 'circle' ? 'circle' : 'cube',
+        width: b.display.width,
+        height: b.display.height,
+        planned: b.status === 'planned'
+      }))
+    : [];
+
+  function applyDevBoardPreset(preset: DevBoardPreset) {
+    hudConfig.update((c) => ({
+      ...c,
+      shape: preset.shape,
+      width: preset.width,
+      height: preset.height,
+      diameter: preset.width
+    }));
+  }
+
+  function setOrientation(target: 'landscape' | 'portrait') {
+    hudConfig.update((c) => {
+      if (c.shape === 'circle') {
+        return {
+          ...c,
+          displayRotation: target === 'landscape' ? 0 : 90
+        };
+      }
+      const naturalLandscape = (c.width || 240) >= (c.height || 240);
+      return {
+        ...c,
+        displayRotation: (target === 'landscape') === naturalLandscape ? 0 : 90
+      };
+    });
+  }
+
+  $: displayRotation = $hudConfig.displayRotation ?? 0;
+  $: isCircleHud = $hudConfig.shape === 'circle';
+  $: isQuarterTurn = (displayRotation % 180) !== 0;
+  $: effectiveW = isCircleHud
+    ? ($hudConfig.diameter || 240)
+    : isQuarterTurn
+      ? ($hudConfig.height || 240)
+      : ($hudConfig.width || 240);
+  $: effectiveH = isCircleHud
+    ? ($hudConfig.diameter || 240)
+    : isQuarterTurn
+      ? ($hudConfig.width || 240)
+      : ($hudConfig.height || 240);
+  $: activeOrientation = (isCircleHud
+    ? (displayRotation % 180) === 0
+      ? 'landscape'
+      : 'portrait'
+    : effectiveW >= effectiveH
+      ? 'landscape'
+      : 'portrait') as 'landscape' | 'portrait';
 
   async function loadPreset(presetId: string) {
     const preset = RoutesService.getPresetRoute(presetId);
@@ -47,7 +127,16 @@
       ...t,
       currentLocation: preset.origin
     }));
-    await loadRoute(preset.origin, preset.destination);
+    await loadRoute(
+      preset.origin,
+      preset.destination,
+      preset.originName,
+      preset.destinationName,
+      undefined,
+      false,
+      preset.waypoints,
+      preset.travelMode
+    );
   }
 
   function toggleSimulation() {
@@ -218,6 +307,10 @@
       clearInterval(elapsedTimer);
       elapsedTimer = null;
     }
+    if (copiedTimer !== null) {
+      clearTimeout(copiedTimer);
+      copiedTimer = null;
+    }
     recordingElapsedSec = 0;
   }
 
@@ -256,6 +349,116 @@
   }
 
   $: boardMetricsActive = $boardMetrics.connected && $boardMetrics.metricsEnabled;
+  $: boardPerfFallbackActive = !boardMetricsActive && $boardMetrics.lastPerfAt > 0;
+  $: engineModeLabel = $hudConfig.mapEngineMode ?? 'minimal';
+  $: is3dEnabled = $hudConfig.spatialTilt !== false;
+  $: tiltAngleVal = $hudConfig.tiltAngle ?? 45;
+  $: engineSummary = is3dEnabled
+    ? `${engineModeLabel} 3D ${tiltAngleVal}°`
+    : `${engineModeLabel} 2D`;
+  $: routePtsCount = $currentRoute?.points.length ?? 0;
+  $: routeStatusLabel = $telemetry.isSimulating
+    ? 'sim'
+    : $isJourneyActive
+      ? 'active'
+      : 'idle';
+
+  function buildDiagnosticReport(): string {
+    const iso = new Date().toISOString();
+    const ua = typeof navigator !== 'undefined' ? navigator.userAgent : 'unknown';
+    const shape = $hudConfig.shape;
+    const zoom = $hudConfig.scaleFactor ?? 2;
+    const bannerPct = $hudConfig.tbtHeightPercent ?? 20;
+    const bleDev = $bleMetrics.device?.name || '—';
+    const mapStore = $kilasMapStoreState.ready
+      ? `ready (${$kilasMapStoreState.backend}, ${$kilasMapStoreState.cachedTiles} tiles)`
+      : $kilasMapStoreState.supported
+        ? 'not ready'
+        : '—';
+
+    const lines: string[] = [
+      `# Arahin Lab Diagnostic Report`,
+      `- **Timestamp**: ${iso}`,
+      `- **User-Agent**: ${ua}`,
+      `- **Display**: ${shape} ${effectiveW}×${effectiveH} rot=${displayRotation}° | engine=${engineSummary} | zoom=${zoom} px/m | banner=${bannerPct}%`,
+      `- **BLE**: device=${bleDev} | status=${$bleMetrics.status} | mapStore=${mapStore}`,
+      `- **Route**: ${routePtsCount} pts | state=${routeStatusLabel} | sim=${$telemetry.isSimulating ? 'on' : 'off'} | journey=${$isJourneyActive ? 'active' : 'idle'}`,
+      `- **Tiles & Sync**: cached=${$flatMapTiles.size} .akt | sync=${$kilasMapSyncState.phase}${$kilasMapSyncState.totalTiles > 0 ? ` (${$kilasMapSyncState.sentTiles}/${$kilasMapSyncState.totalTiles})` : ''}`,
+      ``,
+      `## Live Metrics`,
+      `- **PWA Compute**: FPS=${$pwaMetrics.canvasFps}, Draw=${$pwaMetrics.canvasDrawMs}ms, Spatial=${$pwaMetrics.spatialCalcMs}ms, GPS=${$pwaMetrics.gpsHz}Hz`,
+      `- **BLE Link**: TX=${$pwaMetrics.bleTxHz}Hz, Write=${$pwaMetrics.bleWriteMs}ms, Throughput=${$pwaMetrics.bleBytesPerSec}B/s, Coalesced=${$pwaMetrics.bleCoalesced}`
+    ];
+
+    if (boardMetricsActive) {
+      lines.push(
+        `- **ESP32 Board (@METRIC)**: DrawFPS=${$boardMetrics.drawFps}, BLE_RX=${$boardMetrics.bleRxHz}Hz, DrawCB=${$boardMetrics.drawCbUs}µs, Flush=${$boardMetrics.flushUs}µs, Drops=${$boardMetrics.bleDrops}, DMA=${$boardMetrics.freeDmaKb}/${$boardMetrics.minDmaKb}KB, Heap=${$boardMetrics.freeHeapKb}KB, CPU=${$boardMetrics.cpu0}%/${$boardMetrics.cpu1}%, Stacks=${$boardMetrics.stkMain}/${$boardMetrics.stkLvgl}/${$boardMetrics.stkBle}`
+      );
+    } else if (boardPerfFallbackActive) {
+      lines.push(
+        `- **ESP32 Board (PERF)**: DrawHz=${$boardMetrics.drawFps}, BLE_Hz=${$boardMetrics.bleRxHz}, RouteCB=${$boardMetrics.routeCbUs}µs`
+      );
+    } else {
+      lines.push(`- **ESP32 Board**: disconnected / no metrics`);
+    }
+
+    if (!$recordingState.active && $recordingState.summary) {
+      const s = $recordingState.summary;
+      lines.push(
+        ``,
+        `## Recording Summary (${s.durationSec}s, ${s.sampleCount} samples)`,
+        `- Drops=${s.totalBleDrops}, Coalesced=${s.totalBleCoalesced}, MinDMA=${s.minDmaKb}KB`,
+        `- CanvasFPS avg=${s.canvasFps.avg} (p95=${s.canvasFps.p95}, min=${s.canvasFps.min})`,
+        `- DrawMs avg=${s.canvasDrawMs.avg} (p95=${s.canvasDrawMs.p95}, max=${s.canvasDrawMs.max})`,
+        `- BleWriteMs avg=${s.bleWriteMs.avg} (p95=${s.bleWriteMs.p95}, max=${s.bleWriteMs.max})`
+      );
+    }
+
+    lines.push(``, `## Recent PWA Logs (${$pwaLogs.length})`);
+    if ($pwaLogs.length === 0) {
+      lines.push(`(none)`);
+    } else {
+      for (const entry of $pwaLogs) {
+        lines.push(`[${formatLogTime(entry.ts)}] [${entry.level.toUpperCase()}] ${entry.message}`);
+      }
+    }
+
+    lines.push(``, `## ESP32 Serial Console (${$serialLogs.length})`);
+    if ($serialLogs.length === 0) {
+      lines.push(`(none)`);
+    } else {
+      for (const entry of $serialLogs) {
+        lines.push(`[${formatLogTime(entry.ts)}] ${entry.text}`);
+      }
+    }
+
+    return lines.join('\n');
+  }
+
+  async function handleCopyAllDiagnostics() {
+    const report = buildDiagnosticReport();
+    try {
+      await navigator.clipboard.writeText(report);
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = report;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try {
+        document.execCommand('copy');
+      } finally {
+        document.body.removeChild(ta);
+      }
+    }
+    copiedDiag = true;
+    if (copiedTimer !== null) clearTimeout(copiedTimer);
+    copiedTimer = setTimeout(() => {
+      copiedDiag = false;
+      copiedTimer = null;
+    }, 1800);
+  }
 
   $: summaryRows = $recordingState.summary
     ? ([
@@ -282,6 +485,10 @@
     if (elapsedTimer !== null) {
       clearInterval(elapsedTimer);
       elapsedTimer = null;
+    }
+    if (copiedTimer !== null) {
+      clearTimeout(copiedTimer);
+      copiedTimer = null;
     }
   });
 </script>
@@ -324,6 +531,64 @@
 
   {#if isSectionOpen}
     <div class="lab-content">
+      {#if dev && devBoardPresets.length > 0}
+        <div class="dev-board-card">
+          <div class="dev-board-header">
+            <span class="subgroup-title">
+              <span class="material-symbols-outlined sub-icon">developer_board</span>
+              Board Presets
+              <span class="dev-board-meta">
+                {isCircleHud ? `Ø${effectiveW}` : `${effectiveW}×${effectiveH}`}{displayRotation !== 0 ? ` · ${displayRotation}°` : ''}
+              </span>
+            </span>
+
+            <div class="dev-orient-pills" role="group" aria-label="Display Orientation">
+              <button
+                type="button"
+                class="dev-orient-pill"
+                class:selected={activeOrientation === 'landscape'}
+                onclick={() => setOrientation('landscape')}
+              >
+                <span class="material-symbols-outlined orient-icon">crop_landscape</span>
+                Landscape
+              </button>
+              <button
+                type="button"
+                class="dev-orient-pill"
+                class:selected={activeOrientation === 'portrait'}
+                onclick={() => setOrientation('portrait')}
+              >
+                <span class="material-symbols-outlined orient-icon">crop_portrait</span>
+                Portrait
+              </button>
+            </div>
+          </div>
+
+          <div class="dev-preset-pills">
+            {#each devBoardPresets as preset (preset.id)}
+              <button
+                type="button"
+                class="dev-preset-pill"
+                class:planned={preset.planned}
+                class:selected={$hudConfig.shape === preset.shape &&
+                  (preset.shape === 'circle'
+                    ? ($hudConfig.diameter || 240) === preset.width
+                    : ($hudConfig.width || 240) === preset.width &&
+                      ($hudConfig.height || 240) === preset.height)}
+                onclick={() => applyDevBoardPreset(preset)}
+              >
+                <span>{preset.label}</span>
+                <span class="dev-preset-dim">
+                  {preset.shape === 'circle'
+                    ? `Ø${preset.width}`
+                    : `${preset.width}×${preset.height}`}
+                </span>
+              </button>
+            {/each}
+          </div>
+        </div>
+      {/if}
+
       <!-- 1. Demo Preset Routes -->
       <div class="lab-subgroup">
         <span class="subgroup-title">
@@ -331,18 +596,15 @@
           {$t.sim.demoRoutes}
         </span>
         <div class="m3-presets-row">
-          <button class="m3-filter-chip" onclick={() => loadPreset('monas-to-gbk')}>
-            <span class="chip-flag">🇮🇩</span> Monas → GBK
-          </button>
-          <button class="m3-filter-chip" onclick={() => loadPreset('eiffel-to-louvre')}>
-            <span class="chip-flag">🇫🇷</span> Eiffel → Louvre
-          </button>
-          <button class="m3-filter-chip" onclick={() => loadPreset('shibuya-to-shinjuku')}>
-            <span class="chip-flag">🇯🇵</span> Shibuya → Shinjuku
-          </button>
-          <button class="m3-filter-chip" onclick={() => loadPreset('golden-gate')}>
-            <span class="chip-flag">🇺🇸</span> Golden Gate
-          </button>
+          {#each RoutesService.getPresetRoutes() as preset (preset.id)}
+            <button
+              class="m3-filter-chip"
+              title={preset.description}
+              onclick={() => loadPreset(preset.id)}
+            >
+              <span class="chip-flag">{preset.flag}</span><span class="chip-label">{preset.label}</span>
+            </button>
+          {/each}
         </div>
       </div>
 
@@ -597,6 +859,18 @@
             <div class="perf-btn-group">
               <button
                 type="button"
+                class="lab-action-btn {copiedDiag ? 'btn-active-good' : ''}"
+                onclick={handleCopyAllDiagnostics}
+                title="Copy full diagnostic report (config, metrics, PWA logs, serial console)"
+              >
+                <span class="material-symbols-outlined btn-icon">
+                  {copiedDiag ? 'check' : 'content_copy'}
+                </span>
+                <span>{copiedDiag ? 'Copied' : 'Copy All'}</span>
+              </button>
+
+              <button
+                type="button"
                 class="lab-action-btn {$recordingState.active ? 'btn-active-danger' : ''}"
                 onclick={() => ($recordingState.active ? stopRecording() : startRecording())}
               >
@@ -649,6 +923,26 @@
                   <span class="m-key">GPS Hz</span>
                   <span class="m-val">{$pwaMetrics.gpsHz}</span>
                 </div>
+                <div class="metric-row">
+                  <span class="m-key">Engine</span>
+                  <span class="m-val m-val-compact">{engineSummary}</span>
+                </div>
+                <div class="metric-row">
+                  <span class="m-key">Zoom</span>
+                  <span class="m-val">{$hudConfig.scaleFactor ?? 2} px/m</span>
+                </div>
+                <div class="metric-row">
+                  <span class="m-key">Cached Tiles</span>
+                  <span class="m-val">{$flatMapTiles.size}</span>
+                </div>
+                <div class="metric-row">
+                  <span class="m-key">Route</span>
+                  <span class="m-val">{routePtsCount} pts · {routeStatusLabel}</span>
+                </div>
+                <div class="metric-row">
+                  <span class="m-key">Sync</span>
+                  <span class="m-val">{$kilasMapSyncState.phase}</span>
+                </div>
               </div>
             </div>
 
@@ -675,18 +969,46 @@
                   <span class="m-key">Coalesced</span>
                   <span class="m-val">{$pwaMetrics.bleCoalesced}</span>
                 </div>
+                <div class="metric-row">
+                  <span class="m-key">Device</span>
+                  <span class="m-val m-val-compact">{$bleMetrics.device?.name || '—'}</span>
+                </div>
+                <div class="metric-row">
+                  <span class="m-key">Store</span>
+                  <span class="m-val">{$kilasMapStoreState.ready ? 'ready' : '—'}</span>
+                </div>
+                <div class="metric-row">
+                  <span class="m-key">State</span>
+                  <span class="m-val">{$bleMetrics.status}</span>
+                </div>
               </div>
             </div>
 
             <!-- Stage 3: ESP32 Board -->
-            <div class="pipeline-card {!boardMetricsActive ? 'pipeline-dimmed' : ''}">
+            <div class="pipeline-card {!boardMetricsActive && !boardPerfFallbackActive ? 'pipeline-dimmed' : ''}">
               <div class="pipeline-card-head">
                 <span class="stage-badge">3</span>
                 <span class="stage-title">ESP32 Board</span>
               </div>
 
-              {#if !boardMetricsActive}
+              {#if !boardMetricsActive && !boardPerfFallbackActive}
                 <div class="board-placeholder">Connect USB &amp; enable metrics</div>
+              {:else if boardPerfFallbackActive}
+                <div class="metric-rows">
+                  <div class="metric-row">
+                    <span class="m-key">BLE Hz</span>
+                    <span class="m-val">{$boardMetrics.bleRxHz}</span>
+                  </div>
+                  <div class="metric-row">
+                    <span class="m-key">Draw Hz</span>
+                    <span class="m-val tone-{toneMin($boardMetrics.drawFps, 25, 15)}">{$boardMetrics.drawFps}</span>
+                  </div>
+                  <div class="metric-row">
+                    <span class="m-key">Route µs</span>
+                    <span class="m-val tone-{toneMax($boardMetrics.routeCbUs, 15000, 35000)}">{$boardMetrics.routeCbUs}</span>
+                  </div>
+                </div>
+                <div class="board-perf-note">Live from PERF serial line</div>
               {:else}
                 <div class="metric-rows">
                   <div class="metric-row">
@@ -912,6 +1234,88 @@
     padding-top: 6px;
   }
 
+  .dev-board-card {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 10px 12px;
+    border-radius: var(--md-shape-corner-medium);
+    background: var(--md-sys-color-surface-container-high);
+    border: 1px solid var(--md-sys-color-outline-variant);
+  }
+
+  .dev-board-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .dev-board-meta {
+    font-family: var(--md-sys-typescale-font-mono);
+    font-size: 10px;
+    font-weight: 600;
+    color: var(--md-sys-color-primary);
+    margin-left: 2px;
+  }
+
+  .dev-orient-pills {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .dev-orient-pill,
+  .dev-preset-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 9px;
+    border-radius: var(--md-shape-corner-full);
+    border: 1px solid var(--md-sys-color-outline-variant);
+    background: var(--md-sys-color-surface-container);
+    color: var(--md-sys-color-on-surface-variant);
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 0.15s;
+  }
+
+  .orient-icon {
+    font-size: 14px;
+  }
+
+  .dev-preset-pills {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .dev-preset-pill.planned {
+    border-style: dashed;
+  }
+
+  .dev-orient-pill:hover,
+  .dev-preset-pill:hover {
+    background: var(--md-sys-color-surface-container-highest);
+    color: var(--md-sys-color-on-surface);
+  }
+
+  .dev-orient-pill.selected,
+  .dev-preset-pill.selected {
+    background: var(--md-sys-color-primary-container);
+    color: var(--md-sys-color-on-primary-container);
+    border-color: var(--md-sys-color-primary);
+    border-style: solid;
+  }
+
+  .dev-preset-dim {
+    font-family: var(--md-sys-typescale-font-mono);
+    font-size: 10px;
+    opacity: 0.8;
+  }
+
   .lab-subgroup {
     display: flex;
     flex-direction: column;
@@ -944,31 +1348,36 @@
   }
 
   .m3-presets-row {
-    display: flex;
-    align-items: center;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 6px;
-    overflow-x: auto;
     padding: 2px 0;
-    scrollbar-width: none;
-  }
-
-  .m3-presets-row::-webkit-scrollbar {
-    display: none;
   }
 
   .m3-filter-chip {
     display: inline-flex;
     align-items: center;
+    justify-content: flex-start;
     gap: 6px;
-    padding: 6px 12px;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    padding: 6px 8px;
     border-radius: var(--md-shape-corner-small);
     background: var(--md-sys-color-surface-container-high);
     border: 1px solid var(--md-sys-color-outline-variant);
     color: var(--md-sys-color-on-surface);
-    font-size: 12px;
+    font-size: 11.5px;
     font-weight: 500;
     white-space: nowrap;
     transition: all 0.2s cubic-bezier(0.2, 0, 0, 1);
+  }
+
+  .chip-label {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .m3-filter-chip:hover {
@@ -1389,6 +1798,23 @@
     font-size: 11px;
     font-weight: 700;
     color: var(--md-sys-color-on-surface);
+  }
+
+  .m-val-compact {
+    max-width: 120px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    text-align: right;
+    font-size: 10px;
+  }
+
+  .board-perf-note {
+    font-family: var(--md-sys-typescale-font-mono);
+    font-size: 9px;
+    color: var(--md-sys-color-on-surface-variant);
+    opacity: 0.78;
+    margin-top: 2px;
   }
 
   .tone-good {

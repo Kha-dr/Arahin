@@ -6,6 +6,17 @@
 
 static const char *TAG = "input_hal";
 static QueueHandle_t s_out_queue = NULL;
+static volatile bool s_hold_reroute_armed = false;
+
+void input_hal_set_hold_reroute_armed(bool armed)
+{
+    s_hold_reroute_armed = armed;
+}
+
+bool input_hal_is_hold_reroute_armed(void)
+{
+    return s_hold_reroute_armed;
+}
 
 void input_hal_emit(arahin_input_event_type_t type, arahin_kilas_signal_t signal,
                     uint16_t param1, uint16_t param2)

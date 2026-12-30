@@ -202,7 +202,7 @@ lv_obj_t *hud_screen_standby_create(lv_obj_t *parent, const hud_theme_palette_t 
     lv_obj_center(fallback_lbl);
 #endif
 
-    /* Quiet Bottom Prompt */
+    /* Quiet Bottom Prompt (shown only on QR view, hidden on default Logo view) */
     s_scan_lbl = lv_label_create(s_root);
     lv_obj_set_style_text_font(s_scan_lbl, (HUD_MIN_DIM >= 360) ? &hud_font_barlow_18 : LV_FONT_DEFAULT, LV_PART_MAIN);
     lv_obj_set_style_text_color(s_scan_lbl, lv_color_hex(theme->accent_hex), LV_PART_MAIN);
@@ -212,6 +212,7 @@ lv_obj_t *hud_screen_standby_create(lv_obj_t *parent, const hud_theme_palette_t 
     lv_obj_set_style_text_align(s_scan_lbl, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
     lv_label_set_text_static(s_scan_lbl, "OPEN THE APP TO CONNECT");
     lv_obj_align(s_scan_lbl, LV_ALIGN_BOTTOM_MID, 0, -(HUD_H * 15) / 100);
+    lv_obj_add_flag(s_scan_lbl, LV_OBJ_FLAG_HIDDEN);
 
     return s_root;
 }
@@ -245,9 +246,16 @@ void hud_screen_standby_set_qr_visible(bool show_qr)
     if (show_qr) {
         lv_obj_add_flag(s_logo_box, LV_OBJ_FLAG_HIDDEN);
         lv_obj_remove_flag(s_qr_outer, LV_OBJ_FLAG_HIDDEN);
+        if (s_scan_lbl != NULL) {
+            lv_obj_set_style_opa(s_scan_lbl, s_is_dimmed ? LV_OPA_20 : LV_OPA_COVER, LV_PART_MAIN);
+            lv_obj_remove_flag(s_scan_lbl, LV_OBJ_FLAG_HIDDEN);
+        }
     } else {
         lv_obj_remove_flag(s_logo_box, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(s_qr_outer, LV_OBJ_FLAG_HIDDEN);
+        if (s_scan_lbl != NULL) {
+            lv_obj_add_flag(s_scan_lbl, LV_OBJ_FLAG_HIDDEN);
+        }
     }
 }
 
@@ -303,7 +311,9 @@ void hud_screen_standby_play_boot_anim(void)
 
     start_opa_fade_in(s_logo_box, 0, 450);
     start_opa_fade_in(s_title_lbl, 420, 460);
-    start_opa_fade_in(s_scan_lbl, 520, 430);
+    if (s_qr_outer != NULL && !lv_obj_has_flag(s_qr_outer, LV_OBJ_FLAG_HIDDEN)) {
+        start_opa_fade_in(s_scan_lbl, 520, 430);
+    }
 }
 
 void hud_screen_standby_set_dimmed(bool dimmed)

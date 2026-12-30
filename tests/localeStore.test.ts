@@ -46,7 +46,7 @@ describe('LocaleStore & i18n Tests', () => {
     assert.equal(translations.id.app.title, 'Arahin');
     assert.equal(translations.id.ble.kilas, 'KILAS');
     assert.equal(translations.id.ble.scanConnect, 'Pindai & Sambungkan Kilas');
-    assert.equal(translations.id.settings.colorPalette, 'Palet Warna HUD');
+    assert.equal(translations.id.settings.colorPalette, 'Warna Aksen');
     assert.equal(translations.id.tbt.turnLeft, '↰ Belok Kiri');
     assert.equal(translations.id.tbt.turnRight, '↱ Belok Kanan');
     assert.equal(translations.id.tbt.uTurn, '⮌ Putar Balik');
@@ -56,7 +56,7 @@ describe('LocaleStore & i18n Tests', () => {
     assert.equal(translations.en.app.title, 'Arahin');
     assert.equal(translations.en.ble.kilas, 'KILAS');
     assert.equal(translations.en.ble.scanConnect, 'Scan & Connect Kilas');
-    assert.equal(translations.en.settings.colorPalette, 'HUD Color Palette');
+    assert.equal(translations.en.settings.colorPalette, 'Accent Color');
     assert.equal(translations.en.tbt.turnLeft, '↰ Turn Left');
     assert.equal(translations.en.tbt.turnRight, '↱ Turn Right');
     assert.equal(translations.en.tbt.uTurn, '⮌ U-Turn');

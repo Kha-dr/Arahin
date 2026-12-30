@@ -3,6 +3,8 @@
     {
       "id": "waveshare_s3_amoled_175",
       "name": "Waveshare ESP32-S3-Touch-AMOLED-1.75",
+      "short_name": "Waveshare 1.75\"",
+      "ble_name": "Kilas Arahin 1.75",
       "chip": "esp32s3",
       "flash_size": "16MB",
       "hardware_type_id": 4,
@@ -20,9 +22,91 @@
         "i2c_addr": "0x5A"
       },
       "pmu": "AXP2101",
+      "imu": "QMI8658",
+      "gps": "LC76G (optional -G)",
       "config_header": "boards/waveshare_s3_amoled_175/board_def.h",
       "output_bin": "arahin_waveshare_s3_amoled_175.bin",
       "status": "supported"
+    },
+    {
+      "id": "esp32_cyd_28",
+      "name": "ESP32 CYD 2.8\"",
+      "short_name": "CYD 2.8\"",
+      "ble_name": "Kilas Arahin CYD",
+      "chip": "esp32",
+      "flash_size": "4MB",
+      "display": {
+        "width": 240,
+        "height": 320,
+        "shape": "cube",
+        "rotation": 0,
+        "controller": "ILI9341",
+        "bus": "SPI",
+        "brightness": "pwm"
+      },
+      "touch": null,
+      "output_bin": "",
+      "status": "planned"
+    },
+    {
+      "id": "esp32_c3_round_240",
+      "name": "C3 Round 1.28\"",
+      "short_name": "C3 Round 1.28\"",
+      "ble_name": "Kilas Arahin C3-R",
+      "chip": "esp32c3",
+      "flash_size": "4MB",
+      "display": {
+        "width": 240,
+        "height": 240,
+        "shape": "circle",
+        "rotation": 0,
+        "controller": "GC9A01",
+        "bus": "SPI",
+        "brightness": "pwm"
+      },
+      "touch": null,
+      "output_bin": "",
+      "status": "planned"
+    },
+    {
+      "id": "esp32_c3_oled_130",
+      "name": "C3 OLED 1.3\"",
+      "short_name": "C3 OLED 1.3\"",
+      "ble_name": "Kilas Arahin 1.3",
+      "chip": "esp32c3",
+      "flash_size": "4MB",
+      "display": {
+        "width": 128,
+        "height": 64,
+        "shape": "cube",
+        "rotation": 0,
+        "controller": "SH1106",
+        "bus": "I2C",
+        "brightness": "contrast"
+      },
+      "touch": null,
+      "output_bin": "",
+      "status": "planned"
+    },
+    {
+      "id": "esp32_c3_oled_042",
+      "name": "C3 Micro 0.42\"",
+      "short_name": "C3 Micro 0.42\"",
+      "ble_name": "Kilas Arahin 0.42",
+      "chip": "esp32c3",
+      "flash_size": "4MB",
+      "display": {
+        "width": 72,
+        "height": 40,
+        "shape": "cube",
+        "rotation": 0,
+        "controller": "SSD1306",
+        "bus": "I2C",
+        "brightness": "contrast"
+      },
+      "touch": null,
+      "output_bin": "",
+      "status": "planned"
     }
   ]
 }

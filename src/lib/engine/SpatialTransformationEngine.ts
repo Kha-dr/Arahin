@@ -6,6 +6,7 @@ import type {
   ScreenGhostBranch,
   ScreenPoint,
   RoadIntersection,
+  RoadElevation,
 } from "./types";
 import { GeoMath } from "./GeoMath";
 import { NAVIGATION_CONFIG } from "../config/navigationConfig";
@@ -13,6 +14,26 @@ import { NAVIGATION_CONFIG } from "../config/navigationConfig";
 export interface GhostIntersection {
   center: LatLng;
   branches: LatLng[][];
+}
+
+export function computeHudRiderYRatio(
+  is3D: boolean,
+  tiltDeg: number,
+  showTbt: boolean,
+  tbtHeightPercent?: number
+): number {
+  const clampedTilt = is3D ? Math.min(65, Math.max(0, Number(tiltDeg) || 0)) : 0;
+  const sinTilt = Math.sin((clampedTilt * Math.PI) / 180);
+  if (!showTbt) {
+    return is3D && clampedTilt > 0 ? Math.min(0.82, 0.66 + 0.14 * sinTilt) : 0.72;
+  }
+  const tbtFrac = Math.min(0.40, Math.max(0.12, (Number(tbtHeightPercent) || 22) / 100));
+  const usableFrac = 1.0 - tbtFrac;
+  if (!is3D || clampedTilt <= 0) {
+    return Math.min(usableFrac - 0.06, usableFrac * 0.78);
+  }
+  const baseFrac = usableFrac * (0.74 + 0.14 * sinTilt);
+  return Math.min(usableFrac - 0.05, Math.max(0.45, baseFrac));
 }
 
 /**
@@ -69,7 +90,14 @@ export class GhostRoadEngine {
 
 export class SpatialTransformationEngine {
   static readonly DEFAULT_SCALE_FACTOR = 2.0;
+  private static lastRouteSig = '';
+  private static lastNearestIndex = -1;
   private cumulativeDistancesCache = new WeakMap<LatLng[], Float64Array>();
+
+  static resetProgressHint(): void {
+    SpatialTransformationEngine.lastRouteSig = '';
+    SpatialTransformationEngine.lastNearestIndex = -1;
+  }
 
   private getCumulativeDistances(nodes: LatLng[]): Float64Array {
     const cached = this.cumulativeDistancesCache.get(nodes);
@@ -95,6 +123,7 @@ export class SpatialTransformationEngine {
    * @param deviceBearing Device azimuth/heading in degrees (0..360).
    * @param config HUD shape, scale factor, road width, and canvas dimensions.
    * @param realIntersections Optional actual road network intersections from OpenStreetMap.
+   * @param segmentElevations Optional per-segment elevation levels (length = nodes.length - 1).
    * @returns SpatialResult with binary byte array and curved intersecting ghost road branches.
    */
   transform(
@@ -103,6 +132,7 @@ export class SpatialTransformationEngine {
     deviceBearing: number = 0,
     config: HudConfig,
     realIntersections?: RoadIntersection[],
+    segmentElevations?: RoadElevation[],
   ): SpatialResult {
     if (!nodes || nodes.length === 0 || !currentLocation || isNaN(currentLocation.lat) || isNaN(currentLocation.lng)) {
       return {
@@ -119,11 +149,16 @@ export class SpatialTransformationEngine {
     }
 
     const safeBearing = Number.isFinite(deviceBearing) ? deviceBearing : 0;
-    const width = Math.max(32, Number(config.shape === "cube" ? config.width : config.diameter) || 240);
-    const height = Math.max(32, Number(config.shape === "cube" ? config.height : config.diameter) || 240);
-    // Keep 2.5D perspective scale identical across 240px and high-res (>255px) displays
+    const isCube = config.shape === "cube";
+    const isQuarterTurn = isCube && (config.displayRotation === 90 || config.displayRotation === 270);
+    const rawW = Math.max(32, Number(isCube ? config.width : config.diameter) || 240);
+    const rawH = Math.max(32, Number(isCube ? config.height : config.diameter) || 240);
+    const width = isQuarterTurn ? rawH : rawW;
+    const height = isQuarterTurn ? rawW : rawH;
+    // Keep 2.5D perspective scale consistent across all display sizes
     const baseScaleFactor = Math.max(0.1, Number(config.scaleFactor) || 2.0);
-    const safeScaleFactor = width > 255 ? baseScaleFactor * (width / 240) : baseScaleFactor;
+    const minDim = Math.min(width, height);
+    const safeScaleFactor = baseScaleFactor * (minDim / 240);
     const centerX = width / 2;
     const centerY = height / 2;
     const radius = width / 2;
@@ -134,35 +169,93 @@ export class SpatialTransformationEngine {
     const outerRadiusSq = outerRadius * outerRadius;
 
     const coords: number[] = [];
-    let minDistanceSq = Infinity;
-    let nearestIndex = 0;
+    const hasSegmentElevations = Boolean(
+      segmentElevations && nodes.length >= 2 && segmentElevations.length === nodes.length - 1
+    );
+    const routeSegmentElevations: RoadElevation[] | undefined = hasSegmentElevations ? [] : undefined;
+    let prevSrcIdx = -1;
 
-    // 1. Find closest route node to vehicle location using fast equirectangular comparison
-    for (let i = 0; i < nodes.length; i++) {
-      const node = nodes[i];
-      if (!node || isNaN(node.lat) || isNaN(node.lng)) continue;
+    const safeHeadingRad = (safeBearing * Math.PI) / 180;
+    const hx = Math.sin(safeHeadingRad);
+    const hy = Math.cos(safeHeadingRad);
 
-      const distSq = GeoMath.calculateDistanceFastSq(currentLocation, node);
-      if (distSq < minDistanceSq) {
-        minDistanceSq = distSq;
-        nearestIndex = i;
-      }
+    const routeSig = nodes.length >= 2
+      ? `${nodes.length}:${nodes[0].lat.toFixed(5)},${nodes[0].lng.toFixed(5)}:${nodes[nodes.length - 1].lat.toFixed(5)},${nodes[nodes.length - 1].lng.toFixed(5)}`
+      : '';
+    if (routeSig !== SpatialTransformationEngine.lastRouteSig) {
+      SpatialTransformationEngine.lastRouteSig = routeSig;
+      SpatialTransformationEngine.lastNearestIndex = -1;
     }
 
-    const minDistance = Number.isFinite(minDistanceSq)
-      ? GeoMath.calculateDistance(currentLocation, nodes[nearestIndex])
-      : Infinity;
+    // 1. Find closest heading-aligned route node to vehicle location using fast equirectangular comparison
+    const scanBestNode = (startIdx: number, endIdx: number): { idx: number; trueDist: number } => {
+      let bestEff = Infinity;
+      let bestIdx = startIdx;
+      for (let i = startIdx; i <= endIdx; i++) {
+        const node = nodes[i];
+        if (!node || isNaN(node.lat) || isNaN(node.lng)) continue;
+
+        const distSq = GeoMath.calculateDistanceFastSq(currentLocation, node);
+        const dist = Math.sqrt(distSq);
+        let headingPenalty = 0;
+        if (nodes.length >= 2) {
+          const seg = Math.min(i, nodes.length - 2);
+          const a = nodes[seg];
+          const b = nodes[seg + 1];
+          if (a && b && !isNaN(a.lat) && !isNaN(a.lng) && !isNaN(b.lat) && !isNaN(b.lng)) {
+            const cosLat = Math.cos((((a.lat + b.lat) * 0.5) * Math.PI) / 180);
+            const segEast = (b.lng - a.lng) * cosLat * 111320;
+            const segNorth = (b.lat - a.lat) * 111320;
+            const segLen = Math.hypot(segEast, segNorth);
+            if (segLen > 0.1) {
+              const cosDiff = (segEast * hx + segNorth * hy) / segLen;
+              headingPenalty = cosDiff < 0 ? 35 : cosDiff < 0.57 ? 12 : 0;
+            }
+          }
+        }
+        const effectiveDist = dist + headingPenalty;
+        if (effectiveDist < bestEff) {
+          bestEff = effectiveDist;
+          bestIdx = i;
+        }
+      }
+      const trueDist = Number.isFinite(bestEff)
+        ? GeoMath.calculateDistance(currentLocation, nodes[bestIdx])
+        : Infinity;
+      return { idx: bestIdx, trueDist };
+    };
+
+    let best: { idx: number; trueDist: number };
+    if (
+      SpatialTransformationEngine.lastNearestIndex >= 0 &&
+      SpatialTransformationEngine.lastNearestIndex < nodes.length
+    ) {
+      const winStart = Math.max(0, SpatialTransformationEngine.lastNearestIndex - 8);
+      const winEnd = Math.min(nodes.length - 1, SpatialTransformationEngine.lastNearestIndex + 40);
+      best = scanBestNode(winStart, winEnd);
+      if (best.trueDist > 60) {
+        best = scanBestNode(0, nodes.length - 1);
+      }
+    } else {
+      best = scanBestNode(0, nodes.length - 1);
+    }
+
+    const nearestIndex = best.idx;
+    const minDistance = best.trueDist;
+    SpatialTransformationEngine.lastNearestIndex = nearestIndex;
 
     // 2. Focus transformation on visible path with generous trailing route behind vehicle
     const startIndex = Math.max(0, nearestIndex - 12);
-    const endIndex = Math.min(nodes.length, nearestIndex + 24);
+    const endIndex = Math.min(nodes.length, nearestIndex + 64);
 
     const is3D = config.spatialTilt !== false;
     const tiltDeg = is3D ? Math.min(65, Math.max(0, Number(config.tiltAngle ?? 45))) : 0;
     const tiltRad = (tiltDeg * Math.PI) / 180;
     const sinTilt = Math.sin(tiltRad);
     const cosTiltHalf = Math.cos(tiltRad * 0.5);
-    const riderY = is3D && tiltDeg > 0 ? centerY + (height * 0.20) * sinTilt : centerY;
+    const showTbt = config.showTurnByTurn !== false;
+    const riderY = height * computeHudRiderYRatio(is3D, tiltDeg, showTbt, config.tbtHeightPercent);
+    let hasInsideForward = false;
 
     for (let i = startIndex; i < endIndex; i++) {
       const node = nodes[i];
@@ -190,7 +283,7 @@ export class SpatialTransformationEngine {
         }
       } else {
         rawX = centerX + dx * safeScaleFactor;
-        rawY = centerY - dy * safeScaleFactor;
+        rawY = riderY - dy * safeScaleFactor;
       }
 
       if (!Number.isFinite(rawX) || !Number.isFinite(rawY)) continue;
@@ -204,17 +297,30 @@ export class SpatialTransformationEngine {
           rawY <= height + padding;
       } else {
         const dx2 = rawX - centerX;
-        const dy2 = rawY - (is3D ? riderY : centerY);
+        const dy2 = rawY - riderY;
         isInside = dx2 * dx2 + dy2 * dy2 <= outerRadiusSq;
       }
 
       if (isInside) {
+        if (i >= nearestIndex) {
+          hasInsideForward = true;
+        }
         // Normalize >255px displays (e.g. 466x466 AMOLED) into 0..240 uint8 wire space
         const wireX = width > 255 ? (rawX * 240) / width : rawX;
         const wireY = height > 255 ? (rawY * 240) / height : rawY;
         const x = Math.min(255, Math.max(0, Math.round(wireX)));
         const y = Math.min(255, Math.max(0, Math.round(wireY)));
         coords.push(x, y);
+        if (routeSegmentElevations !== undefined) {
+          if (prevSrcIdx >= 0) {
+            routeSegmentElevations.push(
+              segmentElevations![Math.min(prevSrcIdx, segmentElevations!.length - 1)]
+            );
+          }
+          prevSrcIdx = i;
+        }
+      } else if (i > nearestIndex && hasInsideForward) {
+        break;
       }
     }
 
@@ -335,6 +441,16 @@ export class SpatialTransformationEngine {
       }
     }
 
+    let routeBearingDeg: number | undefined;
+    if (nodes.length >= 2) {
+      const fromNode = nearestIndex < nodes.length - 1 ? nodes[nearestIndex] : nodes[nearestIndex - 1];
+      const toNode = nearestIndex < nodes.length - 1 ? nodes[nearestIndex + 1] : nodes[nearestIndex];
+      const b = GeoMath.calculateBearing(fromNode, toNode);
+      if (Number.isFinite(b)) {
+        routeBearingDeg = b;
+      }
+    }
+
     const crossTrackDistanceMeters = Number.isFinite(minDistance) ? Math.round(minDistance) : 0;
     const isOffRoute = crossTrackDistanceMeters > NAVIGATION_CONFIG.OFF_ROUTE_THRESHOLD_METERS;
 
@@ -346,8 +462,10 @@ export class SpatialTransformationEngine {
       distanceToDestinationMeters: Math.round(distanceToDestinationMeters),
       crossTrackDistanceMeters,
       isOffRoute,
+      ...(routeBearingDeg !== undefined ? { routeBearingDeg } : {}),
       ghostSegments,
       ghostBranches,
+      ...(routeSegmentElevations !== undefined ? { routeSegmentElevations } : {}),
     };
   }
 

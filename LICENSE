@@ -1,8 +1,26 @@
-Copyright (c) 2026 Arahin / Khadir. All rights reserved.
+Copyright (c) 2025-2026 khadr.dev
 
-PROPRIETARY AND CONFIDENTIAL
+Arahin is dual-licensed by directory as follows:
 
-This software, firmware, design assets, and documentation are proprietary and confidential. 
-Unauthorized copying, reproduction, distribution, modification, public display, reverse engineering, 
-decompilation, or sublicensing of this software, via any medium, is strictly prohibited without the 
-prior express written permission of the copyright holder.
+1. Firmware (`hardware/esp32/`):
+   Licensed under the GNU General Public License v3.0 (GPL-3.0).
+   Full license text: hardware/esp32/LICENSE
+
+2. Web Companion & Flasher (`src/`, `static/`):
+   Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0).
+   Full license text: src/LICENSE
+
+3. Documentation & Visual Assets (`docs/`, `README.md`, `*.md`):
+   Licensed under the Creative Commons Attribution-NonCommercial-ShareAlike 4.0
+   International Public License (CC BY-NC-SA 4.0).
+   Full license text: docs/LICENSE
+
+4. Third-Party Components & External Data:
+   Third-party libraries, drivers, and map/routing data sources included or
+   referenced by this project retain their original licenses and copyright
+   notices. See THIRD_PARTY_NOTICES.md.
+
+Commercial Licensing:
+If you wish to distribute modified firmware or host a modified web companion
+without complying with the source-disclosure requirements of GPL-3.0 or
+AGPL-3.0, contact khadr.dev to obtain a separate commercial license.

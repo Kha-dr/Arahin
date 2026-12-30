@@ -9,6 +9,9 @@
 #include "esp_log.h"
 #include "esp_lvgl_port.h"
 #include "esp_timer.h"
+#include "gps_hal.h"
+#include "map_store.h"
+#include "route_store.h"
 #ifdef CONFIG_ARAHIN_DEV_METRICS
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -24,12 +27,13 @@ static const char *TAG = "hud_ui";
 #define HUD_TBT_ROAD_W      ((HUD_W * 62) / 100)
 #define HUD_STATUS_TOP_Y    ((HUD_H * 7) / 100)
 
-#define HUD_DEFAULT_ROAD_BASE_PX 10U
+#define HUD_DEFAULT_ROAD_BASE_PX 14U
 #define HUD_MAX_LANE_ARROWS      8U
+#define HUD_LOCAL_ROUTE_MAX_PTS  128U
 #if BOARD_DISP_COLOR_MODE == BOARD_COLOR_MONO_1BIT
 #define HUD_THEME_COUNT          1U
 #else
-#define HUD_THEME_COUNT          5U
+#define HUD_THEME_COUNT          6U
 #endif
 #define HUD_TURN_NOW_METERS      25U
 #define HUD_TOAST_DURATION_MS    1800U
@@ -50,6 +54,8 @@ static const hud_theme_palette_t s_themes[HUD_THEME_COUNT] = {
     { "EMERALD", 0x10B981U, 0x10B981U, 0x047857U, 0xFFB703U, 0x38BDF8U },
     /* 0x05 Mono */
     { "MONO",    0xE2E8F0U, 0x94A3B8U, 0x475569U, 0x38BDF8U, 0xFFB703U },
+    /* 0x06 Pink */
+    { "PINK",    0xFF2E93U, 0xFF70B8U, 0x9D174DU, 0x00F5FFU, 0xFFE066U },
 #endif
 };
 
@@ -61,14 +67,10 @@ static bool s_initialized = false;
 static bool s_is_dimmed = false;
 static uint8_t s_theme_idx = 0U; /* Default: Classic White (matches HudCanvas.svelte) */
 static uint8_t s_road_width_base = HUD_DEFAULT_ROAD_BASE_PX;
-static uint8_t s_rider_y_240 = 154U;
+static uint8_t s_rider_y_240 = 168U;
+static uint8_t s_tbt_height_pct = 22U;
 static uint8_t s_arrow_size_base = 14U;
 static bool s_show_ghost_roads = true;
-#if BOARD_DISP_COLOR_MODE == BOARD_COLOR_MONO_1BIT
-static uint8_t s_ghost_style = 2U; /* 0=solid, 1=outline, 2=dashed */
-#else
-static uint8_t s_ghost_style = 0U; /* 0=solid, 1=outline, 2=dashed */
-#endif
 static bool s_is_3d = true;
 static uint8_t s_tilt_deg = 45U;
 static float s_tilt_sin = 0.0f;
@@ -84,9 +86,42 @@ static bool s_tbt_user_hidden = false;
 static bool s_tbt_data_active = false;
 static bool s_turn_now = false;
 static uint8_t s_last_lane_mask = 0xFFU;
-static int s_look_ahead_step = 0;
 static bool s_look_ahead_active = false;
 static bool s_toast_active = false;
+static bool s_off_route_active = false;
+static bool s_off_route_before_start = false;
+static uint32_t s_off_route_dist_m = 0U;
+static uint8_t s_rec_state = 0U;
+static uint16_t s_edge_progress_permille = 0U;
+static uint8_t s_edge_color_id = HUD_EDGE_COLOR_THEME;
+static bool s_edge_flashing = false;
+
+static uint16_t s_route_hint_idx = 0U;
+static float s_la_target_m = 0.0f;
+static float s_la_cur_m = 0.0f;
+static float s_la_remaining_m = 0.0f;
+static float s_disp_scale_100 = 200.0f;
+static float s_target_scale_100 = 200.0f;
+static int64_t s_local_zoom_hold_until_us = 0;
+static float s_pan_east_m = 0.0f;
+static float s_pan_north_m = 0.0f;
+static bool s_has_eff_cam = false;
+static int32_t s_eff_cam_lat_e7 = 0;
+static int32_t s_eff_cam_lng_e7 = 0;
+static float s_eff_cam_heading_deg = 0.0f;
+static bool s_route_is_approach_leadin = false;
+
+static uint32_t s_last_map_store_gen = 0U;
+static arahin_map_pose_t s_last_map_pose;
+static bool s_has_last_map_pose = false;
+static double s_disp_lat_e7 = 0.0;
+static double s_disp_lng_e7 = 0.0;
+static float s_disp_map_heading_deg = 0.0f;
+static bool s_has_disp_pose = false;
+#if BOARD_DISP_COLOR_MODE == BOARD_COLOR_MONO_1BIT
+static bool s_pre_flat_is_3d = true;
+static uint8_t s_pre_flat_tilt_deg = 45U;
+#endif
 
 static hud_screen_t s_active_screen = HUD_SCREEN_STANDBY;
 static uint8_t s_brightness_pct = 50U;
@@ -121,7 +156,9 @@ static uint32_t s_dev_draw_frames = 0U;
 static uint64_t s_dev_draw_us_acc = 0U;
 #endif
 
-static lv_point_precise_t s_route_pts[ARAHIN_MAX_VECTOR_POINTS];
+static lv_point_precise_t s_route_pts[HUD_LOCAL_ROUTE_MAX_PTS];
+static uint8_t s_route_pt_seg_elev[HUD_LOCAL_ROUTE_MAX_PTS];
+static bool s_route_has_elev[4] = { false, false, false, false };
 
 #define HUD_ROUTE_SEG_MAX 160U
 
@@ -129,14 +166,22 @@ typedef struct {
     int16_t x0, y0, x1, y1;
     int16_t min_y, max_y;
     uint8_t width;
+    uint8_t elev;
     lv_opa_t opa;
 } hud_route_seg_t;
 
 static hud_route_seg_t s_route_segs[HUD_ROUTE_SEG_MAX];
 static uint16_t s_route_seg_count = 0U;
+
+static inline void clear_route_segs_locked(void)
+{
+    s_route_seg_count = 0U;
+    s_route_has_elev[0] = false;
+    s_route_has_elev[1] = false;
+    s_route_has_elev[2] = false;
+    s_route_has_elev[3] = false;
+}
 static lv_point_precise_t s_branch_pts[ARAHIN_MAX_INTERSECTIONS][2];
-static lv_point_precise_t s_maneuver_pts[10];
-static lv_point_precise_t s_maneuver_pts2[6];
 static lv_point_precise_t s_lane_pts[HUD_MAX_LANE_ARROWS][5];
 
 static char s_dist_buf[24];
@@ -154,6 +199,7 @@ static lv_obj_t *s_screen_ota = NULL;
 static lv_obj_t *s_bg_overlay = NULL;
 static lv_obj_t *s_bezel_ring = NULL;
 static lv_obj_t *s_map_clip = NULL;
+static lv_obj_t *s_flat_map_overlay = NULL;
 static lv_obj_t *s_ghost_overlay = NULL;
 static lv_obj_t *s_route_overlay = NULL;
 static lv_obj_t *s_compass_overlay = NULL;
@@ -163,27 +209,48 @@ static lv_obj_t *s_lbl_e = NULL;
 static lv_obj_t *s_lbl_s = NULL;
 static lv_obj_t *s_lbl_w = NULL;
 static lv_obj_t *s_chevron_obj = NULL;
+#if BOARD_HAS_TOUCH
+static lv_obj_t *s_zoom_slider_overlay = NULL;
+#endif
 
 /* Top-center Status / Look-Ahead / Toast Pill */
 static lv_obj_t *s_status_pill = NULL;
 static lv_obj_t *s_status_dot = NULL;
 static lv_obj_t *s_status_label = NULL;
+static lv_obj_t *s_nav_rec_box = NULL;
+static lv_obj_t *s_nav_rec_dot = NULL;
+
+/* Unified Edge Ring (on lv_layer_top()) */
+#if BOARD_DISPLAY_SHAPE == BOARD_SHAPE_CIRCLE
+static lv_obj_t *s_edge_arc = NULL;
+#else
+static lv_obj_t *s_edge_border = NULL;
+static lv_obj_t *s_edge_bar = NULL;
+#endif
 
 /* Unified Full-Width Bottom TBT Dock */
 static lv_obj_t *s_tbt_dock = NULL;
 static lv_obj_t *s_road_label = NULL;
 static lv_obj_t *s_maneuver_row = NULL;
-static lv_obj_t *s_maneuver_line = NULL;
-static lv_obj_t *s_maneuver_line2 = NULL;
+static lv_obj_t *s_maneuver_glyph_box = NULL;
+static uint8_t s_maneuver_opcode = ARAHIN_MANEUVER_STRAIGHT;
+static lv_color_t s_maneuver_color;
 static lv_obj_t *s_dist_label = NULL;
 static lv_obj_t *s_lane_pill = NULL;
 static lv_obj_t *s_lane_slots[HUD_MAX_LANE_ARROWS];
 static lv_obj_t *s_lane_lines[HUD_MAX_LANE_ARROWS];
+static lv_obj_t *s_level_cue_pill = NULL;
+static lv_obj_t *s_level_cue_label = NULL;
+static uint8_t s_level_cue = 0U;
 
 /* Static-lifetime timers (created once in init, paused/reset without alloc) */
 static lv_timer_t *s_toast_timer = NULL;
 static lv_timer_t *s_look_ahead_timer = NULL;
+static lv_timer_t *s_la_anim_timer = NULL;
 static lv_timer_t *s_compass_smooth_timer = NULL;
+#if !HUD_ANIM_ENABLED
+static lv_timer_t *s_edge_flash_timer = NULL;
+#endif
 
 /* -------------------------------------------------------------------------- */
 /* Coordinate & Geometry Helpers                                              */
@@ -248,7 +315,7 @@ static inline lv_opa_t apply_3d_horizon_fade(lv_opa_t opa, int32_t my, int32_t h
     if (my <= horizon_y) {
         return 0;
     }
-    int32_t fade_band = (HUD_H * 16) / 100;
+    int32_t fade_band = (HUD_H * 12) / 100;
     if (fade_band < 1) {
         fade_band = 1;
     }
@@ -256,7 +323,7 @@ static inline lv_opa_t apply_3d_horizon_fade(lv_opa_t opa, int32_t my, int32_t h
         return opa;
     }
     int32_t t = my - horizon_y;
-    int32_t faded = ((int32_t)opa * t * t) / (fade_band * fade_band);
+    int32_t faded = ((int32_t)opa * t) / fade_band;
     return (faded < 6) ? 0 : (lv_opa_t)faded;
 }
 
@@ -547,8 +614,287 @@ static void bg_rings_draw_event_cb(lv_event_t *e)
     }
 }
 
+static uint16_t clamp_scale_100(uint16_t raw)
+{
+    if (raw == 0U) {
+        return 200U;
+    }
+    if (raw < HUD_SCALE_MIN_100) {
+        return HUD_SCALE_MIN_100;
+    }
+    if (raw > HUD_SCALE_MAX_100) {
+        return HUD_SCALE_MAX_100;
+    }
+    return raw;
+}
+
+static uint16_t get_disp_scale_100_clamped(void)
+{
+    long v = lroundf(s_disp_scale_100);
+    if (v < (long)HUD_SCALE_MIN_100) {
+        return HUD_SCALE_MIN_100;
+    }
+    if (v > (long)HUD_SCALE_MAX_100) {
+        return HUD_SCALE_MAX_100;
+    }
+    return (uint16_t)v;
+}
+
+static void apply_pan_offset_locked(int32_t base_lat_e7, int32_t base_lng_e7,
+                                    int32_t *out_lat_e7, int32_t *out_lng_e7)
+{
+    float cos_lat = cosf((float)base_lat_e7 * 1e-7f * ((float)M_PI / 180.0f));
+    if (cos_lat < 0.01f) {
+        cos_lat = 0.01f;
+    }
+    int32_t d_lat_e7 = (int32_t)lroundf(s_pan_north_m / 0.011132f);
+    int32_t d_lng_e7 = (int32_t)lroundf(s_pan_east_m / (0.011132f * cos_lat));
+    *out_lat_e7 = base_lat_e7 + d_lat_e7;
+    *out_lng_e7 = base_lng_e7 + d_lng_e7;
+}
+
+static void get_flat_map_tier_colors(lv_color_t *t0, lv_color_t *t1, lv_color_t *t2)
+{
+#if BOARD_DISP_COLOR_MODE == BOARD_COLOR_MONO_1BIT
+    *t0 = lv_color_hex(HUD_COLOR_WHITE);
+    *t1 = lv_color_hex(HUD_COLOR_WHITE);
+    *t2 = lv_color_hex(HUD_COLOR_WHITE);
+#else
+    *t0 = lv_color_hex(0x8496AEU);
+    *t1 = lv_color_hex(0x64748BU);
+    *t2 = lv_color_hex(0x475569U);
+#endif
+}
+
+static void flat_map_draw_event_cb(lv_event_t *e)
+{
+    if (!hud_flat_map_is_enabled() || s_nav_mode == ARAHIN_NAV_MODE_COMPASS) {
+        return;
+    }
+
+    lv_layer_t *layer = lv_event_get_layer(e);
+    if (layer == NULL) {
+        return;
+    }
+
+    int32_t rider_y_px = (HUD_H * (int32_t)s_rider_y_240) / 240;
+    uint16_t disp_scale_100 = get_disp_scale_100_clamped();
+    int32_t base_route_w = get_scaled_road_width();
+    uint16_t base_scale = (s_has_last_map_pose && s_last_map_pose.scale_px_per_100m >= 60U) ? s_last_map_pose.scale_px_per_100m : disp_scale_100;
+    int32_t eff_route_w = (base_scale > 0U) ? (int32_t)((base_route_w * (int32_t)disp_scale_100 + (int32_t)(base_scale / 2U)) / (int32_t)base_scale) : base_route_w;
+    lv_color_t t0;
+    lv_color_t t1;
+    lv_color_t t2;
+    get_flat_map_tier_colors(&t0, &t1, &t2);
+
+    bool map_3d = s_is_3d && (s_tilt_deg > 0U);
+    if (s_has_eff_cam) {
+        uint16_t eff_heading = (uint16_t)(((int32_t)lroundf(s_eff_cam_heading_deg) % 360 + 360) % 360);
+        hud_flat_map_prepare_at(HUD_W, HUD_H, rider_y_px,
+                                s_eff_cam_lat_e7, s_eff_cam_lng_e7, eff_heading,
+                                disp_scale_100, map_3d, s_tilt_deg, s_horizon_y, eff_route_w);
+    } else if (s_has_last_map_pose) {
+        int32_t cam_lat_e7 = s_has_disp_pose ? (int32_t)llround(s_disp_lat_e7) : s_last_map_pose.lat_e7;
+        int32_t cam_lng_e7 = s_has_disp_pose ? (int32_t)llround(s_disp_lng_e7) : s_last_map_pose.lng_e7;
+        uint16_t cam_hdg = s_has_disp_pose
+            ? (uint16_t)(((int32_t)lroundf(s_disp_map_heading_deg) % 360 + 360) % 360)
+            : s_last_map_pose.heading_deg;
+        if (s_look_ahead_active && !route_store_has_nav_route()) {
+            apply_pan_offset_locked(cam_lat_e7, cam_lng_e7, &cam_lat_e7, &cam_lng_e7);
+        }
+        hud_flat_map_prepare_at(HUD_W, HUD_H, rider_y_px,
+                                cam_lat_e7, cam_lng_e7, cam_hdg,
+                                disp_scale_100, map_3d, s_tilt_deg, s_horizon_y, eff_route_w);
+    } else {
+        hud_flat_map_prepare_at(HUD_W, HUD_H, rider_y_px,
+                                0, 0, 0U, disp_scale_100, false, 0U, 0, eff_route_w);
+    }
+
+    hud_flat_map_draw_elev(layer, ROAD_ELEV_TUNNEL, t0, t1, t2);
+    hud_flat_map_draw_elev(layer, ROAD_ELEV_GROUND, t0, t1, t2);
+}
+
+#if BOARD_HAS_TOUCH
+static void get_zoom_slider_bbox(lv_area_t *out_bbox)
+{
+    int32_t dot_r = HUD_SCALE(6);
+    if (dot_r < 4) {
+        dot_r = 4;
+    }
+
+#if (BOARD_DISPLAY_SHAPE == BOARD_SHAPE_CIRCLE)
+    int32_t arc_r = HUD_BEZEL_RADIUS - HUD_SCALE(10);
+    int32_t arc_w = HUD_SCALE(6);
+    if (arc_w < 4) {
+        arc_w = 4;
+    }
+    if (arc_r <= arc_w) {
+        arc_r = arc_w + 1;
+    }
+    int32_t sx1 = HUD_CX + (int32_t)(((arc_r - arc_w) * 66) / 100) - dot_r - 2;
+    int32_t sx2 = HUD_CX + arc_r + dot_r + 2;
+    int32_t y_span = (int32_t)((arc_r * 75) / 100) + dot_r + arc_w + 2;
+    int32_t sy1 = HUD_CY - y_span;
+    int32_t sy2 = HUD_CY + y_span;
+#else
+    int32_t x = HUD_W - HUD_SCALE(12);
+    int32_t y_top = (HUD_H * 18) / 100;
+    int32_t y_bot = (HUD_H * 82) / 100;
+    int32_t track_w = HUD_SCALE(5);
+    if (track_w < 3) {
+        track_w = 3;
+    }
+    int32_t half_w = track_w / 2;
+    int32_t x_pad = (dot_r > (track_w - half_w)) ? dot_r : (track_w - half_w);
+    int32_t sx1 = x - x_pad - 2;
+    int32_t sx2 = x + x_pad + 2;
+    int32_t sy1 = y_top - dot_r - 2;
+    int32_t sy2 = y_bot + dot_r + 2;
+#endif
+
+    if (sx1 < 0) { sx1 = 0; }
+    if (sy1 < 0) { sy1 = 0; }
+    if (sx2 >= HUD_W) { sx2 = HUD_W - 1; }
+    if (sy2 >= HUD_H) { sy2 = HUD_H - 1; }
+
+    out_bbox->x1 = sx1;
+    out_bbox->y1 = sy1;
+    out_bbox->x2 = sx2;
+    out_bbox->y2 = sy2;
+}
+
+static void invalidate_zoom_slider_locked(void)
+{
+    if (s_zoom_slider_overlay == NULL) {
+        return;
+    }
+    lv_area_t bbox;
+    get_zoom_slider_bbox(&bbox);
+    if (bbox.x1 <= bbox.x2 && bbox.y1 <= bbox.y2) {
+        lv_obj_invalidate_area(s_zoom_slider_overlay, &bbox);
+    }
+}
+
+static void zoom_slider_draw_event_cb(lv_event_t *e)
+{
+    if (!s_look_ahead_active) {
+        return;
+    }
+
+    lv_layer_t *layer = lv_event_get_layer(e);
+    if (layer == NULL) {
+        return;
+    }
+
+    lv_area_t bbox;
+    get_zoom_slider_bbox(&bbox);
+    if (layer->_clip_area.x2 < bbox.x1 || layer->_clip_area.x1 > bbox.x2 ||
+        layer->_clip_area.y2 < bbox.y1 || layer->_clip_area.y1 > bbox.y2) {
+        return;
+    }
+
+    float t = (s_disp_scale_100 - (float)HUD_SCALE_MIN_100) /
+              (float)(HUD_SCALE_MAX_100 - HUD_SCALE_MIN_100);
+    if (t < 0.0f) {
+        t = 0.0f;
+    } else if (t > 1.0f) {
+        t = 1.0f;
+    }
+
+#if (BOARD_DISPLAY_SHAPE == BOARD_SHAPE_CIRCLE)
+    int32_t arc_r = HUD_BEZEL_RADIUS - HUD_SCALE(10);
+    int32_t arc_w = HUD_SCALE(6);
+    if (arc_w < 4) {
+        arc_w = 4;
+    }
+    if (arc_r <= arc_w) {
+        arc_r = arc_w + 1;
+    }
+
+    lv_draw_arc_dsc_t arc_dsc;
+    lv_draw_arc_dsc_init(&arc_dsc);
+    arc_dsc.center.x = HUD_CX;
+    arc_dsc.center.y = HUD_CY;
+    arc_dsc.radius = (uint16_t)arc_r;
+    arc_dsc.width = arc_w;
+    arc_dsc.rounded = 1;
+    arc_dsc.opa = LV_OPA_COVER;
+
+    arc_dsc.color = lv_color_hex(0x334155U);
+    arc_dsc.start_angle = (lv_value_precise_t)312;
+    arc_dsc.end_angle = (lv_value_precise_t)48;
+    lv_draw_arc(layer, &arc_dsc);
+
+    float thumb_deg = 48.0f - (t * 96.0f);
+    float active_start = (thumb_deg < 0.0f) ? (thumb_deg + 360.0f) : thumb_deg;
+    if (fabsf(48.0f - thumb_deg) >= 0.5f) {
+        arc_dsc.color = lv_color_hex(HUD_COLOR_AMBER);
+        arc_dsc.start_angle = (lv_value_precise_t)active_start;
+        arc_dsc.end_angle = (lv_value_precise_t)48;
+        lv_draw_arc(layer, &arc_dsc);
+    }
+
+    float thumb_rad = thumb_deg * ((float)M_PI / 180.0f);
+    float r_mid = (float)arc_r - ((float)arc_w * 0.5f);
+    int32_t tx = HUD_CX + (int32_t)lroundf(r_mid * cosf(thumb_rad));
+    int32_t ty = HUD_CY + (int32_t)lroundf(r_mid * sinf(thumb_rad));
+#else
+    int32_t x = HUD_W - HUD_SCALE(12);
+    int32_t y_top = (HUD_H * 18) / 100;
+    int32_t y_bot = (HUD_H * 82) / 100;
+    int32_t track_w = HUD_SCALE(5);
+    if (track_w < 3) {
+        track_w = 3;
+    }
+    int32_t half_w = track_w / 2;
+    int32_t ty = y_bot - (int32_t)lroundf(t * (float)(y_bot - y_top));
+
+    lv_draw_rect_dsc_t bar_dsc;
+    lv_draw_rect_dsc_init(&bar_dsc);
+    bar_dsc.radius = LV_RADIUS_CIRCLE;
+    bar_dsc.bg_opa = LV_OPA_COVER;
+
+    bar_dsc.bg_color = lv_color_hex(0x334155U);
+    lv_area_t track_area = { x - half_w, y_top, x + (track_w - half_w), y_bot };
+    lv_draw_rect(layer, &bar_dsc, &track_area);
+
+    if (ty < y_bot) {
+        bar_dsc.bg_color = lv_color_hex(HUD_COLOR_AMBER);
+        lv_area_t fill_area = { x - half_w, ty, x + (track_w - half_w), y_bot };
+        lv_draw_rect(layer, &bar_dsc, &fill_area);
+    }
+    int32_t tx = x;
+#endif
+
+    int32_t dot_r = HUD_SCALE(6);
+    if (dot_r < 4) {
+        dot_r = 4;
+    }
+    int32_t inner_r = dot_r / 2;
+    if (inner_r < 2) {
+        inner_r = 2;
+    }
+
+    lv_draw_rect_dsc_t dot_dsc;
+    lv_draw_rect_dsc_init(&dot_dsc);
+    dot_dsc.radius = LV_RADIUS_CIRCLE;
+    dot_dsc.bg_opa = LV_OPA_COVER;
+
+    dot_dsc.bg_color = lv_color_hex(HUD_COLOR_AMBER);
+    lv_area_t outer_area = { tx - dot_r, ty - dot_r, tx + dot_r, ty + dot_r };
+    lv_draw_rect(layer, &dot_dsc, &outer_area);
+
+    dot_dsc.bg_color = lv_color_hex(HUD_COLOR_WHITE);
+    lv_area_t inner_area = { tx - inner_r, ty - inner_r, tx + inner_r, ty + inner_r };
+    lv_draw_rect(layer, &dot_dsc, &inner_area);
+}
+#endif /* BOARD_HAS_TOUCH */
+
 static void ghost_draw_event_cb(lv_event_t *e)
 {
+    if (hud_flat_map_is_enabled() && hud_flat_map_has_cached_tiles_here()) {
+        return;
+    }
     if (!s_show_ghost_roads || s_ghost_count == 0U) {
         return;
     }
@@ -559,13 +905,15 @@ static void ghost_draw_event_cb(lv_event_t *e)
     }
 
     int32_t road_w = get_scaled_road_width();
+    if (hud_flat_map_is_enabled()) {
+        road_w = (road_w * 85 + 50) / 100;
+        if (road_w < 3) {
+            road_w = 3;
+        }
+    }
     int32_t ghost_w = (road_w * 3) / 4;
     if (ghost_w < 3) {
         ghost_w = 3;
-    }
-    int32_t dashed_w = (road_w * 45) / 100;
-    if (dashed_w < 3) {
-        dashed_w = 3;
     }
     int32_t inner_w = ghost_w - 4;
     if (inner_w < 2) {
@@ -579,24 +927,23 @@ static void ghost_draw_event_cb(lv_event_t *e)
 
     lv_draw_line_dsc_t dsc;
     lv_draw_line_dsc_init(&dsc);
+#if BOARD_DISP_COLOR_MODE == BOARD_COLOR_MONO_1BIT
+    dsc.color = lv_color_hex(HUD_COLOR_WHITE);
+#else
     dsc.color = lv_color_hex(HUD_COLOR_GHOST_ROAD);
-
-    if (s_ghost_style == 2U) {
-        dsc.width = dashed_w;
-        dsc.dash_width = HUD_SCALE(4);
-        dsc.dash_gap = HUD_SCALE(5);
-    } else {
-        dsc.width = ghost_w;
-    }
+#endif
+    dsc.width = ghost_w;
 
     lv_draw_line_dsc_t inner_dsc;
-    if (s_ghost_style == 1U) {
-        lv_draw_line_dsc_init(&inner_dsc);
-        inner_dsc.color = lv_color_hex(0x0B1120U);
-        inner_dsc.width = inner_w;
-        inner_dsc.round_start = 1;
-        inner_dsc.round_end = 0;
-    }
+    lv_draw_line_dsc_init(&inner_dsc);
+#if BOARD_DISP_COLOR_MODE == BOARD_COLOR_MONO_1BIT
+    inner_dsc.color = lv_color_hex(HUD_COLOR_BLACK);
+#else
+    inner_dsc.color = lv_color_hex(0x0B1120U);
+#endif
+    inner_dsc.width = inner_w;
+    inner_dsc.round_start = 1;
+    inner_dsc.round_end = 0;
 
     int32_t clip_y1 = layer->_clip_area.y1 - ghost_w - 2;
     int32_t clip_y2 = layer->_clip_area.y2 + ghost_w + 2;
@@ -636,35 +983,41 @@ static void ghost_draw_event_cb(lv_event_t *e)
             dsc.p1.y = (lv_value_precise_t)sy0;
             dsc.p2.x = (lv_value_precise_t)sx1;
             dsc.p2.y = (lv_value_precise_t)sy1;
+#if BOARD_DISP_COLOR_MODE == BOARD_COLOR_MONO_1BIT
+            dsc.opa = LV_OPA_COVER;
+#else
             dsc.opa = opa;
+#endif
             dsc.round_start = (s == 0) ? 1 : 0;
             dsc.round_end = 0;
             lv_draw_line(layer, &dsc);
         }
 
-        if (s_ghost_style == 1U) {
-            /* Fade hollow dark core smoothly with outer curbs so tip dissolves cleanly */
-            for (int32_t s = 0; s < k_steps - 1; s++) {
-                int32_t sx0 = x0 + ((x1 - x0) * s) / k_steps;
-                int32_t sy0 = y0 + ((y1 - y0) * s) / k_steps;
-                int32_t sx1 = x0 + ((x1 - x0) * (s + 1)) / k_steps;
-                int32_t sy1 = y0 + ((y1 - y0) * (s + 1)) / k_steps;
-                int32_t mid_y = (sy0 + sy1) / 2;
-                lv_opa_t opa = (lv_opa_t)((255 * (k_steps - s)) / k_steps);
-                opa = (lv_opa_t)(((int32_t)opa * (int32_t)anchor_opa) / 255);
-                opa = apply_3d_horizon_fade(opa, mid_y, horizon_y);
-                opa = apply_tail_fade(opa, mid_y, rider_y);
-                if (opa < 10) {
-                    continue;
-                }
-                inner_dsc.p1.x = (lv_value_precise_t)sx0;
-                inner_dsc.p1.y = (lv_value_precise_t)sy0;
-                inner_dsc.p2.x = (lv_value_precise_t)sx1;
-                inner_dsc.p2.y = (lv_value_precise_t)sy1;
-                inner_dsc.opa = opa;
-                inner_dsc.round_start = (s == 0) ? 1 : 0;
-                lv_draw_line(layer, &inner_dsc);
+        /* Fade hollow dark core smoothly with outer curbs so tip dissolves cleanly */
+        for (int32_t s = 0; s < k_steps - 1; s++) {
+            int32_t sx0 = x0 + ((x1 - x0) * s) / k_steps;
+            int32_t sy0 = y0 + ((y1 - y0) * s) / k_steps;
+            int32_t sx1 = x0 + ((x1 - x0) * (s + 1)) / k_steps;
+            int32_t sy1 = y0 + ((y1 - y0) * (s + 1)) / k_steps;
+            int32_t mid_y = (sy0 + sy1) / 2;
+            lv_opa_t opa = (lv_opa_t)((255 * (k_steps - s)) / k_steps);
+            opa = (lv_opa_t)(((int32_t)opa * (int32_t)anchor_opa) / 255);
+            opa = apply_3d_horizon_fade(opa, mid_y, horizon_y);
+            opa = apply_tail_fade(opa, mid_y, rider_y);
+            if (opa < 10) {
+                continue;
             }
+            inner_dsc.p1.x = (lv_value_precise_t)sx0;
+            inner_dsc.p1.y = (lv_value_precise_t)sy0;
+            inner_dsc.p2.x = (lv_value_precise_t)sx1;
+            inner_dsc.p2.y = (lv_value_precise_t)sy1;
+#if BOARD_DISP_COLOR_MODE == BOARD_COLOR_MONO_1BIT
+            inner_dsc.opa = LV_OPA_COVER;
+#else
+            inner_dsc.opa = opa;
+#endif
+            inner_dsc.round_start = (s == 0) ? 1 : 0;
+            lv_draw_line(layer, &inner_dsc);
         }
     }
 }
@@ -684,7 +1037,8 @@ static inline void append_route_seg(const route_cache_ctx_t *ctx,
                                     int32_t y0,
                                     int32_t x1,
                                     int32_t y1,
-                                    bool is_tail)
+                                    bool is_tail,
+                                    uint8_t elev)
 {
     if (s_route_seg_count >= HUD_ROUTE_SEG_MAX) {
         return;
@@ -692,8 +1046,9 @@ static inline void append_route_seg(const route_cache_ctx_t *ctx,
 
     int32_t mx = (x0 + x1) / 2;
     int32_t my = (y0 + y1) / 2;
+    /* Outer bezel fade centered on screen center (HUD_CX, HUD_CY) so 3D ahead road stays full opacity to the horizon */
     int32_t dx = mx - HUD_CX;
-    int32_t dy = my - ctx->rider_y;
+    int32_t dy = my - HUD_CY;
     int32_t dist_sq = (dx * dx) + (dy * dy);
 
     lv_opa_t opa;
@@ -708,11 +1063,6 @@ static inline void append_route_seg(const route_cache_ctx_t *ctx,
             return;
         }
         opa = (lv_opa_t)a;
-    }
-
-    opa = apply_3d_horizon_fade(opa, my, ctx->horizon_y);
-    if (opa < 10) {
-        return;
     }
 
     if (is_tail) {
@@ -730,7 +1080,7 @@ static inline void append_route_seg(const route_cache_ctx_t *ctx,
         } else if (t_y > ctx->span_y) {
             t_y = ctx->span_y;
         }
-        int32_t pct = 38 + ((62 * t_y) / ctx->span_y);
+        int32_t pct = 45 + ((55 * t_y) / ctx->span_y);
         seg_w = (ctx->road_w * pct) / 100;
         if (seg_w < 2) {
             seg_w = 2;
@@ -748,28 +1098,39 @@ static inline void append_route_seg(const route_cache_ctx_t *ctx,
     seg->min_y = (int16_t)(y_lo - pad);
     seg->max_y = (int16_t)(y_hi + pad);
     seg->width = (uint8_t)seg_w;
+    seg->elev = elev;
     seg->opa = opa;
+    if (elev < 4U) {
+        s_route_has_elev[elev] = true;
+    }
 }
 
 /** Pre-compute drawable route segments with 3D taper and fade once per route/view update. */
 static void rebuild_route_draw_cache_locked(void)
 {
-    s_route_seg_count = 0U;
+    clear_route_segs_locked();
     if (s_route_count < 2U) {
         return;
     }
 
     int32_t road_w = get_scaled_road_width();
+    if (hud_flat_map_is_enabled()) {
+        road_w = (road_w * 85 + 50) / 100;
+        if (road_w < 3) {
+            road_w = 3;
+        }
+    }
     int32_t rider_y = (HUD_H * (int32_t)s_rider_y_240) / 240;
     int32_t horizon_y = s_horizon_y;
     int32_t span_y = rider_y - horizon_y;
-    int32_t grad_r = (HUD_MIN_DIM * 48) / 100;
-    if (grad_r < 20) {
-        grad_r = 20;
+    bool use_3d = s_is_3d && (s_tilt_deg > 0U) && (horizon_y > 0);
+    int32_t outer_r = (HUD_MIN_DIM * 50) / 100;
+    if (outer_r < 20) {
+        outer_r = 20;
     }
-    int32_t inner_r = (grad_r * 45) / 100;
+    int32_t inner_r = use_3d ? ((outer_r * 86) / 100) : ((outer_r * 74) / 100);
     int32_t inner_r_sq = inner_r * inner_r;
-    int32_t outer_r_sq = grad_r * grad_r;
+    int32_t outer_r_sq = outer_r * outer_r;
     int32_t fade_span_sq = outer_r_sq - inner_r_sq;
     if (fade_span_sq < 1) {
         fade_span_sq = 1;
@@ -786,37 +1147,151 @@ static void rebuild_route_draw_cache_locked(void)
     };
 
     int32_t tail_start = rider_y + (HUD_H * 12) / 100;
-    int32_t horizon_fade_end = horizon_y + ((HUD_H * 16) / 100);
-    uint8_t n = (s_route_count > ARAHIN_MAX_VECTOR_POINTS) ? ARAHIN_MAX_VECTOR_POINTS : s_route_count;
+    uint8_t n = (s_route_count > HUD_LOCAL_ROUTE_MAX_PTS) ? HUD_LOCAL_ROUTE_MAX_PTS : s_route_count;
 
     for (uint8_t i = 0U; i < (uint8_t)(n - 1U); i++) {
         int32_t x0 = (int32_t)s_route_pts[i].x;
         int32_t y0 = (int32_t)s_route_pts[i].y;
         int32_t x1 = (int32_t)s_route_pts[i + 1U].x;
         int32_t y1 = (int32_t)s_route_pts[i + 1U].y;
+        uint8_t elev = (i < (uint8_t)(s_route_count - 1U)) ? s_route_pt_seg_elev[i] : ROAD_ELEV_GROUND;
+        if (elev >= 4U) {
+            elev = ROAD_ELEV_GROUND;
+        }
 
-        bool in_tail = s_is_3d && s_tilt_deg > 0U && (y0 > tail_start || y1 > tail_start);
-        bool in_horizon = s_is_3d && s_tilt_deg > 0U && (y0 < horizon_fade_end || y1 < horizon_fade_end);
+        if (use_3d) {
+            /* Strictly clip route segments at the 3D skyline so long/overpass segments never cross into the compass */
+            if (y0 <= horizon_y && y1 <= horizon_y) {
+                continue;
+            }
+            if (y0 < horizon_y || y1 < horizon_y) {
+                int32_t dy_clip = y1 - y0;
+                if (dy_clip == 0) {
+                    continue;
+                }
+                int32_t hx = x0 + (int32_t)(((int64_t)(x1 - x0) * (int64_t)(horizon_y - y0)) / (int64_t)dy_clip);
+                if (y0 < horizon_y) {
+                    x0 = hx;
+                    y0 = horizon_y;
+                } else {
+                    x1 = hx;
+                    y1 = horizon_y;
+                }
+            }
+        }
+
+        bool in_tail = use_3d && (y0 > tail_start || y1 > tail_start);
         int32_t seg_dy = (y1 > y0) ? (y1 - y0) : (y0 - y1);
-        if ((in_tail || in_horizon) && seg_dy > 16) {
-            /* Subdivide longer segments entering the ahead horizon or trailing tail fade bands */
+        if (in_tail && seg_dy > 14) {
+            /* Subdivide longer segments entering the trailing tail fade band */
             const int32_t k_sub_steps = 2;
             for (int32_t s = 0; s < k_sub_steps; s++) {
                 int32_t sx0 = x0 + ((x1 - x0) * s) / k_sub_steps;
                 int32_t sy0 = y0 + ((y1 - y0) * s) / k_sub_steps;
                 int32_t sx1 = x0 + ((x1 - x0) * (s + 1)) / k_sub_steps;
                 int32_t sy1 = y0 + ((y1 - y0) * (s + 1)) / k_sub_steps;
-                append_route_seg(&ctx, sx0, sy0, sx1, sy1, in_tail);
+                append_route_seg(&ctx, sx0, sy0, sx1, sy1, true, elev);
             }
         } else {
-            append_route_seg(&ctx, x0, y0, x1, y1, false);
+            append_route_seg(&ctx, x0, y0, x1, y1, false, elev);
         }
+    }
+}
+
+static void draw_route_elev_pass(lv_layer_t *layer, uint8_t elev, lv_color_t route_color,
+                                 int32_t clip_y1, int32_t clip_y2)
+{
+    if (elev >= 4U || !s_route_has_elev[elev]) {
+        return;
+    }
+
+    lv_draw_line_dsc_t line_dsc;
+    lv_draw_line_dsc_init(&line_dsc);
+
+    if (elev == ROAD_ELEV_BRIDGE || elev == ROAD_ELEV_UPPER) {
+        int32_t casing_pad = (HUD_W >= 360) ? 4 : 2;
+        line_dsc.color = lv_color_hex(HUD_COLOR_BLACK);
+        line_dsc.round_start = 1;
+        line_dsc.round_end = 1;
+        for (uint16_t i = 0U; i < s_route_seg_count; i++) {
+            const hud_route_seg_t *seg = &s_route_segs[i];
+            if (seg->elev != elev) {
+                continue;
+            }
+            if (((int32_t)seg->max_y + casing_pad) < clip_y1 ||
+                ((int32_t)seg->min_y - casing_pad) > clip_y2) {
+                continue;
+            }
+            line_dsc.p1.x = (lv_value_precise_t)seg->x0;
+            line_dsc.p1.y = (lv_value_precise_t)seg->y0;
+            line_dsc.p2.x = (lv_value_precise_t)seg->x1;
+            line_dsc.p2.y = (lv_value_precise_t)seg->y1;
+            line_dsc.width = (int32_t)seg->width + casing_pad;
+            line_dsc.opa = seg->opa;
+            lv_draw_line(layer, &line_dsc);
+        }
+    }
+
+    line_dsc.color = route_color;
+    line_dsc.round_start = 1;
+    line_dsc.round_end = 1;
+    for (uint16_t i = 0U; i < s_route_seg_count; i++) {
+        const hud_route_seg_t *seg = &s_route_segs[i];
+        if (seg->elev != elev) {
+            continue;
+        }
+        if ((int32_t)seg->max_y < clip_y1 || (int32_t)seg->min_y > clip_y2) {
+            continue;
+        }
+        line_dsc.p1.x = (lv_value_precise_t)seg->x0;
+        line_dsc.p1.y = (lv_value_precise_t)seg->y0;
+        line_dsc.p2.x = (lv_value_precise_t)seg->x1;
+        line_dsc.p2.y = (lv_value_precise_t)seg->y1;
+        line_dsc.width = seg->width;
+        line_dsc.opa = (elev == ROAD_ELEV_TUNNEL)
+            ? (lv_opa_t)(((uint32_t)seg->opa * 140U) / 255U)
+            : seg->opa;
+        lv_draw_line(layer, &line_dsc);
+    }
+}
+
+static void draw_route_elev_xray_pass(lv_layer_t *layer, uint8_t elev, lv_color_t route_color,
+                                      int32_t clip_y1, int32_t clip_y2, uint32_t opa_mult)
+{
+    if (elev >= 4U || !s_route_has_elev[elev]) {
+        return;
+    }
+
+    lv_draw_line_dsc_t line_dsc;
+    lv_draw_line_dsc_init(&line_dsc);
+    line_dsc.color = route_color;
+    line_dsc.round_end = 1;
+    for (uint16_t i = 0U; i < s_route_seg_count; i++) {
+        const hud_route_seg_t *seg = &s_route_segs[i];
+        if (seg->elev != elev) {
+            continue;
+        }
+        if ((int32_t)seg->max_y < clip_y1 || (int32_t)seg->min_y > clip_y2) {
+            continue;
+        }
+        line_dsc.p1.x = (lv_value_precise_t)seg->x0;
+        line_dsc.p1.y = (lv_value_precise_t)seg->y0;
+        line_dsc.p2.x = (lv_value_precise_t)seg->x1;
+        line_dsc.p2.y = (lv_value_precise_t)seg->y1;
+        line_dsc.width = seg->width;
+        line_dsc.opa = (lv_opa_t)(((uint32_t)seg->opa * opa_mult) / 255U);
+        line_dsc.round_start = (i == 0U || s_route_segs[i - 1U].elev != elev) ? 1 : 0;
+        lv_draw_line(layer, &line_dsc);
     }
 }
 
 static void route_draw_event_cb(lv_event_t *e)
 {
-    if (s_route_seg_count == 0U) {
+    bool draw_map_bridges = hud_flat_map_is_enabled() &&
+                            (s_nav_mode != ARAHIN_NAV_MODE_COMPASS) &&
+                            (hud_flat_map_has_elev(ROAD_ELEV_BRIDGE) ||
+                             hud_flat_map_has_elev(ROAD_ELEV_UPPER));
+    if (s_route_seg_count == 0U && !draw_map_bridges) {
         return;
     }
 
@@ -826,29 +1301,68 @@ static void route_draw_event_cb(lv_event_t *e)
     }
 
     const hud_theme_palette_t *t = &s_themes[s_theme_idx];
-    lv_draw_line_dsc_t line_dsc;
-    lv_draw_line_dsc_init(&line_dsc);
-    line_dsc.color = lv_color_hex(t->route_hex);
-    line_dsc.round_end = 1;
+#if BOARD_DISP_COLOR_MODE == BOARD_COLOR_MONO_1BIT
+    lv_color_t route_color = lv_color_hex(t->route_hex);
+#else
+    lv_color_t route_color = s_route_is_approach_leadin
+        ? lv_color_hex(HUD_COLOR_AMBER)
+        : lv_color_hex(t->route_hex);
+#endif
+    lv_color_t t0;
+    lv_color_t t1;
+    lv_color_t t2;
+    if (draw_map_bridges) {
+        get_flat_map_tier_colors(&t0, &t1, &t2);
+    }
 
     int32_t clip_y1 = layer->_clip_area.y1;
     int32_t clip_y2 = layer->_clip_area.y2;
 
     int64_t draw_t0 = esp_timer_get_time();
-    for (uint16_t i = 0U; i < s_route_seg_count; i++) {
-        const hud_route_seg_t *seg = &s_route_segs[i];
-        if ((int32_t)seg->max_y < clip_y1 || (int32_t)seg->min_y > clip_y2) {
-            continue;
-        }
-        line_dsc.p1.x = (lv_value_precise_t)seg->x0;
-        line_dsc.p1.y = (lv_value_precise_t)seg->y0;
-        line_dsc.p2.x = (lv_value_precise_t)seg->x1;
-        line_dsc.p2.y = (lv_value_precise_t)seg->y1;
-        line_dsc.width = seg->width;
-        line_dsc.opa = seg->opa;
-        line_dsc.round_start = (i == 0U) ? 1 : 0;
-        lv_draw_line(layer, &line_dsc);
+    draw_route_elev_pass(layer, ROAD_ELEV_TUNNEL, route_color, clip_y1, clip_y2);
+    draw_route_elev_pass(layer, ROAD_ELEV_GROUND, route_color, clip_y1, clip_y2);
+    if (draw_map_bridges && hud_flat_map_has_elev(ROAD_ELEV_BRIDGE)) {
+        hud_flat_map_draw_elev(layer, ROAD_ELEV_BRIDGE, t0, t1, t2);
     }
+    draw_route_elev_pass(layer, ROAD_ELEV_BRIDGE, route_color, clip_y1, clip_y2);
+    if (draw_map_bridges && hud_flat_map_has_elev(ROAD_ELEV_UPPER)) {
+        hud_flat_map_draw_elev(layer, ROAD_ELEV_UPPER, t0, t1, t2);
+    }
+    draw_route_elev_pass(layer, ROAD_ELEV_UPPER, route_color, clip_y1, clip_y2);
+    if (draw_map_bridges) {
+        if (hud_flat_map_has_elev(ROAD_ELEV_BRIDGE) || hud_flat_map_has_elev(ROAD_ELEV_UPPER)) {
+            draw_route_elev_xray_pass(layer, ROAD_ELEV_TUNNEL, route_color, clip_y1, clip_y2, 115U);
+            draw_route_elev_xray_pass(layer, ROAD_ELEV_GROUND, route_color, clip_y1, clip_y2, 115U);
+        }
+        if (hud_flat_map_has_elev(ROAD_ELEV_UPPER)) {
+            draw_route_elev_xray_pass(layer, ROAD_ELEV_BRIDGE, route_color, clip_y1, clip_y2, 115U);
+        }
+    }
+#if BOARD_DISP_COLOR_MODE != BOARD_COLOR_MONO_1BIT
+    if (s_is_3d && (s_tilt_deg > 0U) && (s_horizon_y > 0)) {
+        int32_t mask_h = (HUD_H * 6) / 100;
+        if (mask_h < 10) {
+            mask_h = 10;
+        }
+        int32_t mask_y1 = s_horizon_y - 2;
+        int32_t mask_y2 = s_horizon_y + mask_h;
+        if (mask_y2 >= clip_y1 && mask_y1 <= clip_y2) {
+            lv_draw_rect_dsc_t rect_dsc;
+            lv_draw_rect_dsc_init(&rect_dsc);
+            rect_dsc.bg_opa = LV_OPA_COVER;
+            rect_dsc.bg_grad.dir = LV_GRAD_DIR_VER;
+            rect_dsc.bg_grad.stops_count = 2;
+            rect_dsc.bg_grad.stops[0].color = lv_color_hex(0x000000U);
+            rect_dsc.bg_grad.stops[0].opa = LV_OPA_COVER;
+            rect_dsc.bg_grad.stops[0].frac = 0;
+            rect_dsc.bg_grad.stops[1].color = lv_color_hex(0x000000U);
+            rect_dsc.bg_grad.stops[1].opa = LV_OPA_TRANSP;
+            rect_dsc.bg_grad.stops[1].frac = 255;
+            lv_area_t mask_area = { 0, mask_y1, HUD_W - 1, mask_y2 };
+            lv_draw_rect(layer, &rect_dsc, &mask_area);
+        }
+    }
+#endif
     int64_t draw_dt = esp_timer_get_time() - draw_t0;
     if (draw_dt > 0) {
         s_perf_draw_us_acc += (uint64_t)draw_dt;
@@ -954,7 +1468,7 @@ static void compass_draw_event_cb(lv_event_t *e)
 
         int32_t clip_y1 = layer->_clip_area.y1 - trail_w - 2;
         int32_t clip_y2 = layer->_clip_area.y2 + trail_w + 2;
-        uint8_t n = (s_route_count > ARAHIN_MAX_VECTOR_POINTS) ? ARAHIN_MAX_VECTOR_POINTS : s_route_count;
+        uint8_t n = (s_route_count > HUD_LOCAL_ROUTE_MAX_PTS) ? HUD_LOCAL_ROUTE_MAX_PTS : s_route_count;
         float phase = 0.0f;
 
         for (uint8_t i = 0U; i < (uint8_t)(n - 1U); i++) {
@@ -1189,7 +1703,7 @@ static inline float wrap_signed_deg(float deg)
 
 static void horizon_compass_draw_event_cb(lv_event_t *e)
 {
-    if (!s_is_3d || (s_tilt_deg == 0U) || s_look_ahead_active || (s_look_ahead_step != 0) || (s_horizon_y <= 0)) {
+    if (!s_is_3d || (s_tilt_deg == 0U) || s_look_ahead_active || (s_horizon_y <= 0)) {
         return;
     }
 
@@ -1320,7 +1834,7 @@ static void chevron_draw_event_cb(lv_event_t *e)
         stroke_w = 2;
     }
 
-    if (s_look_ahead_active || (s_look_ahead_step != 0)) {
+    if (s_look_ahead_active) {
         int32_t r = (s * 85) / 100;
         if (r < 5) {
             r = 5;
@@ -1515,232 +2029,345 @@ static void chevron_draw_event_cb(lv_event_t *e)
 }
 
 /* -------------------------------------------------------------------------- */
-/* Maneuver Vector Glyph Builder (All 17 Opcodes)                             */
+/* Maneuver Vector Glyph Renderer (All 17 Opcodes, Zero-Heap LVGL v9)         */
 /* -------------------------------------------------------------------------- */
 
-static void update_maneuver_glyph_locked(uint8_t opcode, int32_t box_sz)
+static void glyph_draw_poly(lv_layer_t *layer, int32_t ox, int32_t oy, float scale,
+                            const float pts[][2], size_t n, int32_t w,
+                            lv_color_t color, lv_opa_t opa)
 {
-    int32_t cx = box_sz / 2;
-    int32_t cy = box_sz / 2;
-    int32_t r = (box_sz * 38) / 100;
-    if (r < 5) {
-        r = 5;
-    }
-    int32_t ah = (r * 45) / 100;
-    if (ah < 3) {
-        ah = 3;
+    if (n < 2U) {
+        return;
     }
 
-    uint32_t c1 = 0U;
-    uint32_t c2 = 0U;
+    lv_draw_line_dsc_t dsc;
+    lv_draw_line_dsc_init(&dsc);
+    dsc.color = color;
+    dsc.width = w;
+    dsc.opa = opa;
+    dsc.round_start = 1;
+    dsc.round_end = 1;
 
-    switch (opcode) {
-    case ARAHIN_MANEUVER_TURN_LEFT:
-        set_pt(&s_maneuver_pts[0], cx + (r / 3), cy + r);
-        set_pt(&s_maneuver_pts[1], cx + (r / 3), cy - (r / 4));
-        set_pt(&s_maneuver_pts[2], cx - r,       cy - (r / 4));
-        c1 = 3U;
+    for (size_t i = 0U; i + 1U < n; i++) {
+        dsc.p1.x = (lv_value_precise_t)(ox + (int32_t)lroundf(pts[i][0] * scale));
+        dsc.p1.y = (lv_value_precise_t)(oy + (int32_t)lroundf(pts[i][1] * scale));
+        dsc.p2.x = (lv_value_precise_t)(ox + (int32_t)lroundf(pts[i + 1U][0] * scale));
+        dsc.p2.y = (lv_value_precise_t)(oy + (int32_t)lroundf(pts[i + 1U][1] * scale));
+        lv_draw_line(layer, &dsc);
+    }
+}
 
-        set_pt(&s_maneuver_pts2[0], cx - r + ah, cy - (r / 4) - ah);
-        set_pt(&s_maneuver_pts2[1], cx - r,      cy - (r / 4));
-        set_pt(&s_maneuver_pts2[2], cx - r + ah, cy - (r / 4) + ah);
-        c2 = 3U;
+static void glyph_draw_tri(lv_layer_t *layer, int32_t ox, int32_t oy, float scale,
+                           float x0, float y0, float x1, float y1, float x2, float y2,
+                           lv_color_t color, lv_opa_t opa)
+{
+    lv_draw_triangle_dsc_t dsc;
+    lv_draw_triangle_dsc_init(&dsc);
+    dsc.bg_color = color;
+    dsc.bg_opa = opa;
+    dsc.p[0].x = (lv_value_precise_t)(ox + (int32_t)lroundf(x0 * scale));
+    dsc.p[0].y = (lv_value_precise_t)(oy + (int32_t)lroundf(y0 * scale));
+    dsc.p[1].x = (lv_value_precise_t)(ox + (int32_t)lroundf(x1 * scale));
+    dsc.p[1].y = (lv_value_precise_t)(oy + (int32_t)lroundf(y1 * scale));
+    dsc.p[2].x = (lv_value_precise_t)(ox + (int32_t)lroundf(x2 * scale));
+    dsc.p[2].y = (lv_value_precise_t)(oy + (int32_t)lroundf(y2 * scale));
+    lv_draw_triangle(layer, &dsc);
+}
+
+static void maneuver_glyph_draw_event_cb(lv_event_t *e)
+{
+    lv_layer_t *layer = lv_event_get_layer(e);
+    if ((layer == NULL) || (s_maneuver_glyph_box == NULL)) {
+        return;
+    }
+
+    lv_area_t area;
+    lv_obj_get_coords(s_maneuver_glyph_box, &area);
+    int32_t ox = area.x1;
+    int32_t oy = area.y1;
+    int32_t sz = lv_area_get_width(&area);
+    if (sz <= 0) {
+        return;
+    }
+
+    float scale = (float)sz / 24.0f;
+    int32_t w_main = (sz * 14) / 100;
+    if (w_main < 3) {
+        w_main = 3;
+    }
+    int32_t w_ghost = (sz * 11) / 100;
+    if (w_ghost < 2) {
+        w_ghost = 2;
+    }
+    lv_color_t c = s_maneuver_color;
+
+    switch (s_maneuver_opcode) {
+    case ARAHIN_MANEUVER_TURN_LEFT: {
+        static const float stem[][2] = {
+            { 15.5f, 21.0f }, { 15.5f, 12.5f }, { 14.9f, 10.5f },
+            { 13.5f,  9.4f }, { 11.5f,  9.0f }, {  7.5f,  9.0f }
+        };
+        glyph_draw_poly(layer, ox, oy, scale, stem, 6U, w_main, c, LV_OPA_COVER);
+        glyph_draw_tri(layer, ox, oy, scale, 2.5f, 9.0f, 9.0f, 3.8f, 9.0f, 14.2f, c, LV_OPA_COVER);
         break;
+    }
 
-    case ARAHIN_MANEUVER_TURN_RIGHT:
-        set_pt(&s_maneuver_pts[0], cx - (r / 3), cy + r);
-        set_pt(&s_maneuver_pts[1], cx - (r / 3), cy - (r / 4));
-        set_pt(&s_maneuver_pts[2], cx + r,       cy - (r / 4));
-        c1 = 3U;
-
-        set_pt(&s_maneuver_pts2[0], cx + r - ah, cy - (r / 4) - ah);
-        set_pt(&s_maneuver_pts2[1], cx + r,      cy - (r / 4));
-        set_pt(&s_maneuver_pts2[2], cx + r - ah, cy - (r / 4) + ah);
-        c2 = 3U;
+    case ARAHIN_MANEUVER_TURN_RIGHT: {
+        static const float stem[][2] = {
+            {  8.5f, 21.0f }, {  8.5f, 12.5f }, {  9.1f, 10.5f },
+            { 10.5f,  9.4f }, { 12.5f,  9.0f }, { 16.5f,  9.0f }
+        };
+        glyph_draw_poly(layer, ox, oy, scale, stem, 6U, w_main, c, LV_OPA_COVER);
+        glyph_draw_tri(layer, ox, oy, scale, 21.5f, 9.0f, 15.0f, 3.8f, 15.0f, 14.2f, c, LV_OPA_COVER);
         break;
+    }
 
-    case ARAHIN_MANEUVER_TURN_SLIGHT_LEFT:
-    case ARAHIN_MANEUVER_FORK_LEFT:
+    case ARAHIN_MANEUVER_TURN_SLIGHT_LEFT: {
+        static const float stem[][2] = {
+            { 14.5f, 21.0f }, { 14.5f, 14.5f }, { 13.8f, 12.5f }, { 7.8f, 6.5f }
+        };
+        glyph_draw_poly(layer, ox, oy, scale, stem, 4U, w_main, c, LV_OPA_COVER);
+        glyph_draw_tri(layer, ox, oy, scale, 4.5f, 3.2f, 12.6f, 4.3f, 5.6f, 11.3f, c, LV_OPA_COVER);
+        break;
+    }
+
+    case ARAHIN_MANEUVER_TURN_SLIGHT_RIGHT: {
+        static const float stem[][2] = {
+            { 9.5f, 21.0f }, { 9.5f, 14.5f }, { 10.2f, 12.5f }, { 16.2f, 6.5f }
+        };
+        glyph_draw_poly(layer, ox, oy, scale, stem, 4U, w_main, c, LV_OPA_COVER);
+        glyph_draw_tri(layer, ox, oy, scale, 19.5f, 3.2f, 11.4f, 4.3f, 18.4f, 11.3f, c, LV_OPA_COVER);
+        break;
+    }
+
+    case ARAHIN_MANEUVER_FORK_LEFT: {
+        static const float ghost[][2] = {
+            { 12.0f, 14.0f }, { 13.0f, 11.8f }, { 18.0f, 5.5f }
+        };
+        static const float stem[][2] = {
+            { 12.0f, 21.0f }, { 12.0f, 14.0f }, { 11.0f, 11.8f }, { 7.5f, 7.0f }
+        };
+        glyph_draw_poly(layer, ox, oy, scale, ghost, 3U, w_ghost, c, LV_OPA_30);
+        glyph_draw_poly(layer, ox, oy, scale, stem, 4U, w_main, c, LV_OPA_COVER);
+        glyph_draw_tri(layer, ox, oy, scale, 4.5f, 3.2f, 12.2f, 4.5f, 5.5f, 10.8f, c, LV_OPA_COVER);
+        break;
+    }
+
+    case ARAHIN_MANEUVER_FORK_RIGHT: {
+        static const float ghost[][2] = {
+            { 12.0f, 14.0f }, { 11.0f, 11.8f }, { 6.0f, 5.5f }
+        };
+        static const float stem[][2] = {
+            { 12.0f, 21.0f }, { 12.0f, 14.0f }, { 13.0f, 11.8f }, { 16.5f, 7.0f }
+        };
+        glyph_draw_poly(layer, ox, oy, scale, ghost, 3U, w_ghost, c, LV_OPA_30);
+        glyph_draw_poly(layer, ox, oy, scale, stem, 4U, w_main, c, LV_OPA_COVER);
+        glyph_draw_tri(layer, ox, oy, scale, 19.5f, 3.2f, 11.8f, 4.5f, 18.5f, 10.8f, c, LV_OPA_COVER);
+        break;
+    }
+
     case ARAHIN_MANEUVER_RAMP_LEFT: {
-        int32_t tx = cx - ((r * 3) / 4);
-        int32_t ty = cy - ((r * 3) / 4);
-        set_pt(&s_maneuver_pts[0], cx + (r / 4), cy + r);
-        set_pt(&s_maneuver_pts[1], cx + (r / 4), cy + (r / 6));
-        set_pt(&s_maneuver_pts[2], tx, ty);
-        c1 = 3U;
-
-        set_pt(&s_maneuver_pts2[0], tx,      ty + ah);
-        set_pt(&s_maneuver_pts2[1], tx,      ty);
-        set_pt(&s_maneuver_pts2[2], tx + ah, ty);
-        c2 = 3U;
+        static const float ghost[][2] = {
+            { 15.0f, 21.0f }, { 15.0f, 3.5f }
+        };
+        static const float stem[][2] = {
+            { 15.0f, 21.0f }, { 15.0f, 14.5f }, { 14.0f, 12.2f }, { 7.6f, 6.6f }
+        };
+        glyph_draw_poly(layer, ox, oy, scale, ghost, 2U, w_ghost, c, LV_OPA_30);
+        glyph_draw_poly(layer, ox, oy, scale, stem, 4U, w_main, c, LV_OPA_COVER);
+        glyph_draw_tri(layer, ox, oy, scale, 4.2f, 3.6f, 12.0f, 4.2f, 5.8f, 11.0f, c, LV_OPA_COVER);
         break;
     }
 
-    case ARAHIN_MANEUVER_TURN_SLIGHT_RIGHT:
-    case ARAHIN_MANEUVER_FORK_RIGHT:
     case ARAHIN_MANEUVER_RAMP_RIGHT: {
-        int32_t tx = cx + ((r * 3) / 4);
-        int32_t ty = cy - ((r * 3) / 4);
-        set_pt(&s_maneuver_pts[0], cx - (r / 4), cy + r);
-        set_pt(&s_maneuver_pts[1], cx - (r / 4), cy + (r / 6));
-        set_pt(&s_maneuver_pts[2], tx, ty);
-        c1 = 3U;
-
-        set_pt(&s_maneuver_pts2[0], tx - ah, ty);
-        set_pt(&s_maneuver_pts2[1], tx,      ty);
-        set_pt(&s_maneuver_pts2[2], tx,      ty + ah);
-        c2 = 3U;
+        static const float ghost[][2] = {
+            { 9.0f, 21.0f }, { 9.0f, 3.5f }
+        };
+        static const float stem[][2] = {
+            { 9.0f, 21.0f }, { 9.0f, 14.5f }, { 10.0f, 12.2f }, { 16.4f, 6.6f }
+        };
+        glyph_draw_poly(layer, ox, oy, scale, ghost, 2U, w_ghost, c, LV_OPA_30);
+        glyph_draw_poly(layer, ox, oy, scale, stem, 4U, w_main, c, LV_OPA_COVER);
+        glyph_draw_tri(layer, ox, oy, scale, 19.8f, 3.6f, 12.0f, 4.2f, 18.2f, 11.0f, c, LV_OPA_COVER);
         break;
     }
 
     case ARAHIN_MANEUVER_TURN_SHARP_LEFT: {
-        int32_t tx = cx - r;
-        int32_t ty = cy + (r / 3);
-        set_pt(&s_maneuver_pts[0], cx + (r / 2), cy + r);
-        set_pt(&s_maneuver_pts[1], cx + (r / 2), cy - (r / 2));
-        set_pt(&s_maneuver_pts[2], tx, ty);
-        c1 = 3U;
-
-        set_pt(&s_maneuver_pts2[0], tx,      ty - ah);
-        set_pt(&s_maneuver_pts2[1], tx,      ty);
-        set_pt(&s_maneuver_pts2[2], tx + ah, ty);
-        c2 = 3U;
+        static const float stem[][2] = {
+            { 16.5f, 21.0f }, { 16.5f, 8.0f }, { 15.5f, 5.5f },
+            { 13.0f,  5.0f }, { 10.5f, 6.2f }, {  6.5f, 14.5f }
+        };
+        glyph_draw_poly(layer, ox, oy, scale, stem, 6U, w_main, c, LV_OPA_COVER);
+        glyph_draw_tri(layer, ox, oy, scale, 4.3f, 19.0f, 2.8f, 11.1f, 11.4f, 15.2f, c, LV_OPA_COVER);
         break;
     }
 
     case ARAHIN_MANEUVER_TURN_SHARP_RIGHT: {
-        int32_t tx = cx + r;
-        int32_t ty = cy + (r / 3);
-        set_pt(&s_maneuver_pts[0], cx - (r / 2), cy + r);
-        set_pt(&s_maneuver_pts[1], cx - (r / 2), cy - (r / 2));
-        set_pt(&s_maneuver_pts[2], tx, ty);
-        c1 = 3U;
-
-        set_pt(&s_maneuver_pts2[0], tx - ah, ty);
-        set_pt(&s_maneuver_pts2[1], tx,      ty);
-        set_pt(&s_maneuver_pts2[2], tx,      ty - ah);
-        c2 = 3U;
+        static const float stem[][2] = {
+            {  7.5f, 21.0f }, {  7.5f, 8.0f }, {  8.5f, 5.5f },
+            { 11.0f,  5.0f }, { 13.5f, 6.2f }, { 17.5f, 14.5f }
+        };
+        glyph_draw_poly(layer, ox, oy, scale, stem, 6U, w_main, c, LV_OPA_COVER);
+        glyph_draw_tri(layer, ox, oy, scale, 19.7f, 19.0f, 21.2f, 11.1f, 12.6f, 15.2f, c, LV_OPA_COVER);
         break;
     }
 
     case ARAHIN_MANEUVER_UTURN_LEFT: {
-        int32_t lx = cx - (r / 2);
-        int32_t rx = cx + (r / 2);
-        int32_t ty = cy - r;
-        int32_t ay = cy + (r / 2);
-        set_pt(&s_maneuver_pts[0], rx, cy + r);
-        set_pt(&s_maneuver_pts[1], rx, cy - (r / 2));
-        set_pt(&s_maneuver_pts[2], cx, ty);
-        set_pt(&s_maneuver_pts[3], lx, cy - (r / 2));
-        set_pt(&s_maneuver_pts[4], lx, ay);
-        c1 = 5U;
-
-        set_pt(&s_maneuver_pts2[0], lx - ah, ay - ah);
-        set_pt(&s_maneuver_pts2[1], lx,      ay);
-        set_pt(&s_maneuver_pts2[2], lx + ah, ay - ah);
-        c2 = 3U;
+        static const float stem[][2] = {
+            { 17.00f, 21.00f }, { 17.00f, 9.50f }, { 16.33f, 7.00f },
+            { 14.50f,  5.17f }, { 12.00f, 4.50f }, {  9.50f, 5.17f },
+            {  7.67f,  7.00f }, {  7.00f, 9.50f }, {  7.00f, 15.00f }
+        };
+        glyph_draw_poly(layer, ox, oy, scale, stem, 9U, w_main, c, LV_OPA_COVER);
+        glyph_draw_tri(layer, ox, oy, scale, 7.0f, 20.5f, 2.2f, 14.0f, 11.8f, 14.0f, c, LV_OPA_COVER);
         break;
     }
 
     case ARAHIN_MANEUVER_UTURN_RIGHT: {
-        int32_t lx = cx - (r / 2);
-        int32_t rx = cx + (r / 2);
-        int32_t ty = cy - r;
-        int32_t ay = cy + (r / 2);
-        set_pt(&s_maneuver_pts[0], lx, cy + r);
-        set_pt(&s_maneuver_pts[1], lx, cy - (r / 2));
-        set_pt(&s_maneuver_pts[2], cx, ty);
-        set_pt(&s_maneuver_pts[3], rx, cy - (r / 2));
-        set_pt(&s_maneuver_pts[4], rx, ay);
-        c1 = 5U;
-
-        set_pt(&s_maneuver_pts2[0], rx - ah, ay - ah);
-        set_pt(&s_maneuver_pts2[1], rx,      ay);
-        set_pt(&s_maneuver_pts2[2], rx + ah, ay - ah);
-        c2 = 3U;
+        static const float stem[][2] = {
+            {  7.00f, 21.00f }, {  7.00f, 9.50f }, {  7.67f, 7.00f },
+            {  9.50f,  5.17f }, { 12.00f, 4.50f }, { 14.50f, 5.17f },
+            { 16.33f,  7.00f }, { 17.00f, 9.50f }, { 17.00f, 15.00f }
+        };
+        glyph_draw_poly(layer, ox, oy, scale, stem, 9U, w_main, c, LV_OPA_COVER);
+        glyph_draw_tri(layer, ox, oy, scale, 17.0f, 20.5f, 12.2f, 14.0f, 21.8f, 14.0f, c, LV_OPA_COVER);
         break;
     }
 
     case ARAHIN_MANEUVER_ROUNDABOUT: {
-        int32_t rc_y = cy - (r / 6);
-        int32_t rr = (r * 55) / 100;
-        if (rr < 4) {
-            rr = 4;
-        }
-        int32_t diag = (rr * 70) / 100;
-        set_pt(&s_maneuver_pts[0], cx,        cy + r);
-        set_pt(&s_maneuver_pts[1], cx,        rc_y + rr);
-        set_pt(&s_maneuver_pts[2], cx - diag, rc_y + diag);
-        set_pt(&s_maneuver_pts[3], cx - rr,   rc_y);
-        set_pt(&s_maneuver_pts[4], cx - diag, rc_y - diag);
-        set_pt(&s_maneuver_pts[5], cx,        rc_y - rr);
-        set_pt(&s_maneuver_pts[6], cx + diag, rc_y - diag);
-        set_pt(&s_maneuver_pts[7], cx + rr,   rc_y);
-        set_pt(&s_maneuver_pts[8], cx + diag, rc_y + diag);
-        set_pt(&s_maneuver_pts[9], cx,        rc_y + rr);
-        c1 = 10U;
-
-        set_pt(&s_maneuver_pts2[0], cx + rr,      rc_y);
-        set_pt(&s_maneuver_pts2[1], cx + r,       rc_y);
-        set_pt(&s_maneuver_pts2[2], cx + r - ah,  rc_y - ah);
-        set_pt(&s_maneuver_pts2[3], cx + r,       rc_y);
-        set_pt(&s_maneuver_pts2[4], cx + r - ah,  rc_y + ah);
-        c2 = 5U;
+        static const float ring[10][2] = {
+            { 10.00f, 15.50f }, {  6.79f, 14.33f }, {  5.08f, 11.37f },
+            {  5.67f,  8.00f }, {  8.29f,  5.80f }, { 11.71f,  5.80f },
+            { 14.33f,  8.00f }, { 14.92f, 11.37f }, { 13.21f, 14.33f },
+            { 10.00f, 15.50f }
+        };
+        static const float stem[][2] = {
+            { 10.00f, 21.00f }, { 10.00f, 15.50f }, {  6.46f, 14.04f },
+            {  5.00f, 10.50f }, {  6.46f,  6.96f }, { 10.00f,  5.50f },
+            { 13.54f,  6.96f }, { 15.00f, 10.50f }, { 17.50f, 10.50f }
+        };
+        glyph_draw_poly(layer, ox, oy, scale, ring, 10U, w_ghost, c, LV_OPA_30);
+        glyph_draw_poly(layer, ox, oy, scale, stem, 9U, w_main, c, LV_OPA_COVER);
+        glyph_draw_tri(layer, ox, oy, scale, 22.0f, 10.5f, 16.5f, 6.5f, 16.5f, 14.5f, c, LV_OPA_COVER);
         break;
     }
 
-    case ARAHIN_MANEUVER_MERGE:
-        set_pt(&s_maneuver_pts[0], cx - (r / 2), cy + r);
-        set_pt(&s_maneuver_pts[1], cx,           cy);
-        set_pt(&s_maneuver_pts[2], cx,           cy - r);
-        set_pt(&s_maneuver_pts[3], cx - ah,      cy - r + ah);
-        set_pt(&s_maneuver_pts[4], cx,           cy - r);
-        set_pt(&s_maneuver_pts[5], cx + ah,      cy - r + ah);
-        c1 = 6U;
-
-        set_pt(&s_maneuver_pts2[0], cx + (r / 2), cy + r);
-        set_pt(&s_maneuver_pts2[1], cx,           cy);
-        c2 = 2U;
+    case ARAHIN_MANEUVER_MERGE: {
+        static const float ghost[][2] = {
+            { 17.5f, 21.0f }, { 13.5f, 14.5f }, { 12.0f, 11.5f }
+        };
+        static const float stem[][2] = {
+            {  6.5f, 21.0f }, { 10.5f, 14.5f }, { 12.0f, 11.5f }, { 12.0f, 7.5f }
+        };
+        glyph_draw_poly(layer, ox, oy, scale, ghost, 3U, w_ghost, c, LV_OPA_30);
+        glyph_draw_poly(layer, ox, oy, scale, stem, 4U, w_main, c, LV_OPA_COVER);
+        glyph_draw_tri(layer, ox, oy, scale, 12.0f, 2.5f, 7.0f, 9.0f, 17.0f, 9.0f, c, LV_OPA_COVER);
         break;
+    }
 
-    case ARAHIN_MANEUVER_DESTINATION:
-        set_pt(&s_maneuver_pts[0], cx,               cy - r);
-        set_pt(&s_maneuver_pts[1], cx + (r * 3) / 4, cy - (r / 4));
-        set_pt(&s_maneuver_pts[2], cx,               cy + r);
-        set_pt(&s_maneuver_pts[3], cx - (r * 3) / 4, cy - (r / 4));
-        set_pt(&s_maneuver_pts[4], cx,               cy - r);
-        c1 = 5U;
+    case ARAHIN_MANEUVER_DESTINATION: {
+        static const float cap[][2] = {
+            {  7.0f, 10.5f }, {  7.8f,  7.2f }, { 10.0f,  5.2f },
+            { 12.0f,  4.7f }, { 14.0f,  5.2f }, { 16.2f,  7.2f }, { 17.0f, 10.5f }
+        };
+        glyph_draw_tri(layer, ox, oy, scale, 5.5f, 11.0f, 18.5f, 11.0f, 12.0f, 21.5f, c, LV_OPA_COVER);
+        glyph_draw_tri(layer, ox, oy, scale, 5.5f, 11.0f, 18.5f, 11.0f, 12.0f,  3.5f, c, LV_OPA_COVER);
+        glyph_draw_poly(layer, ox, oy, scale, cap, 7U, w_main, c, LV_OPA_COVER);
 
-        set_pt(&s_maneuver_pts2[0], cx - (r / 4), cy - (r / 4));
-        set_pt(&s_maneuver_pts2[1], cx + (r / 4), cy - (r / 4));
-        c2 = 2U;
+        int32_t dot_r = (sz * 10) / 100;
+        if (dot_r < 2) {
+            dot_r = 2;
+        }
+        lv_draw_arc_dsc_t dot_dsc;
+        lv_draw_arc_dsc_init(&dot_dsc);
+        dot_dsc.center.x = ox + (int32_t)lroundf(12.0f * scale);
+        dot_dsc.center.y = oy + (int32_t)lroundf(9.5f * scale);
+        dot_dsc.start_angle = 0;
+        dot_dsc.end_angle = 360;
+        dot_dsc.opa = LV_OPA_COVER;
+        dot_dsc.color = lv_color_hex(HUD_COLOR_BG);
+        dot_dsc.radius = (uint16_t)dot_r;
+        dot_dsc.width = dot_r;
+        lv_draw_arc(layer, &dot_dsc);
         break;
+    }
 
     case ARAHIN_MANEUVER_STRAIGHT:
     case ARAHIN_MANEUVER_DEPART:
-    default:
-        set_pt(&s_maneuver_pts[0], cx, cy + r);
-        set_pt(&s_maneuver_pts[1], cx, cy - r);
-        c1 = 2U;
-
-        set_pt(&s_maneuver_pts2[0], cx - ah, cy - r + ah);
-        set_pt(&s_maneuver_pts2[1], cx,      cy - r);
-        set_pt(&s_maneuver_pts2[2], cx + ah, cy - r + ah);
-        c2 = 3U;
+    default: {
+        static const float stem[][2] = {
+            { 12.0f, 21.0f }, { 12.0f, 7.5f }
+        };
+        glyph_draw_poly(layer, ox, oy, scale, stem, 2U, w_main, c, LV_OPA_COVER);
+        glyph_draw_tri(layer, ox, oy, scale, 12.0f, 2.5f, 7.0f, 9.0f, 17.0f, 9.0f, c, LV_OPA_COVER);
         break;
     }
-
-    lv_obj_t *glyph_box = lv_obj_get_parent(s_maneuver_line);
-    if (glyph_box != NULL) {
-        lv_obj_remove_flag(glyph_box, LV_OBJ_FLAG_HIDDEN);
     }
-    lv_line_set_points(s_maneuver_line, s_maneuver_pts, c1);
-    lv_obj_remove_flag(s_maneuver_line, LV_OBJ_FLAG_HIDDEN);
-    if (c2 >= 2U) {
-        lv_line_set_points(s_maneuver_line2, s_maneuver_pts2, c2);
-        lv_obj_remove_flag(s_maneuver_line2, LV_OBJ_FLAG_HIDDEN);
-    } else {
-        lv_obj_add_flag(s_maneuver_line2, LV_OBJ_FLAG_HIDDEN);
+}
+
+static bool s_turn_now_pulsing = false;
+
+#if HUD_ANIM_ENABLED
+static void hud_anim_set_opa_cb(void *var, int32_t v);
+static void hud_anim_set_translate_y_cb(void *var, int32_t v);
+static void start_hud_enter_opa_anim(lv_obj_t *obj, uint32_t delay_ms, uint32_t duration_ms);
+static void start_hud_enter_ty_anim(lv_obj_t *obj, int32_t start_y,
+                                    uint32_t delay_ms, uint32_t duration_ms);
+
+static void hud_anim_set_border_opa_cb(void *var, int32_t v)
+{
+    lv_obj_set_style_border_opa((lv_obj_t *)var, (lv_opa_t)v, LV_PART_MAIN);
+}
+#endif
+
+static void set_tbt_turn_now_pulse_locked(bool active)
+{
+#if HUD_ANIM_ENABLED
+    if (s_tbt_dock == NULL) {
+        s_turn_now_pulsing = false;
+        return;
+    }
+    if (active) {
+        if (!s_turn_now_pulsing) {
+            lv_anim_t a;
+            lv_anim_init(&a);
+            lv_anim_set_var(&a, s_tbt_dock);
+            lv_anim_set_exec_cb(&a, hud_anim_set_border_opa_cb);
+            lv_anim_set_values(&a, 110, 255);
+            lv_anim_set_duration(&a, 450U);
+            lv_anim_set_playback_duration(&a, 450U);
+            lv_anim_set_repeat_count(&a, LV_ANIM_REPEAT_INFINITE);
+            lv_anim_set_path_cb(&a, lv_anim_path_ease_in_out);
+            lv_anim_start(&a);
+            s_turn_now_pulsing = true;
+        }
+    } else if (s_turn_now_pulsing) {
+        lv_anim_delete(s_tbt_dock, hud_anim_set_border_opa_cb);
+        lv_obj_set_style_border_opa(s_tbt_dock, LV_OPA_COVER, LV_PART_MAIN);
+        s_turn_now_pulsing = false;
+    }
+#else
+    (void)active;
+#endif
+}
+
+static void update_maneuver_glyph_locked(uint8_t opcode, int32_t box_sz)
+{
+    (void)box_sz;
+    if (s_maneuver_glyph_box == NULL) {
+        return;
+    }
+
+    bool changed = (s_maneuver_opcode != opcode) || lv_obj_has_flag(s_maneuver_glyph_box, LV_OBJ_FLAG_HIDDEN);
+    s_maneuver_opcode = opcode;
+    lv_obj_remove_flag(s_maneuver_glyph_box, LV_OBJ_FLAG_HIDDEN);
+    if (changed) {
+        lv_obj_invalidate(s_maneuver_glyph_box);
+#if HUD_ANIM_ENABLED
+        lv_anim_delete(s_maneuver_glyph_box, NULL);
+        start_hud_enter_ty_anim(s_maneuver_glyph_box, HUD_SCALE(10), 0U, 160U);
+        start_hud_enter_opa_anim(s_maneuver_glyph_box, 0U, 150U);
+#endif
     }
 }
 
@@ -1753,12 +2380,124 @@ static void refresh_tbt_visibility_locked(void)
     if (s_tbt_dock == NULL) {
         return;
     }
-    bool look_ahead = s_look_ahead_active || (s_look_ahead_step != 0);
+    bool was_hidden = lv_obj_has_flag(s_tbt_dock, LV_OBJ_FLAG_HIDDEN);
+    bool look_ahead = s_look_ahead_active;
     if (!s_tbt_user_hidden && !look_ahead) {
         lv_obj_remove_flag(s_tbt_dock, LV_OBJ_FLAG_HIDDEN);
+#if HUD_ANIM_ENABLED
+        if (was_hidden) {
+            lv_anim_delete(s_tbt_dock, hud_anim_set_translate_y_cb);
+            start_hud_enter_ty_anim(s_tbt_dock, HUD_SCALE(18), 0U, 180U);
+        }
+#else
+        (void)was_hidden;
+#endif
+        if (s_active_screen == HUD_SCREEN_NAV && s_turn_now && s_tbt_data_active) {
+            set_tbt_turn_now_pulse_locked(true);
+        }
     } else {
+        set_tbt_turn_now_pulse_locked(false);
+#if HUD_ANIM_ENABLED
+        if (!was_hidden) {
+            lv_anim_delete(s_tbt_dock, hud_anim_set_translate_y_cb);
+            lv_obj_set_style_translate_y(s_tbt_dock, 0, LV_PART_MAIN);
+            if (lv_anim_delete(s_tbt_dock, hud_anim_set_opa_cb)) {
+                lv_obj_set_style_opa(s_tbt_dock, LV_OPA_COVER, LV_PART_MAIN);
+            }
+        }
+#else
+        (void)was_hidden;
+#endif
         lv_obj_add_flag(s_tbt_dock, LV_OBJ_FLAG_HIDDEN);
     }
+}
+
+static uint32_t edge_color_hex_locked(uint8_t color_id)
+{
+    switch (color_id) {
+        case HUD_EDGE_COLOR_GREEN: return 0x22C55EU;
+        case HUD_EDGE_COLOR_AMBER: return 0xF59E0BU;
+        case HUD_EDGE_COLOR_RED:   return 0xEF4444U;
+        case HUD_EDGE_COLOR_THEME:
+        default:                   return s_themes[s_theme_idx].accent_hex;
+    }
+}
+
+static void edge_apply_progress_locked(void)
+{
+#if BOARD_DISPLAY_SHAPE == BOARD_SHAPE_CIRCLE
+    if (s_edge_arc == NULL) {
+        return;
+    }
+    if (s_edge_progress_permille == 0U) {
+        lv_obj_add_flag(s_edge_arc, LV_OBJ_FLAG_HIDDEN);
+        return;
+    }
+    lv_color_t col = lv_color_hex(edge_color_hex_locked(s_edge_color_id));
+    lv_obj_set_style_arc_color(s_edge_arc, col, LV_PART_INDICATOR);
+    lv_obj_set_style_arc_opa(s_edge_arc, LV_OPA_COVER, LV_PART_INDICATOR);
+    lv_arc_set_value(s_edge_arc, (int32_t)s_edge_progress_permille);
+    lv_obj_remove_flag(s_edge_arc, LV_OBJ_FLAG_HIDDEN);
+#else
+    if (s_edge_bar == NULL || s_edge_border == NULL) {
+        return;
+    }
+    lv_obj_add_flag(s_edge_border, LV_OBJ_FLAG_HIDDEN);
+    if (s_edge_progress_permille == 0U) {
+        lv_obj_add_flag(s_edge_bar, LV_OBJ_FLAG_HIDDEN);
+        return;
+    }
+    int32_t bar_w = (HUD_W * (int32_t)s_edge_progress_permille) / 1000;
+    if (bar_w < 1) {
+        bar_w = 1;
+    }
+    lv_color_t col = lv_color_hex(edge_color_hex_locked(s_edge_color_id));
+    lv_obj_set_width(s_edge_bar, bar_w);
+    lv_obj_set_style_bg_color(s_edge_bar, col, LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(s_edge_bar, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_remove_flag(s_edge_bar, LV_OBJ_FLAG_HIDDEN);
+#endif
+}
+
+#if HUD_ANIM_ENABLED
+static void edge_flash_opa_cb(void *var, int32_t v)
+{
+#if BOARD_DISPLAY_SHAPE == BOARD_SHAPE_CIRCLE
+    lv_obj_set_style_arc_opa((lv_obj_t *)var, (lv_opa_t)v, LV_PART_INDICATOR);
+#else
+    lv_obj_set_style_border_opa((lv_obj_t *)var, (lv_opa_t)v, LV_PART_MAIN);
+#endif
+}
+
+static void edge_flash_ready_cb(lv_anim_t *a)
+{
+    (void)a;
+    s_edge_flashing = false;
+    edge_apply_progress_locked();
+}
+#else
+static void edge_flash_timer_cb(lv_timer_t *timer)
+{
+    if (timer != NULL) {
+        lv_timer_pause(timer);
+    }
+    s_edge_flashing = false;
+    edge_apply_progress_locked();
+}
+#endif
+
+static void nav_apply_recording_locked(uint8_t rec_state)
+{
+    if (s_nav_rec_box == NULL || s_nav_rec_dot == NULL) {
+        return;
+    }
+    if (rec_state == 0U) {
+        lv_obj_add_flag(s_nav_rec_box, LV_OBJ_FLAG_HIDDEN);
+        return;
+    }
+    uint32_t col = (rec_state == 1U) ? 0xF59E0BU : 0xEF4444U;
+    lv_obj_set_style_bg_color(s_nav_rec_dot, lv_color_hex(col), LV_PART_MAIN);
+    lv_obj_remove_flag(s_nav_rec_box, LV_OBJ_FLAG_HIDDEN);
 }
 
 static void refresh_status_pill_locked(void)
@@ -1768,11 +2507,18 @@ static void refresh_status_pill_locked(void)
     }
 
     if (s_active_screen == HUD_SCREEN_OTA) {
+#if HUD_ANIM_ENABLED
+        lv_anim_delete(s_status_pill, NULL);
+        lv_obj_set_style_translate_y(s_status_pill, 0, LV_PART_MAIN);
+        lv_obj_set_style_opa(s_status_pill, LV_OPA_COVER, LV_PART_MAIN);
+#endif
         lv_obj_add_flag(s_status_pill, LV_OBJ_FLAG_HIDDEN);
         return;
     }
 
     const hud_theme_palette_t *t = &s_themes[s_theme_idx];
+    bool was_hidden = lv_obj_has_flag(s_status_pill, LV_OBJ_FLAG_HIDDEN);
+    bool show_pill = false;
 
     if (s_toast_active && s_toast_buf[0] != '\0') {
         snprintf(s_status_buf, sizeof(s_status_buf), "%s", s_toast_buf);
@@ -1781,35 +2527,61 @@ static void refresh_status_pill_locked(void)
         lv_obj_set_style_text_color(s_status_label, lv_color_hex(t->accent_hex), LV_PART_MAIN);
         lv_obj_set_style_bg_color(s_status_dot, lv_color_hex(t->accent_hex), LV_PART_MAIN);
         lv_obj_remove_flag(s_status_dot, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_remove_flag(s_status_pill, LV_OBJ_FLAG_HIDDEN);
-    } else if (s_look_ahead_step != 0) {
-        if (s_look_ahead_step > 0) {
-            snprintf(s_status_buf, sizeof(s_status_buf), "LOOK AHEAD +%d", s_look_ahead_step);
+        show_pill = true;
+    } else if (s_look_ahead_active) {
+        snprintf(s_status_buf, sizeof(s_status_buf), "EXPLORE");
+        lv_label_set_text_static(s_status_label, s_status_buf);
+        lv_obj_set_style_border_color(s_status_pill, lv_color_hex(t->look_ahead_hex), LV_PART_MAIN);
+        lv_obj_set_style_text_color(s_status_label, lv_color_hex(t->look_ahead_hex), LV_PART_MAIN);
+        lv_obj_set_style_bg_color(s_status_dot, lv_color_hex(t->look_ahead_hex), LV_PART_MAIN);
+        lv_obj_remove_flag(s_status_dot, LV_OBJ_FLAG_HIDDEN);
+        show_pill = true;
+    } else if (s_off_route_active) {
+        const char *prefix = s_off_route_before_start ? "TO START" : "OFF ROUTE";
+        if (s_off_route_dist_m >= 1000U) {
+            uint32_t km_x10 = (s_off_route_dist_m + 50U) / 100U;
+            snprintf(s_status_buf, sizeof(s_status_buf), "%s - %lu.%lukm",
+                     prefix, (unsigned long)(km_x10 / 10U), (unsigned long)(km_x10 % 10U));
         } else {
-            snprintf(s_status_buf, sizeof(s_status_buf), "LOOK AHEAD %d", s_look_ahead_step);
+            snprintf(s_status_buf, sizeof(s_status_buf), "%s - %lum",
+                     prefix, (unsigned long)s_off_route_dist_m);
         }
         lv_label_set_text_static(s_status_label, s_status_buf);
-        lv_obj_set_style_border_color(s_status_pill, lv_color_hex(t->look_ahead_hex), LV_PART_MAIN);
-        lv_obj_set_style_text_color(s_status_label, lv_color_hex(t->look_ahead_hex), LV_PART_MAIN);
-        lv_obj_set_style_bg_color(s_status_dot, lv_color_hex(t->look_ahead_hex), LV_PART_MAIN);
+        lv_obj_set_style_border_color(s_status_pill, lv_color_hex(0xF59E0BU), LV_PART_MAIN);
+        lv_obj_set_style_text_color(s_status_label, lv_color_hex(0xF59E0BU), LV_PART_MAIN);
+        lv_obj_set_style_bg_color(s_status_dot, lv_color_hex(0xF59E0BU), LV_PART_MAIN);
         lv_obj_remove_flag(s_status_dot, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_remove_flag(s_status_pill, LV_OBJ_FLAG_HIDDEN);
-    } else if (s_look_ahead_active) {
-        snprintf(s_status_buf, sizeof(s_status_buf), "LOOK AHEAD");
-        lv_label_set_text_static(s_status_label, s_status_buf);
-        lv_obj_set_style_border_color(s_status_pill, lv_color_hex(t->look_ahead_hex), LV_PART_MAIN);
-        lv_obj_set_style_text_color(s_status_label, lv_color_hex(t->look_ahead_hex), LV_PART_MAIN);
-        lv_obj_set_style_bg_color(s_status_dot, lv_color_hex(t->look_ahead_hex), LV_PART_MAIN);
-        lv_obj_remove_flag(s_status_dot, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_remove_flag(s_status_pill, LV_OBJ_FLAG_HIDDEN);
+        show_pill = true;
     } else if (!s_ble_connected && s_active_screen != HUD_SCREEN_STANDBY) {
         lv_label_set_text_static(s_status_label, "WAITING FOR BLE");
         lv_obj_set_style_border_color(s_status_pill, lv_color_hex(HUD_COLOR_BEZEL), LV_PART_MAIN);
         lv_obj_set_style_text_color(s_status_label, lv_color_hex(HUD_COLOR_PILL_DIM_TXT), LV_PART_MAIN);
         lv_obj_set_style_bg_color(s_status_dot, lv_color_hex(t->accent_hex), LV_PART_MAIN);
         lv_obj_remove_flag(s_status_dot, LV_OBJ_FLAG_HIDDEN);
+        show_pill = true;
+    }
+
+    if (show_pill) {
         lv_obj_remove_flag(s_status_pill, LV_OBJ_FLAG_HIDDEN);
+#if HUD_ANIM_ENABLED
+        if (was_hidden) {
+            lv_anim_delete(s_status_pill, NULL);
+            start_hud_enter_ty_anim(s_status_pill, -HUD_SCALE(18), 0U, 180U);
+            start_hud_enter_opa_anim(s_status_pill, 0U, 160U);
+        }
+#else
+        (void)was_hidden;
+#endif
     } else {
+#if HUD_ANIM_ENABLED
+        if (!was_hidden) {
+            lv_anim_delete(s_status_pill, NULL);
+            lv_obj_set_style_translate_y(s_status_pill, 0, LV_PART_MAIN);
+            lv_obj_set_style_opa(s_status_pill, LV_OPA_COVER, LV_PART_MAIN);
+        }
+#else
+        (void)was_hidden;
+#endif
         lv_obj_add_flag(s_status_pill, LV_OBJ_FLAG_HIDDEN);
     }
 }
@@ -1864,21 +2636,30 @@ static void apply_tbt_colors_locked(void)
         lv_obj_set_style_pad_all(s_maneuver_row, 0, LV_PART_MAIN);
     }
 
-    if (s_turn_now && s_tbt_data_active) {
+    lv_color_t new_maneuver_c;
+    bool turn_now_active = s_turn_now && s_tbt_data_active;
+    if (!turn_now_active) {
+        set_tbt_turn_now_pulse_locked(false);
+    }
+    if (turn_now_active) {
         lv_color_t green_c = lv_color_hex(HUD_COLOR_TURN_NOW);
         lv_obj_set_style_bg_color(s_tbt_dock, lv_color_hex(0x062415U), LV_PART_MAIN);
         lv_obj_set_style_border_color(s_tbt_dock, green_c, LV_PART_MAIN);
-        lv_obj_set_style_border_opa(s_tbt_dock, LV_OPA_COVER, LV_PART_MAIN);
-        lv_obj_set_style_line_color(s_maneuver_line, green_c, LV_PART_MAIN);
-        lv_obj_set_style_line_color(s_maneuver_line2, green_c, LV_PART_MAIN);
+        if (!s_turn_now_pulsing) {
+            lv_obj_set_style_border_opa(s_tbt_dock, LV_OPA_COVER, LV_PART_MAIN);
+        }
+        new_maneuver_c = green_c;
         lv_obj_set_style_text_color(s_dist_label, green_c, LV_PART_MAIN);
+        if (s_active_screen == HUD_SCREEN_NAV && s_tbt_dock != NULL &&
+            !lv_obj_has_flag(s_tbt_dock, LV_OBJ_FLAG_HIDDEN)) {
+            set_tbt_turn_now_pulse_locked(true);
+        }
     } else if (s_nav_mode == ARAHIN_NAV_MODE_COMPASS) {
         lv_color_t green_c = lv_color_hex(HUD_COLOR_TURN_NOW);
         lv_obj_set_style_bg_color(s_tbt_dock, lv_color_hex(HUD_COLOR_BG), LV_PART_MAIN);
         lv_obj_set_style_border_color(s_tbt_dock, lv_color_hex(HUD_COLOR_WHITE), LV_PART_MAIN);
         lv_obj_set_style_border_opa(s_tbt_dock, 46, LV_PART_MAIN);
-        lv_obj_set_style_line_color(s_maneuver_line, green_c, LV_PART_MAIN);
-        lv_obj_set_style_line_color(s_maneuver_line2, green_c, LV_PART_MAIN);
+        new_maneuver_c = green_c;
         lv_obj_set_style_text_color(s_dist_label, green_c, LV_PART_MAIN);
     } else {
         lv_color_t accent_c = lv_color_hex(t->accent_hex);
@@ -1886,9 +2667,15 @@ static void apply_tbt_colors_locked(void)
         lv_obj_set_style_bg_color(s_tbt_dock, lv_color_hex(HUD_COLOR_BG), LV_PART_MAIN);
         lv_obj_set_style_border_color(s_tbt_dock, lv_color_hex(HUD_COLOR_WHITE), LV_PART_MAIN);
         lv_obj_set_style_border_opa(s_tbt_dock, 46, LV_PART_MAIN); /* ~18% opacity */
-        lv_obj_set_style_line_color(s_maneuver_line, accent_c, LV_PART_MAIN);
-        lv_obj_set_style_line_color(s_maneuver_line2, accent_c, LV_PART_MAIN);
+        new_maneuver_c = accent_c;
         lv_obj_set_style_text_color(s_dist_label, route_c, LV_PART_MAIN);
+    }
+
+    if (!lv_color_eq(s_maneuver_color, new_maneuver_c)) {
+        s_maneuver_color = new_maneuver_c;
+        if (s_maneuver_glyph_box != NULL) {
+            lv_obj_invalidate(s_maneuver_glyph_box);
+        }
     }
 }
 
@@ -1903,7 +2690,7 @@ static void update_compass_positions_locked(void)
     lv_obj_t *labels[4] = { s_lbl_n, s_lbl_e, s_lbl_s, s_lbl_w };
     static const float angles[4] = { 0.0f, 90.0f, 180.0f, 270.0f };
 
-    if (s_look_ahead_active || (s_look_ahead_step != 0)) {
+    if (s_look_ahead_active) {
         for (size_t i = 0U; i < 4U; i++) {
             if (labels[i] != NULL && s_last_hidden[i] != 1) {
                 lv_obj_add_flag(labels[i], LV_OBJ_FLAG_HIDDEN);
@@ -1929,7 +2716,8 @@ static void update_compass_positions_locked(void)
             s_last_hidden[i] = 0;
         }
 
-        float rel = wrap_signed_deg(angles[i] - (float)s_heading_deg);
+        float effective_heading = (float)s_heading_deg;
+        float rel = wrap_signed_deg(angles[i] - effective_heading);
         lv_align_t align;
         int8_t align_id;
         int32_t x_ofs;
@@ -1997,6 +2785,10 @@ static void apply_theme_locked(void)
         lv_obj_invalidate(s_bg_overlay);
     }
 
+    if (s_flat_map_overlay != NULL) {
+        lv_obj_invalidate(s_flat_map_overlay);
+    }
+
     if (s_ghost_overlay != NULL) {
         lv_obj_invalidate(s_ghost_overlay);
     }
@@ -2011,7 +2803,7 @@ static void apply_theme_locked(void)
 
     apply_tbt_colors_locked();
     refresh_status_pill_locked();
-    if (s_look_ahead_active || (s_look_ahead_step != 0)) {
+    if (s_look_ahead_active) {
         refresh_look_ahead_visuals_locked();
     }
 
@@ -2027,7 +2819,7 @@ static void apply_theme_locked(void)
 
 static void refresh_look_ahead_visuals_locked(void)
 {
-    bool active = s_look_ahead_active || (s_look_ahead_step != 0);
+    bool active = s_look_ahead_active;
 
     if (s_bezel_ring != NULL) {
         lv_obj_set_style_border_color(
@@ -2051,10 +2843,286 @@ static void refresh_look_ahead_visuals_locked(void)
     if (s_chevron_obj != NULL) {
         lv_obj_invalidate(s_chevron_obj);
     }
+#if BOARD_HAS_TOUCH
+    if (s_zoom_slider_overlay != NULL) {
+        if (active) {
+            bool was_hidden = lv_obj_has_flag(s_zoom_slider_overlay, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_remove_flag(s_zoom_slider_overlay, LV_OBJ_FLAG_HIDDEN);
+#if HUD_ANIM_ENABLED
+            if (was_hidden) {
+                lv_anim_delete(s_zoom_slider_overlay, NULL);
+                start_hud_enter_opa_anim(s_zoom_slider_overlay, 0U, 150U);
+            }
+#else
+            (void)was_hidden;
+#endif
+            invalidate_zoom_slider_locked();
+        } else {
+#if HUD_ANIM_ENABLED
+            lv_anim_delete(s_zoom_slider_overlay, NULL);
+            lv_obj_set_style_opa(s_zoom_slider_overlay, LV_OPA_COVER, LV_PART_MAIN);
+#endif
+            lv_obj_add_flag(s_zoom_slider_overlay, LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+#endif
     refresh_tbt_visibility_locked();
 }
 
-#if BOARD_UI_ANIM_ENABLE
+static void exit_look_ahead_locked(void)
+{
+    s_look_ahead_active = false;
+    s_la_target_m = 0.0f;
+    s_la_cur_m = 0.0f;
+    s_la_remaining_m = 0.0f;
+    s_pan_east_m = 0.0f;
+    s_pan_north_m = 0.0f;
+    if (s_look_ahead_timer != NULL) {
+        lv_timer_pause(s_look_ahead_timer);
+    }
+    if (s_la_anim_timer != NULL && fabsf(s_target_scale_100 - s_disp_scale_100) < 0.8f) {
+        lv_timer_pause(s_la_anim_timer);
+    }
+    refresh_look_ahead_visuals_locked();
+    refresh_status_pill_locked();
+}
+
+static void set_level_cue_locked(uint8_t cue)
+{
+    if (cue == s_level_cue) {
+        return;
+    }
+    s_level_cue = cue;
+    if (s_level_cue_pill == NULL || s_level_cue_label == NULL) {
+        return;
+    }
+    if (cue == 0U) {
+        lv_obj_add_flag(s_level_cue_pill, LV_OBJ_FLAG_HIDDEN);
+        return;
+    }
+#if BOARD_DISP_COLOR_MODE == BOARD_COLOR_MONO_1BIT
+    lv_color_t border_c = lv_color_hex(HUD_COLOR_WHITE);
+#else
+    lv_color_t border_c = (cue == 1U) ? lv_color_hex(0xF59E0BU) : lv_color_hex(0x38BDF8U);
+#endif
+    lv_label_set_text_static(s_level_cue_label, (cue == 1U) ? "FLYOVER" : "UNDERPASS");
+    lv_obj_set_style_border_color(s_level_cue_pill, border_c, LV_PART_MAIN);
+    lv_obj_set_style_text_color(s_level_cue_label, border_c, LV_PART_MAIN);
+    if (s_tbt_dock != NULL) {
+        lv_obj_align_to(s_level_cue_pill, s_tbt_dock, LV_ALIGN_OUT_TOP_MID, 0, -HUD_SCALE(4));
+    }
+    lv_obj_remove_flag(s_level_cue_pill, LV_OBJ_FLAG_HIDDEN);
+}
+
+static void project_local_route_locked(void)
+{
+    lv_area_t empty_bbox = { 0, 0, 0, 0 };
+
+    if (!s_has_last_map_pose || !route_store_has_route()) {
+        set_level_cue_locked(0U);
+        bool had_route = (s_route_count > 0U);
+        s_route_count = 0U;
+        clear_route_segs_locked();
+        s_route_is_approach_leadin = false;
+        s_la_target_m = 0.0f;
+        s_la_cur_m = 0.0f;
+        s_la_remaining_m = 0.0f;
+        if (s_has_last_map_pose && s_look_ahead_active &&
+            hud_flat_map_is_enabled() && (s_nav_mode != ARAHIN_NAV_MODE_COMPASS)) {
+            apply_pan_offset_locked(s_last_map_pose.lat_e7, s_last_map_pose.lng_e7,
+                                    &s_eff_cam_lat_e7, &s_eff_cam_lng_e7);
+            s_eff_cam_heading_deg = (float)s_last_map_pose.heading_deg;
+            s_has_eff_cam = true;
+        } else {
+            s_has_eff_cam = false;
+            if (s_look_ahead_active) {
+                exit_look_ahead_locked();
+            }
+        }
+        if (had_route || s_has_prev_route_bbox) {
+            lv_obj_t *ov = (s_nav_mode == ARAHIN_NAV_MODE_COMPASS) ? s_compass_overlay : s_route_overlay;
+            invalidate_overlay_bbox(ov, &s_prev_route_bbox, &s_has_prev_route_bbox, &empty_bbox, false);
+        }
+        return;
+    }
+
+    bool is_crumb = route_store_is_breadcrumb();
+    bool is_leadin = route_store_is_approach_leadin();
+
+    if ((s_nav_mode == ARAHIN_NAV_MODE_COMPASS && !is_crumb) ||
+        (s_nav_mode == ARAHIN_NAV_MODE_ROUTE && is_crumb)) {
+        set_level_cue_locked(0U);
+        bool had_route = (s_route_count > 0U);
+        s_route_count = 0U;
+        clear_route_segs_locked();
+        s_route_is_approach_leadin = false;
+        if (had_route || s_has_prev_route_bbox) {
+            lv_obj_t *ov = (s_nav_mode == ARAHIN_NAV_MODE_COMPASS) ? s_compass_overlay : s_route_overlay;
+            invalidate_overlay_bbox(ov, &s_prev_route_bbox, &s_has_prev_route_bbox, &empty_bbox, false);
+        }
+        return;
+    }
+
+    int32_t cam_lat_e7 = s_has_disp_pose ? (int32_t)llround(s_disp_lat_e7) : s_last_map_pose.lat_e7;
+    int32_t cam_lng_e7 = s_has_disp_pose ? (int32_t)llround(s_disp_lng_e7) : s_last_map_pose.lng_e7;
+    float cam_heading_deg = s_has_disp_pose ? s_disp_map_heading_deg : (float)s_last_map_pose.heading_deg;
+    bool in_look_ahead = (s_look_ahead_active || s_la_cur_m > 0.5f) &&
+                         route_store_has_nav_route() &&
+                         (s_nav_mode == ARAHIN_NAV_MODE_ROUTE);
+
+    uint16_t proj_hint = s_route_hint_idx;
+    if (in_look_ahead) {
+        uint16_t la_cam_idx = s_route_hint_idx;
+        if (route_store_eval_look_ahead(
+                s_last_map_pose.lat_e7,
+                s_last_map_pose.lng_e7,
+                s_la_cur_m,
+                &cam_lat_e7,
+                &cam_lng_e7,
+                &cam_heading_deg,
+                &s_la_remaining_m,
+                &s_route_hint_idx,
+                &la_cam_idx)) {
+            proj_hint = la_cam_idx;
+        }
+    }
+
+    s_eff_cam_lat_e7 = cam_lat_e7;
+    s_eff_cam_lng_e7 = cam_lng_e7;
+    s_eff_cam_heading_deg = cam_heading_deg;
+    s_has_eff_cam = true;
+
+    float scale_px_per_m = ((float)get_disp_scale_100_clamped() / 100.0f) *
+                           ((float)HUD_MIN_DIM / 240.0f);
+#if BOARD_DISP_COLOR_MODE == BOARD_COLOR_MONO_1BIT
+    bool proj_3d = !hud_flat_map_is_enabled() && s_is_3d && (s_tilt_deg > 0U);
+#else
+    bool proj_3d = s_is_3d && (s_tilt_deg > 0U);
+#endif
+    int32_t rider_y_px = (HUD_H * (int32_t)s_rider_y_240) / 240;
+
+    static int16_t px[HUD_LOCAL_ROUTE_MAX_PTS];
+    static int16_t py[HUD_LOCAL_ROUTE_MAX_PTS];
+    static uint8_t seg_elev[HUD_LOCAL_ROUTE_MAX_PTS];
+    uint8_t proj_count = 0U;
+    bool proj_ok = route_store_project(
+        cam_lat_e7,
+        cam_lng_e7,
+        cam_heading_deg,
+        scale_px_per_m,
+        HUD_W,
+        HUD_H,
+        rider_y_px,
+        proj_3d,
+        proj_3d ? s_tilt_deg : 0U,
+        &proj_hint,
+        px,
+        py,
+        seg_elev,
+        (uint8_t)HUD_LOCAL_ROUTE_MAX_PTS,
+        &proj_count);
+    if (!in_look_ahead) {
+        s_route_hint_idx = proj_hint;
+    }
+
+    if (s_tbt_user_hidden || !s_tbt_data_active || s_nav_mode == ARAHIN_NAV_MODE_COMPASS) {
+        set_level_cue_locked(0U);
+    } else {
+        set_level_cue_locked(route_store_get_upcoming_level_cue(s_route_hint_idx, 250.0f));
+    }
+
+    uint8_t next_route_count = (proj_ok && proj_count >= 2U) ? proj_count : 0U;
+    if (next_route_count > HUD_LOCAL_ROUTE_MAX_PTS) {
+        next_route_count = HUD_LOCAL_ROUTE_MAX_PTS;
+    }
+
+    bool route_dirty = (next_route_count != s_route_count) || (s_route_is_approach_leadin != is_leadin);
+    lv_area_t curr_route_bbox = { 0, 0, 0, 0 };
+    bool has_curr_route = (next_route_count > 0U);
+    int32_t bbox_pad = get_scaled_road_width() + 4;
+
+    for (uint8_t i = 0U; i < next_route_count; i++) {
+        int32_t rx = (int32_t)px[i];
+        int32_t ry = (int32_t)py[i];
+        uint8_t se = (i < (uint8_t)(next_route_count - 1U)) ? seg_elev[i] : ROAD_ELEV_GROUND;
+        if (se >= 4U) {
+            se = ROAD_ELEV_GROUND;
+        }
+        if (!route_dirty &&
+            ((int32_t)s_route_pts[i].x != rx || (int32_t)s_route_pts[i].y != ry ||
+             s_route_pt_seg_elev[i] != se)) {
+            route_dirty = true;
+        }
+        set_pt(&s_route_pts[i], rx, ry);
+        s_route_pt_seg_elev[i] = se;
+
+        if (i == 0U) {
+            curr_route_bbox.x1 = rx;
+            curr_route_bbox.y1 = ry;
+            curr_route_bbox.x2 = rx;
+            curr_route_bbox.y2 = ry;
+        } else {
+            if (rx < curr_route_bbox.x1) { curr_route_bbox.x1 = rx; }
+            if (ry < curr_route_bbox.y1) { curr_route_bbox.y1 = ry; }
+            if (rx > curr_route_bbox.x2) { curr_route_bbox.x2 = rx; }
+            if (ry > curr_route_bbox.y2) { curr_route_bbox.y2 = ry; }
+        }
+    }
+
+    if (has_curr_route) {
+        curr_route_bbox.x1 -= bbox_pad;
+        curr_route_bbox.y1 -= bbox_pad;
+        curr_route_bbox.x2 += bbox_pad;
+        curr_route_bbox.y2 += bbox_pad;
+    }
+
+    s_route_count = next_route_count;
+    s_route_is_approach_leadin = is_leadin;
+
+    if (route_dirty) {
+        if (s_nav_mode == ARAHIN_NAV_MODE_COMPASS) {
+            clear_route_segs_locked();
+            invalidate_overlay_bbox(s_compass_overlay, &s_prev_route_bbox, &s_has_prev_route_bbox,
+                                    &curr_route_bbox, has_curr_route);
+        } else {
+            rebuild_route_draw_cache_locked();
+            invalidate_overlay_bbox(s_route_overlay, &s_prev_route_bbox, &s_has_prev_route_bbox,
+                                    &curr_route_bbox, has_curr_route);
+        }
+    }
+
+    /* Subtle 3D chevron turn-lean toward local upcoming route segment */
+    {
+        float target_bank = 0.0f;
+        if (s_nav_mode == ARAHIN_NAV_MODE_ROUTE && proj_3d && s_route_count >= 2U) {
+            int32_t ahead_y = rider_y_px - HUD_SCALE(6);
+            for (uint8_t i = 1U; i < s_route_count; i++) {
+                int32_t y1 = (int32_t)s_route_pts[i].y;
+                if (y1 < ahead_y) {
+                    int32_t x0 = (int32_t)s_route_pts[i - 1U].x;
+                    int32_t y0 = (int32_t)s_route_pts[i - 1U].y;
+                    int32_t x1 = (int32_t)s_route_pts[i].x;
+                    if (x1 != x0 || y0 != y1) {
+                        target_bank = atan2f((float)(x1 - x0), (float)(y0 - y1));
+                        if (target_bank > 0.26f) {
+                            target_bank = 0.26f;
+                        } else if (target_bank < -0.26f) {
+                            target_bank = -0.26f;
+                        }
+                    }
+                    break;
+                }
+            }
+        }
+        float prev_bank = s_chevron_bank_rad;
+        s_chevron_bank_rad += (target_bank - s_chevron_bank_rad) * 0.22f;
+        if (fabsf(s_chevron_bank_rad - prev_bank) > 0.015f && s_chevron_obj != NULL) {
+            lv_obj_invalidate(s_chevron_obj);
+        }
+    }
+}
+
+#if HUD_ANIM_ENABLED
 static void hud_anim_set_opa_cb(void *var, int32_t v)
 {
     lv_obj_set_style_opa((lv_obj_t *)var, (lv_opa_t)v, LV_PART_MAIN);
@@ -2105,7 +3173,7 @@ static void start_hud_enter_ty_anim(lv_obj_t *obj, int32_t start_y,
 
 static void play_hud_enter_anim_locked(void)
 {
-#if BOARD_UI_ANIM_ENABLE
+#if HUD_ANIM_ENABLED
     lv_obj_t *cardinals[4] = { s_lbl_n, s_lbl_e, s_lbl_s, s_lbl_w };
 
     if (s_bezel_ring != NULL) {
@@ -2116,7 +3184,7 @@ static void play_hud_enter_anim_locked(void)
     if (s_chevron_obj != NULL) {
         lv_anim_delete(s_chevron_obj, NULL);
         start_hud_enter_opa_anim(s_chevron_obj, 0U, 280U);
-        start_hud_enter_ty_anim(s_chevron_obj, 24, 0U, 280U);
+        start_hud_enter_ty_anim(s_chevron_obj, HUD_SCALE(24), 0U, 280U);
     }
 
     for (size_t i = 0U; i < 4U; i++) {
@@ -2127,9 +3195,10 @@ static void play_hud_enter_anim_locked(void)
     }
 
     if (s_tbt_dock != NULL) {
-        lv_anim_delete(s_tbt_dock, NULL);
+        lv_anim_delete(s_tbt_dock, hud_anim_set_opa_cb);
+        lv_anim_delete(s_tbt_dock, hud_anim_set_translate_y_cb);
         start_hud_enter_opa_anim(s_tbt_dock, 80U, 280U);
-        start_hud_enter_ty_anim(s_tbt_dock, 18, 80U, 280U);
+        start_hud_enter_ty_anim(s_tbt_dock, HUD_SCALE(18), 80U, 280U);
     }
 #endif
 }
@@ -2142,6 +3211,34 @@ static void set_screen_locked(hud_screen_t screen)
 
     hud_screen_t prev_screen = s_active_screen;
     s_active_screen = screen;
+
+    if (prev_screen == HUD_SCREEN_NAV && screen != HUD_SCREEN_NAV) {
+        set_tbt_turn_now_pulse_locked(false);
+#if HUD_ANIM_ENABLED
+        lv_obj_t *nav_opa_objs[5] = { s_bezel_ring, s_lbl_n, s_lbl_e, s_lbl_s, s_lbl_w };
+        for (size_t i = 0U; i < 5U; i++) {
+            if (nav_opa_objs[i] != NULL && lv_anim_delete(nav_opa_objs[i], hud_anim_set_opa_cb)) {
+                lv_obj_set_style_opa(nav_opa_objs[i], LV_OPA_COVER, LV_PART_MAIN);
+            }
+        }
+        if (s_chevron_obj != NULL) {
+            if (lv_anim_delete(s_chevron_obj, hud_anim_set_opa_cb)) {
+                lv_obj_set_style_opa(s_chevron_obj, LV_OPA_COVER, LV_PART_MAIN);
+            }
+            if (lv_anim_delete(s_chevron_obj, hud_anim_set_translate_y_cb)) {
+                lv_obj_set_style_translate_y(s_chevron_obj, 0, LV_PART_MAIN);
+            }
+        }
+        if (s_tbt_dock != NULL) {
+            if (lv_anim_delete(s_tbt_dock, hud_anim_set_opa_cb)) {
+                lv_obj_set_style_opa(s_tbt_dock, LV_OPA_COVER, LV_PART_MAIN);
+            }
+            if (lv_anim_delete(s_tbt_dock, hud_anim_set_translate_y_cb)) {
+                lv_obj_set_style_translate_y(s_tbt_dock, 0, LV_PART_MAIN);
+            }
+        }
+#endif
+    }
 
     if (s_screen_nav != NULL) {
         if (screen == HUD_SCREEN_NAV) {
@@ -2182,9 +3279,38 @@ static void set_screen_locked(hud_screen_t screen)
 
     refresh_status_pill_locked();
 
-    if (prev_screen == HUD_SCREEN_STANDBY && screen == HUD_SCREEN_NAV) {
-        play_hud_enter_anim_locked();
+    if (screen == HUD_SCREEN_NAV && s_turn_now && s_tbt_data_active &&
+        s_tbt_dock != NULL && !lv_obj_has_flag(s_tbt_dock, LV_OBJ_FLAG_HIDDEN)) {
+        set_tbt_turn_now_pulse_locked(true);
     }
+
+#if HUD_ANIM_ENABLED
+    if (prev_screen != screen) {
+        int dir = ((int)screen >= (int)prev_screen) ? 1 : -1;
+        if (screen == HUD_SCREEN_DASH) {
+            hud_screen_dash_play_enter_anim(dir);
+        } else if (screen == HUD_SCREEN_OPTIONS) {
+            hud_screen_options_play_enter_anim(dir);
+        } else if (screen == HUD_SCREEN_NAV) {
+            if (prev_screen == HUD_SCREEN_STANDBY) {
+                play_hud_enter_anim_locked();
+            } else if (prev_screen == HUD_SCREEN_DASH || prev_screen == HUD_SCREEN_OPTIONS) {
+                if (s_chevron_obj != NULL) {
+                    lv_anim_delete(s_chevron_obj, NULL);
+                    lv_obj_set_style_opa(s_chevron_obj, LV_OPA_COVER, LV_PART_MAIN);
+                    start_hud_enter_ty_anim(s_chevron_obj, dir * HUD_SCALE(16), 0U, 160U);
+                }
+                if (s_tbt_dock != NULL && !lv_obj_has_flag(s_tbt_dock, LV_OBJ_FLAG_HIDDEN)) {
+                    lv_anim_delete(s_tbt_dock, hud_anim_set_translate_y_cb);
+                    if (lv_anim_delete(s_tbt_dock, hud_anim_set_opa_cb)) {
+                        lv_obj_set_style_opa(s_tbt_dock, LV_OPA_COVER, LV_PART_MAIN);
+                    }
+                    start_hud_enter_ty_anim(s_tbt_dock, dir * HUD_SCALE(16), 0U, 160U);
+                }
+            }
+        }
+    }
+#endif
 }
 
 static void set_standby_dock_locked(void)
@@ -2199,15 +3325,8 @@ static void set_standby_dock_locked(void)
     s_last_lane_mask = 0xFFU;
     s_last_road_name[0] = '\0';
 
-    if (s_maneuver_line != NULL) {
-        lv_obj_add_flag(s_maneuver_line, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_t *glyph_box = lv_obj_get_parent(s_maneuver_line);
-        if (glyph_box != NULL) {
-            lv_obj_add_flag(glyph_box, LV_OBJ_FLAG_HIDDEN);
-        }
-    }
-    if (s_maneuver_line2 != NULL) {
-        lv_obj_add_flag(s_maneuver_line2, LV_OBJ_FLAG_HIDDEN);
+    if (s_maneuver_glyph_box != NULL) {
+        lv_obj_add_flag(s_maneuver_glyph_box, LV_OBJ_FLAG_HIDDEN);
     }
     if (s_dist_label != NULL) {
         s_dist_buf[0] = '\0';
@@ -2220,20 +3339,14 @@ static void set_standby_dock_locked(void)
     lv_obj_remove_flag(s_road_label, LV_OBJ_FLAG_HIDDEN);
 
     update_lane_guidance_locked(0U);
+    set_level_cue_locked(0U);
     apply_tbt_colors_locked();
 }
 
 static void update_compass_dock_locked(void)
 {
-    if (s_maneuver_line != NULL) {
-        lv_obj_add_flag(s_maneuver_line, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_t *glyph_box = lv_obj_get_parent(s_maneuver_line);
-        if (glyph_box != NULL) {
-            lv_obj_add_flag(glyph_box, LV_OBJ_FLAG_HIDDEN);
-        }
-    }
-    if (s_maneuver_line2 != NULL) {
-        lv_obj_add_flag(s_maneuver_line2, LV_OBJ_FLAG_HIDDEN);
+    if (s_maneuver_glyph_box != NULL) {
+        lv_obj_add_flag(s_maneuver_glyph_box, LV_OBJ_FLAG_HIDDEN);
     }
 
     if (s_compass_dest_name[0] != '\0') {
@@ -2278,10 +3391,116 @@ static void toast_timer_cb(lv_timer_t *timer)
 static void look_ahead_timer_cb(lv_timer_t *timer)
 {
     lv_timer_pause(timer);
-    s_look_ahead_active = false;
-    s_look_ahead_step = 0;
-    refresh_look_ahead_visuals_locked();
-    refresh_status_pill_locked();
+    exit_look_ahead_locked();
+    project_local_route_locked();
+    if (hud_flat_map_is_enabled() && s_flat_map_overlay != NULL) {
+        lv_obj_invalidate(s_flat_map_overlay);
+    }
+}
+
+static void invalidate_map_band_locked(lv_obj_t *overlay)
+{
+    if (overlay == NULL) {
+        return;
+    }
+    int32_t y1 = (s_is_3d && (s_tilt_deg > 0U) && (s_horizon_y > 4)) ? (s_horizon_y - 2) : 0;
+    int32_t y2 = HUD_H - 1;
+    if (s_tbt_dock != NULL && !lv_obj_has_flag(s_tbt_dock, LV_OBJ_FLAG_HIDDEN)) {
+        int32_t dock_y1 = lv_obj_get_y(s_tbt_dock);
+        if (dock_y1 > y1 && dock_y1 < HUD_H) {
+            y2 = dock_y1;
+        }
+    }
+    if (y1 > 0 || y2 < (HUD_H - 1)) {
+        lv_area_t band = {
+            .x1 = 0,
+            .y1 = y1,
+            .x2 = HUD_W - 1,
+            .y2 = y2,
+        };
+        lv_obj_invalidate_area(overlay, &band);
+    } else {
+        lv_obj_invalidate(overlay);
+    }
+}
+
+static void la_anim_timer_cb(lv_timer_t *timer)
+{
+    bool la_changed = false;
+    bool scale_changed = false;
+    bool pose_changed = false;
+    bool la_done = true;
+    bool scale_done = true;
+    bool pose_done = true;
+
+    float la_diff = s_la_target_m - s_la_cur_m;
+    if (fabsf(la_diff) < 0.5f) {
+        if (s_la_cur_m != s_la_target_m) {
+            s_la_cur_m = s_la_target_m;
+            la_changed = true;
+        }
+    } else {
+        s_la_cur_m += la_diff * 0.32f;
+        la_changed = true;
+        la_done = false;
+    }
+
+    float scale_diff = s_target_scale_100 - s_disp_scale_100;
+    if (fabsf(scale_diff) < 0.8f) {
+        if (s_disp_scale_100 != s_target_scale_100) {
+            s_disp_scale_100 = s_target_scale_100;
+            scale_changed = true;
+        }
+    } else {
+        s_disp_scale_100 += scale_diff * 0.30f;
+        scale_changed = true;
+        scale_done = false;
+    }
+
+    if (s_has_last_map_pose && s_has_disp_pose && s_active_screen == HUD_SCREEN_NAV &&
+        s_nav_mode != ARAHIN_NAV_MODE_COMPASS) {
+        double dlat = (double)s_last_map_pose.lat_e7 - s_disp_lat_e7;
+        double dlng = (double)s_last_map_pose.lng_e7 - s_disp_lng_e7;
+        float dhdg = shortest_angle_diff_deg((float)s_last_map_pose.heading_deg, s_disp_map_heading_deg);
+        if (fabs(dlat) < 4.0 && fabs(dlng) < 4.0 && fabsf(dhdg) < 0.35f) {
+            if (dlat != 0.0 || dlng != 0.0 || dhdg != 0.0f) {
+                s_disp_lat_e7 = (double)s_last_map_pose.lat_e7;
+                s_disp_lng_e7 = (double)s_last_map_pose.lng_e7;
+                s_disp_map_heading_deg = (float)s_last_map_pose.heading_deg;
+                pose_changed = true;
+            }
+        } else {
+            s_disp_lat_e7 += dlat * 0.38;
+            s_disp_lng_e7 += dlng * 0.38;
+            s_disp_map_heading_deg = fmodf(s_disp_map_heading_deg + (dhdg * 0.38f) + 360.0f, 360.0f);
+            pose_changed = true;
+            pose_done = false;
+        }
+    }
+
+    if (la_done && scale_done && pose_done) {
+        lv_timer_pause(timer);
+    }
+
+    if (la_changed || scale_changed || pose_changed) {
+        if (pose_changed && s_has_last_map_pose) {
+            arahin_map_pose_t disp_pose = s_last_map_pose;
+            disp_pose.lat_e7 = (int32_t)llround(s_disp_lat_e7);
+            disp_pose.lng_e7 = (int32_t)llround(s_disp_lng_e7);
+            disp_pose.heading_deg = (uint16_t)(((int32_t)lroundf(s_disp_map_heading_deg) % 360 + 360) % 360);
+            hud_flat_map_set_pose(&disp_pose);
+        }
+        project_local_route_locked();
+        if (hud_flat_map_is_enabled() && s_flat_map_overlay != NULL &&
+            s_nav_mode != ARAHIN_NAV_MODE_COMPASS && s_active_screen == HUD_SCREEN_NAV) {
+            invalidate_map_band_locked(s_flat_map_overlay);
+        }
+#if BOARD_HAS_TOUCH
+        if (scale_changed && s_look_ahead_active && s_zoom_slider_overlay != NULL) {
+            invalidate_zoom_slider_locked();
+        }
+#endif
+    }
 }
 
 static void compass_smooth_timer_cb(lv_timer_t *timer)
@@ -2340,20 +3559,14 @@ static void build_hud_scene(lv_obj_t *root)
 
     int32_t rider_y_offset = ((HUD_H * (int32_t)s_rider_y_240) / 240) - HUD_CY;
 
-    s_bezel_ring = lv_obj_create(s_screen_nav);
-    lv_obj_set_size(s_bezel_ring, HUD_W - 2, HUD_W - 2);
-    lv_obj_set_style_radius(s_bezel_ring, LV_RADIUS_CIRCLE, LV_PART_MAIN);
-    lv_obj_set_style_bg_opa(s_bezel_ring, LV_OPA_TRANSP, LV_PART_MAIN);
-    lv_obj_set_style_border_width(s_bezel_ring, HUD_BEZEL_STROKE_W, LV_PART_MAIN);
-    lv_obj_set_style_border_color(s_bezel_ring, lv_color_hex(HUD_COLOR_BEZEL), LV_PART_MAIN);
-    lv_obj_set_style_pad_all(s_bezel_ring, 0, LV_PART_MAIN);
-    lv_obj_remove_flag(s_bezel_ring, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_set_scrollbar_mode(s_bezel_ring, LV_SCROLLBAR_MODE_OFF);
-    lv_obj_align(s_bezel_ring, LV_ALIGN_CENTER, 0, 0);
-
-    /* 2. Map container for ghost branches + main route (hardware bezel clips round panels) */
+    /* 2. Map container for flat map basemap + ghost branches + main route (hardware bezel clips round panels) */
     s_map_clip = lv_obj_create(s_screen_nav);
     init_fullscreen_transparent_obj(s_map_clip);
+
+    /* Flat Map 2D vector tile basemap (drawn UNDER ghost branches & main route) */
+    s_flat_map_overlay = lv_obj_create(s_map_clip);
+    init_fullscreen_transparent_obj(s_flat_map_overlay);
+    lv_obj_add_event_cb(s_flat_map_overlay, flat_map_draw_event_cb, LV_EVENT_DRAW_MAIN, NULL);
 
     /* Ghost road branches with 4-step tip fade (drawn UNDER main route polyline) */
     s_ghost_overlay = lv_obj_create(s_map_clip);
@@ -2370,6 +3583,18 @@ static void build_hud_scene(lv_obj_t *root)
     init_fullscreen_transparent_obj(s_compass_overlay);
     lv_obj_add_flag(s_compass_overlay, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_event_cb(s_compass_overlay, compass_draw_event_cb, LV_EVENT_DRAW_MAIN, NULL);
+
+    /* Bezel ring drawn ABOVE map & route overlays so Explore amber ring is never covered by roads */
+    s_bezel_ring = lv_obj_create(s_screen_nav);
+    lv_obj_set_size(s_bezel_ring, HUD_W - 2, HUD_W - 2);
+    lv_obj_set_style_radius(s_bezel_ring, LV_RADIUS_CIRCLE, LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(s_bezel_ring, LV_OPA_TRANSP, LV_PART_MAIN);
+    lv_obj_set_style_border_width(s_bezel_ring, HUD_BEZEL_STROKE_W, LV_PART_MAIN);
+    lv_obj_set_style_border_color(s_bezel_ring, lv_color_hex(HUD_COLOR_BEZEL), LV_PART_MAIN);
+    lv_obj_set_style_pad_all(s_bezel_ring, 0, LV_PART_MAIN);
+    lv_obj_remove_flag(s_bezel_ring, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_scrollbar_mode(s_bezel_ring, LV_SCROLLBAR_MODE_OFF);
+    lv_obj_align(s_bezel_ring, LV_ALIGN_CENTER, 0, 0);
 
     /* 3. Cardinal N / E / S / W compass labels & 3D curved horizon skyline */
     s_ticks_overlay = lv_obj_create(s_screen_nav);
@@ -2423,8 +3648,9 @@ static void build_hud_scene(lv_obj_t *root)
     int32_t glyph_w = (HUD_MIN_DIM >= 360) ? 3 : 2;
 
     s_tbt_dock = lv_obj_create(s_screen_nav);
-    lv_obj_set_size(s_tbt_dock, HUD_W, LV_SIZE_CONTENT);
-    lv_obj_set_style_min_height(s_tbt_dock, HUD_TBT_DOCK_MIN_H, LV_PART_MAIN);
+    int32_t init_dock_h = (HUD_H * (int32_t)s_tbt_height_pct) / 100;
+    lv_obj_set_size(s_tbt_dock, HUD_W, init_dock_h);
+    lv_obj_set_style_min_height(s_tbt_dock, init_dock_h, LV_PART_MAIN);
     lv_obj_set_style_radius(s_tbt_dock, 0, LV_PART_MAIN);
     lv_obj_set_style_bg_color(s_tbt_dock, lv_color_hex(HUD_COLOR_BG), LV_PART_MAIN);
     lv_obj_set_style_bg_opa(s_tbt_dock, LV_OPA_COVER, LV_PART_MAIN);
@@ -2464,24 +3690,15 @@ static void build_hud_scene(lv_obj_t *root)
     lv_obj_set_flex_align(maneuver_row, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_remove_flag(maneuver_row, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
 
-    lv_obj_t *glyph_box = lv_obj_create(maneuver_row);
-    lv_obj_set_size(glyph_box, glyph_sz, glyph_sz);
-    lv_obj_set_style_bg_opa(glyph_box, LV_OPA_TRANSP, LV_PART_MAIN);
-    lv_obj_set_style_border_width(glyph_box, 0, LV_PART_MAIN);
-    lv_obj_set_style_pad_all(glyph_box, 0, LV_PART_MAIN);
-    lv_obj_remove_flag(glyph_box, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
-
-    s_maneuver_line = lv_line_create(glyph_box);
-    lv_obj_set_pos(s_maneuver_line, 0, 0);
-    lv_obj_set_size(s_maneuver_line, glyph_sz, glyph_sz);
-    lv_obj_set_style_line_width(s_maneuver_line, glyph_w, LV_PART_MAIN);
-    lv_obj_set_style_line_rounded(s_maneuver_line, true, LV_PART_MAIN);
-
-    s_maneuver_line2 = lv_line_create(glyph_box);
-    lv_obj_set_pos(s_maneuver_line2, 0, 0);
-    lv_obj_set_size(s_maneuver_line2, glyph_sz, glyph_sz);
-    lv_obj_set_style_line_width(s_maneuver_line2, glyph_w, LV_PART_MAIN);
-    lv_obj_set_style_line_rounded(s_maneuver_line2, true, LV_PART_MAIN);
+    (void)glyph_w;
+    s_maneuver_glyph_box = lv_obj_create(maneuver_row);
+    lv_obj_set_size(s_maneuver_glyph_box, glyph_sz, glyph_sz);
+    lv_obj_set_style_bg_opa(s_maneuver_glyph_box, LV_OPA_TRANSP, LV_PART_MAIN);
+    lv_obj_set_style_border_width(s_maneuver_glyph_box, 0, LV_PART_MAIN);
+    lv_obj_set_style_pad_all(s_maneuver_glyph_box, 0, LV_PART_MAIN);
+    lv_obj_remove_flag(s_maneuver_glyph_box, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(s_maneuver_glyph_box, maneuver_glyph_draw_event_cb, LV_EVENT_DRAW_MAIN, NULL);
+    s_maneuver_color = lv_color_hex(s_themes[s_theme_idx].accent_hex);
 
     s_dist_buf[0] = '\0';
     s_dist_label = lv_label_create(maneuver_row);
@@ -2537,6 +3754,40 @@ static void build_hud_scene(lv_obj_t *root)
         lv_obj_set_style_line_rounded(s_lane_lines[i], true, LV_PART_MAIN);
         lv_line_set_points(s_lane_lines[i], s_lane_pts[i], 5U);
     }
+
+#if (BOARD_DISPLAY_WIDTH >= 120) && (BOARD_DISPLAY_HEIGHT >= 120)
+    s_level_cue_pill = lv_obj_create(s_screen_nav);
+    lv_obj_set_size(s_level_cue_pill, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    lv_obj_set_style_radius(s_level_cue_pill, LV_RADIUS_CIRCLE, LV_PART_MAIN);
+#if BOARD_DISP_COLOR_MODE == BOARD_COLOR_MONO_1BIT
+    lv_obj_set_style_bg_color(s_level_cue_pill, lv_color_hex(HUD_COLOR_BG), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(s_level_cue_pill, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_set_style_border_color(s_level_cue_pill, lv_color_hex(HUD_COLOR_WHITE), LV_PART_MAIN);
+#else
+    lv_obj_set_style_bg_color(s_level_cue_pill, lv_color_hex(0x0F172AU), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(s_level_cue_pill, 215, LV_PART_MAIN);
+    lv_obj_set_style_border_color(s_level_cue_pill, lv_color_hex(0xF59E0BU), LV_PART_MAIN);
+#endif
+    lv_obj_set_style_border_width(s_level_cue_pill, 1, LV_PART_MAIN);
+    lv_obj_set_style_pad_hor(s_level_cue_pill, HUD_SCALE(8), LV_PART_MAIN);
+    lv_obj_set_style_pad_ver(s_level_cue_pill, HUD_SCALE(2), LV_PART_MAIN);
+    lv_obj_remove_flag(s_level_cue_pill, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_flag(s_level_cue_pill, LV_OBJ_FLAG_HIDDEN);
+
+    s_level_cue_label = lv_label_create(s_level_cue_pill);
+    lv_obj_set_style_text_font(s_level_cue_label, LV_FONT_DEFAULT, LV_PART_MAIN);
+    lv_obj_set_style_text_color(s_level_cue_label, lv_color_hex(HUD_COLOR_WHITE), LV_PART_MAIN);
+    lv_label_set_text_static(s_level_cue_label, "");
+    lv_obj_align_to(s_level_cue_pill, s_tbt_dock, LV_ALIGN_OUT_TOP_MID, 0, -HUD_SCALE(4));
+#endif
+
+#if BOARD_HAS_TOUCH
+    /* 5b. Explore Zoom Slider Overlay (hidden unless Explore active) */
+    s_zoom_slider_overlay = lv_obj_create(s_screen_nav);
+    init_fullscreen_transparent_obj(s_zoom_slider_overlay);
+    lv_obj_add_flag(s_zoom_slider_overlay, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_event_cb(s_zoom_slider_overlay, zoom_slider_draw_event_cb, LV_EVENT_DRAW_MAIN, NULL);
+#endif
 
     /* Screen 2: Telemetry Dashboard (Bike Computer) */
     s_screen_dash = hud_screen_dash_create(root, &s_themes[s_theme_idx]);
@@ -2595,6 +3846,91 @@ static void build_hud_scene(lv_obj_t *root)
     lv_obj_set_style_text_font(s_status_label, LV_FONT_DEFAULT, LV_PART_MAIN);
     lv_label_set_text_static(s_status_label, s_status_buf);
 
+    /* NAV REC indicator badge (hidden when idle) */
+    s_nav_rec_box = lv_obj_create(s_screen_nav);
+    lv_obj_set_size(s_nav_rec_box, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    lv_obj_set_style_bg_opa(s_nav_rec_box, LV_OPA_TRANSP, LV_PART_MAIN);
+    lv_obj_set_style_border_width(s_nav_rec_box, 0, LV_PART_MAIN);
+    lv_obj_set_style_pad_all(s_nav_rec_box, 0, LV_PART_MAIN);
+    lv_obj_set_style_pad_column(s_nav_rec_box, HUD_SCALE(4), LV_PART_MAIN);
+    lv_obj_set_flex_flow(s_nav_rec_box, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(s_nav_rec_box, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_remove_flag(s_nav_rec_box, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_flag(s_nav_rec_box, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_align(s_nav_rec_box, LV_ALIGN_TOP_MID, 0, (HUD_H * 18) / 100);
+
+    int32_t rec_sz = HUD_SCALE(8);
+    if (rec_sz < 6) {
+        rec_sz = 6;
+    }
+    s_nav_rec_dot = lv_obj_create(s_nav_rec_box);
+    lv_obj_set_size(s_nav_rec_dot, rec_sz, rec_sz);
+    lv_obj_set_style_radius(s_nav_rec_dot, LV_RADIUS_CIRCLE, LV_PART_MAIN);
+    lv_obj_set_style_bg_color(s_nav_rec_dot, lv_color_hex(0xEF4444U), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(s_nav_rec_dot, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_set_style_border_width(s_nav_rec_dot, 0, LV_PART_MAIN);
+    lv_obj_set_style_pad_all(s_nav_rec_dot, 0, LV_PART_MAIN);
+    lv_obj_remove_flag(s_nav_rec_dot, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+
+    if (HUD_MIN_DIM >= 180) {
+        lv_obj_t *rec_lbl = lv_label_create(s_nav_rec_box);
+        lv_obj_set_style_text_font(rec_lbl, LV_FONT_DEFAULT, LV_PART_MAIN);
+        lv_obj_set_style_text_color(rec_lbl, lv_color_hex(0xCBD5E1U), LV_PART_MAIN);
+        lv_label_set_text_static(rec_lbl, "REC");
+    }
+
+    /* Unified Edge Ring on lv_layer_top() (visible on NAV & Dash, non-clickable) */
+    lv_obj_t *top_layer = lv_display_get_layer_top(lv_display_get_default());
+#if BOARD_DISPLAY_SHAPE == BOARD_SHAPE_CIRCLE
+    int32_t arc_w = HUD_SCALE(5);
+    if (arc_w < 2) {
+        arc_w = 2;
+    }
+    s_edge_arc = lv_arc_create(top_layer);
+    lv_obj_set_size(s_edge_arc, HUD_W, HUD_H);
+    lv_obj_align(s_edge_arc, LV_ALIGN_CENTER, 0, 0);
+    lv_arc_set_range(s_edge_arc, 0, 1000);
+    lv_arc_set_rotation(s_edge_arc, 270);
+    lv_arc_set_bg_angles(s_edge_arc, 0, 360);
+    lv_arc_set_value(s_edge_arc, 0);
+    lv_obj_set_style_bg_opa(s_edge_arc, LV_OPA_TRANSP, LV_PART_MAIN);
+    lv_obj_set_style_arc_opa(s_edge_arc, LV_OPA_TRANSP, LV_PART_MAIN);
+    lv_obj_set_style_arc_width(s_edge_arc, arc_w, LV_PART_INDICATOR);
+    lv_obj_set_style_arc_color(s_edge_arc, lv_color_hex(s_themes[s_theme_idx].accent_hex), LV_PART_INDICATOR);
+    lv_obj_set_style_arc_opa(s_edge_arc, LV_OPA_COVER, LV_PART_INDICATOR);
+    lv_obj_set_style_opa(s_edge_arc, LV_OPA_TRANSP, LV_PART_KNOB);
+    lv_obj_set_style_pad_all(s_edge_arc, 0, LV_PART_MAIN);
+    lv_obj_remove_flag(s_edge_arc, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_flag(s_edge_arc, LV_OBJ_FLAG_HIDDEN);
+#else
+    int32_t edge_w = HUD_SCALE(4);
+    if (edge_w < 2) {
+        edge_w = 2;
+    }
+    s_edge_border = lv_obj_create(top_layer);
+    lv_obj_set_pos(s_edge_border, 0, 0);
+    lv_obj_set_size(s_edge_border, HUD_W, HUD_H);
+    lv_obj_set_style_radius(s_edge_border, 0, LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(s_edge_border, LV_OPA_TRANSP, LV_PART_MAIN);
+    lv_obj_set_style_border_width(s_edge_border, edge_w, LV_PART_MAIN);
+    lv_obj_set_style_border_color(s_edge_border, lv_color_hex(s_themes[s_theme_idx].accent_hex), LV_PART_MAIN);
+    lv_obj_set_style_border_opa(s_edge_border, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_set_style_pad_all(s_edge_border, 0, LV_PART_MAIN);
+    lv_obj_remove_flag(s_edge_border, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_flag(s_edge_border, LV_OBJ_FLAG_HIDDEN);
+
+    s_edge_bar = lv_obj_create(top_layer);
+    lv_obj_set_pos(s_edge_bar, 0, 0);
+    lv_obj_set_size(s_edge_bar, 0, edge_w);
+    lv_obj_set_style_radius(s_edge_bar, 0, LV_PART_MAIN);
+    lv_obj_set_style_border_width(s_edge_bar, 0, LV_PART_MAIN);
+    lv_obj_set_style_bg_color(s_edge_bar, lv_color_hex(s_themes[s_theme_idx].accent_hex), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(s_edge_bar, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_set_style_pad_all(s_edge_bar, 0, LV_PART_MAIN);
+    lv_obj_remove_flag(s_edge_bar, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_flag(s_edge_bar, LV_OBJ_FLAG_HIDDEN);
+#endif
+
     /* Static-lifetime timers (created once, paused until needed) */
     s_toast_timer = lv_timer_create(toast_timer_cb, HUD_TOAST_DURATION_MS, NULL);
     if (s_toast_timer != NULL) {
@@ -2604,10 +3940,20 @@ static void build_hud_scene(lv_obj_t *root)
     if (s_look_ahead_timer != NULL) {
         lv_timer_pause(s_look_ahead_timer);
     }
+    s_la_anim_timer = lv_timer_create(la_anim_timer_cb, 33, NULL);
+    if (s_la_anim_timer != NULL) {
+        lv_timer_pause(s_la_anim_timer);
+    }
     s_compass_smooth_timer = lv_timer_create(compass_smooth_timer_cb, 33, NULL);
     if (s_compass_smooth_timer != NULL) {
         lv_timer_pause(s_compass_smooth_timer);
     }
+#if !HUD_ANIM_ENABLED
+    s_edge_flash_timer = lv_timer_create(edge_flash_timer_cb, 350U, NULL);
+    if (s_edge_flash_timer != NULL) {
+        lv_timer_pause(s_edge_flash_timer);
+    }
+#endif
 }
 
 /* -------------------------------------------------------------------------- */
@@ -2631,15 +3977,35 @@ esp_err_t hud_ui_init(lv_display_t *disp)
     s_tbt_user_hidden = false;
     s_tbt_data_active = false;
     s_turn_now = false;
-    s_look_ahead_step = 0;
     s_look_ahead_active = false;
+    s_route_hint_idx = 0U;
+    s_la_target_m = 0.0f;
+    s_la_cur_m = 0.0f;
+    s_la_remaining_m = 0.0f;
+    s_disp_scale_100 = 200.0f;
+    s_target_scale_100 = 200.0f;
+    s_pan_east_m = 0.0f;
+    s_pan_north_m = 0.0f;
+    s_has_eff_cam = false;
+    s_eff_cam_lat_e7 = 0;
+    s_eff_cam_lng_e7 = 0;
+    s_eff_cam_heading_deg = 0.0f;
+    s_route_is_approach_leadin = false;
     s_active_screen = HUD_SCREEN_STANDBY;
     s_nav_mode = ARAHIN_NAV_MODE_ROUTE;
     s_compass_dest_bearing = 0U;
     s_compass_dest_dist_m = 0U;
     s_toast_active = false;
     s_toast_buf[0] = '\0';
-    s_rider_y_240 = 154U;
+    s_off_route_active = false;
+    s_off_route_before_start = false;
+    s_off_route_dist_m = 0U;
+    s_rec_state = 0U;
+    s_edge_progress_permille = 0U;
+    s_edge_color_id = HUD_EDGE_COLOR_THEME;
+    s_edge_flashing = false;
+    s_rider_y_240 = 168U;
+    s_tbt_height_pct = 22U;
     s_arrow_size_base = 14U;
     s_show_ghost_roads = true;
     s_is_3d = true;
@@ -2647,7 +4013,7 @@ esp_err_t hud_ui_init(lv_display_t *disp)
     s_heading_deg = 0U;
     s_disp_heading_deg = 0.0f;
     s_route_count = 0U;
-    s_route_seg_count = 0U;
+    clear_route_segs_locked();
     s_has_prev_route_bbox = false;
     s_has_prev_ghost_bbox = false;
     s_has_prev_compass_ray_bbox = false;
@@ -2657,6 +4023,15 @@ esp_err_t hud_ui_init(lv_display_t *disp)
     s_last_turn_now = false;
     s_last_lane_mask = 0xFFU;
     s_last_road_name[0] = '\0';
+    s_last_map_store_gen = map_store_get_generation();
+    s_has_last_map_pose = false;
+#if BOARD_DISP_COLOR_MODE == BOARD_COLOR_MONO_1BIT
+    s_pre_flat_is_3d = true;
+    s_pre_flat_tilt_deg = 45U;
+#endif
+    hud_flat_map_set_enabled(false);
+    hud_screen_options_set_engine_label(false);
+    hud_screen_options_set_zoom_label(200U);
     s_perf_window_us = 0;
     s_perf_ble_frames = 0U;
     s_perf_draw_frames = 0U;
@@ -2701,9 +4076,32 @@ void hud_ui_next_screen(int delta)
     }
 
     if (!s_ble_connected) {
-        set_screen_locked((s_active_screen == HUD_SCREEN_STANDBY)
-                              ? HUD_SCREEN_OPTIONS
-                              : HUD_SCREEN_STANDBY);
+        if (gps_hal_is_present()) {
+            /* Standalone GPS board cycle: STANDBY -> HUD (NAV) -> DASH -> OPTIONS -> STANDBY */
+            static const hud_screen_t k_offline_seq[4] = {
+                HUD_SCREEN_STANDBY,
+                HUD_SCREEN_NAV,
+                HUD_SCREEN_DASH,
+                HUD_SCREEN_OPTIONS,
+            };
+            int idx = 0;
+            for (int i = 0; i < 4; i++) {
+                if (k_offline_seq[i] == s_active_screen) {
+                    idx = i;
+                    break;
+                }
+            }
+            int next = (idx + delta) % 4;
+            if (next < 0) {
+                next += 4;
+            }
+            set_screen_locked(k_offline_seq[next]);
+        } else {
+            /* Non-GPS board offline: STANDBY <-> OPTIONS only (no empty HUD/Dash screens) */
+            set_screen_locked((s_active_screen == HUD_SCREEN_STANDBY)
+                                  ? HUD_SCREEN_OPTIONS
+                                  : HUD_SCREEN_STANDBY);
+        }
     } else {
         int cur = (s_active_screen == HUD_SCREEN_STANDBY) ? 0 : (int)s_active_screen;
         int next = (cur + delta) % 3;
@@ -2727,8 +4125,18 @@ void hud_ui_set_ble_connected(bool connected)
             set_screen_locked(HUD_SCREEN_NAV);
         }
     } else {
+        route_store_clear();
+        s_route_hint_idx = 0U;
+        s_route_is_approach_leadin = false;
+        s_has_eff_cam = false;
+        s_has_last_map_pose = false;
+        s_has_disp_pose = false;
+        if (!gps_hal_is_present()) {
+            hud_flat_map_set_enabled(false);
+            hud_screen_options_set_engine_label(false);
+        }
         s_route_count = 0U;
-        s_route_seg_count = 0U;
+        clear_route_segs_locked();
         s_has_prev_route_bbox = false;
         if (s_route_overlay != NULL) {
             lv_obj_invalidate(s_route_overlay);
@@ -2743,12 +4151,7 @@ void hud_ui_set_ble_connected(bool connected)
         if (s_compass_smooth_timer != NULL) {
             lv_timer_pause(s_compass_smooth_timer);
         }
-        s_look_ahead_active = false;
-        s_look_ahead_step = 0;
-        if (s_look_ahead_timer != NULL) {
-            lv_timer_pause(s_look_ahead_timer);
-        }
-        refresh_look_ahead_visuals_locked();
+        exit_look_ahead_locked();
         if (s_nav_mode == ARAHIN_NAV_MODE_ROUTE) {
             set_standby_dock_locked();
         }
@@ -2829,86 +4232,7 @@ void hud_ui_update_nav(const arahin_nav_state_t *nav)
                                 &curr_ghost_bbox, has_curr_ghost);
     }
 
-    /* 2. Main vector route polyline (dirty-checked for high FPS) */
-    uint8_t pt_count = nav->vector.count;
-    if (pt_count > ARAHIN_MAX_VECTOR_POINTS) {
-        pt_count = ARAHIN_MAX_VECTOR_POINTS;
-    }
-    uint8_t next_route_count = (pt_count >= 2U) ? pt_count : 0U;
-    bool route_dirty = (next_route_count != s_route_count);
-    lv_area_t curr_route_bbox = { 0, 0, 0, 0 };
-    bool has_curr_route = (next_route_count > 0U);
-    for (uint8_t i = 0U; i < next_route_count; i++) {
-        int32_t rx = map_coord_x(nav->vector.points[i].x);
-        int32_t ry = map_coord_y(nav->vector.points[i].y);
-        if (!route_dirty && ((int32_t)s_route_pts[i].x != rx || (int32_t)s_route_pts[i].y != ry)) {
-            route_dirty = true;
-        }
-        set_pt(&s_route_pts[i], rx, ry);
-
-        if (i == 0U) {
-            curr_route_bbox.x1 = rx;
-            curr_route_bbox.y1 = ry;
-            curr_route_bbox.x2 = rx;
-            curr_route_bbox.y2 = ry;
-        } else {
-            if (rx < curr_route_bbox.x1) { curr_route_bbox.x1 = rx; }
-            if (ry < curr_route_bbox.y1) { curr_route_bbox.y1 = ry; }
-            if (rx > curr_route_bbox.x2) { curr_route_bbox.x2 = rx; }
-            if (ry > curr_route_bbox.y2) { curr_route_bbox.y2 = ry; }
-        }
-    }
-    if (has_curr_route) {
-        curr_route_bbox.x1 -= bbox_pad;
-        curr_route_bbox.y1 -= bbox_pad;
-        curr_route_bbox.x2 += bbox_pad;
-        curr_route_bbox.y2 += bbox_pad;
-    }
-    s_route_count = next_route_count;
-    if (route_dirty) {
-        if (s_nav_mode == ARAHIN_NAV_MODE_COMPASS) {
-            s_route_seg_count = 0U;
-            invalidate_overlay_bbox(s_compass_overlay, &s_prev_route_bbox, &s_has_prev_route_bbox,
-                                    &curr_route_bbox, has_curr_route);
-        } else {
-            rebuild_route_draw_cache_locked();
-            invalidate_overlay_bbox(s_route_overlay, &s_prev_route_bbox, &s_has_prev_route_bbox,
-                                    &curr_route_bbox, has_curr_route);
-        }
-    }
-
-    /* Subtle 3D chevron turn-lean toward local upcoming route segment */
-    {
-        float target_bank = 0.0f;
-        if (s_nav_mode == ARAHIN_NAV_MODE_ROUTE && s_is_3d && s_tilt_deg > 0U && s_route_count >= 2U) {
-            int32_t rider_y = (HUD_H * (int32_t)s_rider_y_240) / 240;
-            int32_t ahead_y = rider_y - HUD_SCALE(6);
-            for (uint8_t i = 1U; i < s_route_count; i++) {
-                int32_t y1 = (int32_t)s_route_pts[i].y;
-                if (y1 < ahead_y) {
-                    int32_t x0 = (int32_t)s_route_pts[i - 1U].x;
-                    int32_t y0 = (int32_t)s_route_pts[i - 1U].y;
-                    int32_t x1 = (int32_t)s_route_pts[i].x;
-                    if (x1 != x0 || y0 != y1) {
-                        target_bank = atan2f((float)(x1 - x0), (float)(y0 - y1));
-                        if (target_bank > 0.26f) {
-                            target_bank = 0.26f;
-                        } else if (target_bank < -0.26f) {
-                            target_bank = -0.26f;
-                        }
-                    }
-                    break;
-                }
-            }
-        }
-        float prev_bank = s_chevron_bank_rad;
-        s_chevron_bank_rad += (target_bank - s_chevron_bank_rad) * 0.22f;
-        if (fabsf(s_chevron_bank_rad - prev_bank) > 0.015f && s_chevron_obj != NULL) {
-            lv_obj_invalidate(s_chevron_obj);
-        }
-    }
-
-    /* 3. Unified Bottom TBT Dock */
+    /* 2. Unified Bottom TBT Dock */
     if (s_nav_mode == ARAHIN_NAV_MODE_ROUTE) {
         s_tbt_data_active = nav->tbt.active;
         if (nav->tbt.active) {
@@ -3045,17 +4369,11 @@ void hud_ui_set_nav_mode(uint8_t nav_mode, uint16_t dest_bearing_deg, uint16_t d
     }
 
     if (s_nav_mode == ARAHIN_NAV_MODE_COMPASS) {
-        if (s_look_ahead_active || s_look_ahead_step != 0) {
-            s_look_ahead_active = false;
-            s_look_ahead_step = 0;
-            if (s_look_ahead_timer != NULL) {
-                lv_timer_pause(s_look_ahead_timer);
-            }
-            refresh_look_ahead_visuals_locked();
-            refresh_status_pill_locked();
+        if (s_look_ahead_active || s_la_cur_m > 0.5f || s_la_target_m > 0.5f) {
+            exit_look_ahead_locked();
         }
         if (mode_changed) {
-            s_route_seg_count = 0U;
+            clear_route_segs_locked();
             if (s_route_overlay != NULL) {
                 lv_obj_add_flag(s_route_overlay, LV_OBJ_FLAG_HIDDEN);
             }
@@ -3098,6 +4416,14 @@ void hud_ui_set_nav_mode(uint8_t nav_mode, uint16_t dest_bearing_deg, uint16_t d
         }
     }
 
+    if (mode_changed) {
+        project_local_route_locked();
+        if (s_flat_map_overlay != NULL &&
+            s_nav_mode != ARAHIN_NAV_MODE_COMPASS && s_active_screen == HUD_SCREEN_NAV) {
+            lv_obj_invalidate(s_flat_map_overlay);
+        }
+    }
+
     update_compass_positions_locked();
     lvgl_port_unlock();
 }
@@ -3105,6 +4431,34 @@ void hud_ui_set_nav_mode(uint8_t nav_mode, uint16_t dest_bearing_deg, uint16_t d
 bool hud_ui_is_compass_mode(void)
 {
     return (s_nav_mode == ARAHIN_NAV_MODE_COMPASS);
+}
+
+bool hud_ui_has_route(void)
+{
+    return route_store_has_nav_route();
+}
+
+void hud_ui_on_route_updated(void)
+{
+    if (!s_initialized || !lvgl_port_lock(0)) {
+        return;
+    }
+
+    s_route_hint_idx = 0U;
+    if (!route_store_has_nav_route()) {
+        s_la_target_m = 0.0f;
+        s_la_cur_m = 0.0f;
+        s_la_remaining_m = 0.0f;
+        if (!hud_ui_can_explore() && s_look_ahead_active) {
+            exit_look_ahead_locked();
+        }
+    }
+    project_local_route_locked();
+    if (s_flat_map_overlay != NULL && hud_flat_map_is_enabled() &&
+        s_active_screen == HUD_SCREEN_NAV && s_nav_mode != ARAHIN_NAV_MODE_COMPASS) {
+        lv_obj_invalidate(s_flat_map_overlay);
+    }
+    lvgl_port_unlock();
 }
 
 void hud_ui_toggle_tbt_card(void)
@@ -3138,7 +4492,7 @@ void hud_ui_set_theme(uint8_t theme_id)
         return;
     }
 
-    if (theme_id < ARAHIN_THEME_WHITE || theme_id > ARAHIN_THEME_MONOCHROME) {
+    if (theme_id < ARAHIN_THEME_WHITE || theme_id > ARAHIN_THEME_GTA6_PINK) {
         return;
     }
 
@@ -3169,12 +4523,50 @@ void hud_ui_set_road_width(uint8_t width_px)
     if (s_nav_mode == ARAHIN_NAV_MODE_ROUTE) {
         rebuild_route_draw_cache_locked();
     }
+    if (hud_flat_map_is_enabled() && s_flat_map_overlay != NULL &&
+        s_nav_mode != ARAHIN_NAV_MODE_COMPASS) {
+        lv_obj_invalidate(s_flat_map_overlay);
+    }
     apply_theme_locked();
 
     lvgl_port_unlock();
 }
 
-void hud_ui_set_view(uint8_t rider_y_240, uint8_t arrow_size_px, bool show_tbt, bool show_ghost, uint8_t ghost_style, bool is_3d, uint16_t heading_deg, uint8_t tilt_deg)
+static void invalidate_horizon_strip_locked(void)
+{
+    if ((s_ticks_overlay != NULL) && !s_look_ahead_active &&
+        s_is_3d && (s_tilt_deg > 0U) && (s_horizon_y > 0)) {
+        int32_t y1 = s_horizon_y - HUD_SCALE(14);
+        int32_t y2 = s_horizon_y + ((HUD_H * 4) / 100) + HUD_SCALE(6);
+        if (y1 < 0) {
+            y1 = 0;
+        }
+        if (y2 >= HUD_H) {
+            y2 = HUD_H - 1;
+        }
+        if (y1 <= y2) {
+            lv_area_t strip = {
+                .x1 = 0,
+                .y1 = y1,
+                .x2 = HUD_W - 1,
+                .y2 = y2,
+            };
+            lv_obj_invalidate_area(s_ticks_overlay, &strip);
+        }
+    }
+}
+
+static void update_chevron_bank_locked(int32_t d_deg)
+{
+    float turn_bank = fmaxf(-0.26f, fminf(0.26f, (float)d_deg * 0.035f));
+    float prev_bank = s_chevron_bank_rad;
+    s_chevron_bank_rad += (turn_bank - s_chevron_bank_rad) * 0.35f;
+    if (fabsf(s_chevron_bank_rad - prev_bank) > 0.015f && s_chevron_obj != NULL) {
+        lv_obj_invalidate(s_chevron_obj);
+    }
+}
+
+void hud_ui_set_view(uint8_t rider_y_240, uint8_t arrow_size_px, bool show_tbt, bool show_ghost, bool is_3d, uint16_t heading_deg, uint8_t tilt_deg, uint8_t tbt_height_pct)
 {
     if (!s_initialized || !lvgl_port_lock(0)) {
         return;
@@ -3182,18 +4574,23 @@ void hud_ui_set_view(uint8_t rider_y_240, uint8_t arrow_size_px, bool show_tbt, 
 
     if (rider_y_240 < 60U) {
         rider_y_240 = 60U;
-    } else if (rider_y_240 > 200U) {
-        rider_y_240 = 200U;
+    } else if (rider_y_240 > 210U) {
+        rider_y_240 = 210U;
     }
     if (arrow_size_px < 6U) {
         arrow_size_px = 6U;
     } else if (arrow_size_px > 28U) {
         arrow_size_px = 28U;
     }
-    if (ghost_style > 2U) {
-        ghost_style = 0U;
-    }
     heading_deg %= 360U;
+#if BOARD_DISP_COLOR_MODE == BOARD_COLOR_MONO_1BIT
+    if (hud_flat_map_is_enabled()) {
+        s_pre_flat_is_3d = is_3d;
+        s_pre_flat_tilt_deg = !is_3d ? 0U : ((tilt_deg > 65U) ? 65U : tilt_deg);
+        is_3d = false;
+        tilt_deg = 0U;
+    } else
+#endif
     if (!is_3d) {
         tilt_deg = 0U;
     } else if (tilt_deg > 65U) {
@@ -3203,7 +4600,11 @@ void hud_ui_set_view(uint8_t rider_y_240, uint8_t arrow_size_px, bool show_tbt, 
     bool rider_y_changed = (s_rider_y_240 != rider_y_240);
     bool arrow_changed = (s_arrow_size_base != arrow_size_px);
     bool tbt_changed = (s_tbt_user_hidden != !show_tbt);
-    bool ghost_changed = (s_ghost_style != ghost_style) || (s_show_ghost_roads != show_ghost);
+    uint8_t eff_tbt_pct = (tbt_height_pct >= 15U && tbt_height_pct <= 35U)
+        ? tbt_height_pct
+        : s_tbt_height_pct;
+    bool tbt_height_changed = (s_tbt_height_pct != eff_tbt_pct);
+    bool ghost_changed = (s_show_ghost_roads != show_ghost);
     bool is_3d_changed = (s_is_3d != is_3d);
     bool heading_changed = (s_heading_deg != heading_deg);
     bool tilt_changed = (s_tilt_deg != tilt_deg);
@@ -3218,11 +4619,26 @@ void hud_ui_set_view(uint8_t rider_y_240, uint8_t arrow_size_px, bool show_tbt, 
     s_rider_y_240 = rider_y_240;
     s_arrow_size_base = arrow_size_px;
     s_show_ghost_roads = show_ghost;
-    s_ghost_style = ghost_style;
     s_is_3d = is_3d;
     s_tilt_deg = tilt_deg;
     s_tbt_user_hidden = !show_tbt;
+    s_tbt_height_pct = eff_tbt_pct;
     s_heading_deg = heading_deg;
+
+    if (tbt_height_changed && s_tbt_dock != NULL) {
+        int32_t dock_h = (HUD_H * (int32_t)s_tbt_height_pct) / 100;
+        lv_obj_set_style_min_height(s_tbt_dock, dock_h, LV_PART_MAIN);
+        lv_obj_set_height(s_tbt_dock, dock_h);
+        lv_obj_align(s_tbt_dock, LV_ALIGN_BOTTOM_MID, 0, 0);
+        lv_obj_update_layout(s_tbt_dock);
+        if (s_level_cue_pill != NULL) {
+            lv_obj_align_to(s_level_cue_pill, s_tbt_dock, LV_ALIGN_OUT_TOP_MID, 0, -HUD_SCALE(4));
+        }
+        lv_obj_invalidate(s_tbt_dock);
+        if (s_flat_map_overlay != NULL && hud_flat_map_is_enabled()) {
+            lv_obj_invalidate(s_flat_map_overlay);
+        }
+    }
 
     if (rider_y_changed || is_3d_changed || tilt_changed) {
         update_tilt_metrics_locked();
@@ -3232,6 +4648,7 @@ void hud_ui_set_view(uint8_t rider_y_240, uint8_t arrow_size_px, bool show_tbt, 
         if (s_bg_overlay != NULL) {
             lv_obj_invalidate(s_bg_overlay);
         }
+        project_local_route_locked();
     }
 
     if ((arrow_changed || rider_y_changed || is_3d_changed || tilt_changed) && s_chevron_obj != NULL) {
@@ -3256,35 +4673,11 @@ void hud_ui_set_view(uint8_t rider_y_240, uint8_t arrow_size_px, bool show_tbt, 
         }
     } else if (heading_changed) {
         update_compass_positions_locked();
-        if ((s_ticks_overlay != NULL) && !s_look_ahead_active && (s_look_ahead_step == 0) &&
-            s_is_3d && (s_tilt_deg > 0U) && (s_horizon_y > 0)) {
-            int32_t y1 = s_horizon_y - HUD_SCALE(14);
-            int32_t y2 = s_horizon_y + ((HUD_H * 4) / 100) + HUD_SCALE(6);
-            if (y1 < 0) {
-                y1 = 0;
-            }
-            if (y2 >= HUD_H) {
-                y2 = HUD_H - 1;
-            }
-            if (y1 <= y2) {
-                lv_area_t strip = {
-                    .x1 = 0,
-                    .y1 = y1,
-                    .x2 = HUD_W - 1,
-                    .y2 = y2,
-                };
-                lv_obj_invalidate_area(s_ticks_overlay, &strip);
-            }
-        }
+        invalidate_horizon_strip_locked();
     }
 
     if (heading_changed && s_is_3d && (s_tilt_deg > 0U)) {
-        float turn_bank = fmaxf(-0.26f, fminf(0.26f, (float)d_deg * 0.035f));
-        float prev_bank = s_chevron_bank_rad;
-        s_chevron_bank_rad += (turn_bank - s_chevron_bank_rad) * 0.35f;
-        if (fabsf(s_chevron_bank_rad - prev_bank) > 0.015f && s_chevron_obj != NULL) {
-            lv_obj_invalidate(s_chevron_obj);
-        }
+        update_chevron_bank_locked(d_deg);
     }
 
     if ((ghost_changed || is_3d_changed || tilt_changed) && s_ghost_overlay != NULL) {
@@ -3335,69 +4728,484 @@ void hud_ui_set_view(uint8_t rider_y_240, uint8_t arrow_size_px, bool show_tbt, 
     lvgl_port_unlock();
 }
 
+void hud_ui_update_imu_heading(uint16_t heading_deg)
+{
+    if (!s_initialized || !lvgl_port_lock(0)) {
+        return;
+    }
+
+    if (!s_initialized) {
+        lvgl_port_unlock();
+        return;
+    }
+
+    heading_deg %= 360U;
+    if ((s_heading_deg == heading_deg) &&
+        (!s_has_last_map_pose || (s_last_map_pose.heading_deg == heading_deg))) {
+        lvgl_port_unlock();
+        return;
+    }
+
+    int32_t d_deg = (int32_t)heading_deg - (int32_t)s_heading_deg;
+    if (d_deg > 180) {
+        d_deg -= 360;
+    } else if (d_deg < -180) {
+        d_deg += 360;
+    }
+
+    static int64_t s_last_imu_ui_us = 0;
+    int64_t now_us = esp_timer_get_time();
+    if ((now_us - s_last_imu_ui_us) < 33000LL) {
+        lvgl_port_unlock();
+        return;
+    }
+    s_last_imu_ui_us = now_us;
+    s_heading_deg = heading_deg;
+
+    update_compass_positions_locked();
+
+    if (s_is_3d && (s_tilt_deg > 0U)) {
+        update_chevron_bank_locked(d_deg);
+        invalidate_horizon_strip_locked();
+    }
+
+    if (s_nav_mode == ARAHIN_NAV_MODE_COMPASS) {
+        s_disp_heading_deg = (float)s_heading_deg;
+        if (s_compass_smooth_timer != NULL) {
+            lv_timer_pause(s_compass_smooth_timer);
+        }
+        if (s_active_screen == HUD_SCREEN_NAV) {
+            invalidate_compass_ray_locked();
+        }
+    } else {
+        s_disp_heading_deg = (float)s_heading_deg;
+        if (s_has_last_map_pose) {
+            s_last_map_pose.heading_deg = heading_deg;
+            s_disp_map_heading_deg = (float)heading_deg;
+            arahin_map_pose_t imu_pose = s_last_map_pose;
+            if (s_has_disp_pose) {
+                imu_pose.lat_e7 = (int32_t)llround(s_disp_lat_e7);
+                imu_pose.lng_e7 = (int32_t)llround(s_disp_lng_e7);
+            }
+            hud_flat_map_set_pose(&imu_pose);
+        }
+        project_local_route_locked();
+        if (s_active_screen == HUD_SCREEN_NAV) {
+            if (hud_flat_map_is_enabled() && s_flat_map_overlay != NULL) {
+                invalidate_map_band_locked(s_flat_map_overlay);
+            } else if (s_show_ghost_roads && s_ghost_overlay != NULL) {
+                invalidate_map_band_locked(s_ghost_overlay);
+            }
+        }
+    }
+
+    lvgl_port_unlock();
+}
+
+static void invalidate_map_layers_locked(void)
+{
+    if (s_bg_overlay != NULL) {
+        lv_obj_invalidate(s_bg_overlay);
+    }
+    if (s_flat_map_overlay != NULL) {
+        lv_obj_invalidate(s_flat_map_overlay);
+    }
+    if (s_ghost_overlay != NULL) {
+        lv_obj_invalidate(s_ghost_overlay);
+    }
+    if (s_route_overlay != NULL) {
+        lv_obj_invalidate(s_route_overlay);
+    }
+    if (s_ticks_overlay != NULL) {
+        lv_obj_invalidate(s_ticks_overlay);
+    }
+    if (s_chevron_obj != NULL) {
+        lv_obj_invalidate(s_chevron_obj);
+    }
+}
+
+void hud_ui_update_map_pose(const arahin_map_pose_t *pose)
+{
+    if (!s_initialized || pose == NULL || !lvgl_port_lock(0)) {
+        return;
+    }
+
+    bool prev_flat = hud_flat_map_is_enabled();
+    bool was_has_pose = s_has_last_map_pose;
+    bool pose_changed = !s_has_last_map_pose ||
+                        (s_last_map_pose.lat_e7 != pose->lat_e7) ||
+                        (s_last_map_pose.lng_e7 != pose->lng_e7) ||
+                        (s_last_map_pose.heading_deg != pose->heading_deg) ||
+                        (s_last_map_pose.scale_px_per_100m != pose->scale_px_per_100m) ||
+                        (s_last_map_pose.flags != pose->flags);
+
+    s_last_map_pose = *pose;
+    s_has_last_map_pose = true;
+
+    bool snap_pose = !s_has_disp_pose ||
+                     (fabs((double)pose->lat_e7 - s_disp_lat_e7) > 20000.0) ||
+                     (fabs((double)pose->lng_e7 - s_disp_lng_e7) > 20000.0);
+    if (snap_pose) {
+        s_disp_lat_e7 = (double)pose->lat_e7;
+        s_disp_lng_e7 = (double)pose->lng_e7;
+        s_disp_map_heading_deg = (float)pose->heading_deg;
+        s_has_disp_pose = true;
+        hud_flat_map_set_pose(pose);
+    } else {
+        arahin_map_pose_t disp_pose = *pose;
+        disp_pose.lat_e7 = (int32_t)llround(s_disp_lat_e7);
+        disp_pose.lng_e7 = (int32_t)llround(s_disp_lng_e7);
+        disp_pose.heading_deg = (uint16_t)(((int32_t)lroundf(s_disp_map_heading_deg) % 360 + 360) % 360);
+        hud_flat_map_set_pose(&disp_pose);
+        if (s_la_anim_timer != NULL) {
+            lv_timer_resume(s_la_anim_timer);
+        }
+    }
+
+    uint16_t clamped_scale = clamp_scale_100(pose->scale_px_per_100m);
+    if (!s_look_ahead_active && esp_timer_get_time() >= s_local_zoom_hold_until_us) {
+        s_target_scale_100 = (float)clamped_scale;
+        if (!was_has_pose) {
+            s_disp_scale_100 = s_target_scale_100;
+        } else if (fabsf(s_target_scale_100 - s_disp_scale_100) > 1.5f) {
+            if (s_la_anim_timer != NULL) {
+                lv_timer_resume(s_la_anim_timer);
+            }
+        }
+        hud_screen_options_set_zoom_label((uint16_t)lroundf(s_target_scale_100));
+    }
+
+    bool next_flat = hud_flat_map_is_enabled();
+    bool flat_changed = (next_flat != prev_flat);
+    bool flat_2d_enforced = false;
+
+    if (!next_flat && !route_store_has_nav_route() && s_look_ahead_active) {
+        exit_look_ahead_locked();
+    }
+
+#if BOARD_DISP_COLOR_MODE == BOARD_COLOR_MONO_1BIT
+    bool next_mono_flat = (pose->flags & ARAHIN_MAP_FLAG_FLAT_MAP) != 0U;
+    if (next_mono_flat) {
+        if (s_is_3d || s_tilt_deg != 0U) {
+            s_pre_flat_is_3d = s_is_3d;
+            s_pre_flat_tilt_deg = s_tilt_deg;
+            s_is_3d = false;
+            s_tilt_deg = 0U;
+            update_tilt_metrics_locked();
+            if (s_nav_mode == ARAHIN_NAV_MODE_ROUTE) {
+                rebuild_route_draw_cache_locked();
+            }
+            flat_2d_enforced = true;
+        }
+    } else if (prev_flat) {
+        if (s_is_3d != s_pre_flat_is_3d || s_tilt_deg != s_pre_flat_tilt_deg) {
+            s_is_3d = s_pre_flat_is_3d;
+            s_tilt_deg = s_pre_flat_tilt_deg;
+            update_tilt_metrics_locked();
+            if (s_nav_mode == ARAHIN_NAV_MODE_ROUTE) {
+                rebuild_route_draw_cache_locked();
+            }
+            flat_2d_enforced = true;
+        }
+    }
+#else
+    (void)prev_flat;
+#endif
+
+    if (flat_changed) {
+        hud_screen_options_set_engine_label(next_flat);
+    }
+    if (flat_2d_enforced || flat_changed) {
+        update_compass_positions_locked();
+    }
+
+    uint32_t gen = map_store_get_generation();
+    bool gen_changed = (gen != s_last_map_store_gen);
+    if (gen_changed) {
+        s_last_map_store_gen = gen;
+    }
+
+    if (flat_2d_enforced) {
+        invalidate_map_layers_locked();
+    } else if (pose_changed || gen_changed || flat_changed) {
+        if (s_active_screen == HUD_SCREEN_NAV && s_nav_mode != ARAHIN_NAV_MODE_COMPASS) {
+            if (next_flat && s_flat_map_overlay != NULL) {
+                invalidate_map_band_locked(s_flat_map_overlay);
+            } else if (!next_flat && s_show_ghost_roads && s_ghost_overlay != NULL) {
+                invalidate_map_band_locked(s_ghost_overlay);
+            }
+        }
+    }
+
+    project_local_route_locked();
+
+    lvgl_port_unlock();
+}
+
+void hud_ui_toggle_map_engine(void)
+{
+    if (!s_initialized || !lvgl_port_lock(0)) {
+        return;
+    }
+
+    if (!map_store_is_ready()) {
+        hud_screen_options_set_engine_label(false);
+        lvgl_port_unlock();
+        hud_ui_show_toast("NO MAP");
+        return;
+    }
+
+    bool next = !hud_flat_map_is_enabled();
+    hud_flat_map_set_enabled(next);
+
+#if BOARD_DISP_COLOR_MODE == BOARD_COLOR_MONO_1BIT
+    if (next) {
+        if (s_is_3d || s_tilt_deg != 0U) {
+            s_pre_flat_is_3d = s_is_3d;
+            s_pre_flat_tilt_deg = s_tilt_deg;
+        }
+        s_is_3d = false;
+        s_tilt_deg = 0U;
+    } else {
+        s_is_3d = s_pre_flat_is_3d;
+        s_tilt_deg = s_pre_flat_tilt_deg;
+    }
+#endif
+
+    update_tilt_metrics_locked();
+    if (!next && !route_store_has_nav_route() && s_look_ahead_active) {
+        exit_look_ahead_locked();
+    }
+    if (s_nav_mode == ARAHIN_NAV_MODE_ROUTE) {
+        rebuild_route_draw_cache_locked();
+    }
+    project_local_route_locked();
+    update_compass_positions_locked();
+    invalidate_map_layers_locked();
+    hud_screen_options_set_engine_label(next);
+
+    lvgl_port_unlock();
+    hud_ui_show_toast(next ? "ROAD MAP" : "MINIMAL");
+}
+
+bool hud_ui_is_flat_map_enabled(void)
+{
+    return hud_flat_map_is_enabled();
+}
+
+bool hud_ui_can_explore(void)
+{
+    return (s_nav_mode != ARAHIN_NAV_MODE_COMPASS) &&
+           (route_store_has_nav_route() || (hud_flat_map_is_enabled() && s_has_last_map_pose));
+}
+
 void hud_ui_set_look_ahead_mode(bool active)
 {
     if (!s_initialized || !lvgl_port_lock(0)) {
         return;
     }
 
-    s_look_ahead_active = active;
-    if (!active) {
-        s_look_ahead_step = 0;
-        if (s_look_ahead_timer != NULL) {
-            lv_timer_pause(s_look_ahead_timer);
-        }
-    } else if (s_look_ahead_timer != NULL) {
-        lv_timer_reset(s_look_ahead_timer);
-        lv_timer_resume(s_look_ahead_timer);
+    if (active && !hud_ui_can_explore()) {
+        lvgl_port_unlock();
+        return;
     }
 
-    refresh_look_ahead_visuals_locked();
-    refresh_status_pill_locked();
+    if (!active) {
+        exit_look_ahead_locked();
+        project_local_route_locked();
+        if (hud_flat_map_is_enabled() && s_flat_map_overlay != NULL) {
+            lv_obj_invalidate(s_flat_map_overlay);
+        }
+    } else {
+        s_look_ahead_active = true;
+        if (s_look_ahead_timer != NULL) {
+            lv_timer_reset(s_look_ahead_timer);
+            lv_timer_resume(s_look_ahead_timer);
+        }
+        refresh_look_ahead_visuals_locked();
+        refresh_status_pill_locked();
+        if (!route_store_has_nav_route()) {
+            project_local_route_locked();
+        }
+    }
+
     lvgl_port_unlock();
 }
 
 bool hud_ui_is_look_ahead_active(void)
 {
-    return s_look_ahead_active || (s_look_ahead_step != 0);
+    return s_look_ahead_active;
 }
 
-void hud_ui_set_look_ahead(int step_delta)
+void hud_ui_scrub_look_ahead(int dir, uint16_t drag_px)
 {
     if (!s_initialized || !lvgl_port_lock(0)) {
         return;
     }
 
-    if (step_delta == 0) {
-        s_look_ahead_active = false;
-        s_look_ahead_step = 0;
-        if (s_look_ahead_timer != NULL) {
-            lv_timer_pause(s_look_ahead_timer);
-        }
-        refresh_look_ahead_visuals_locked();
-        refresh_status_pill_locked();
-    } else if (s_look_ahead_active) {
-        /* Already in Look-Ahead modal: just keep 8s timer alive with zero bezel/pill redraws */
-        if (s_look_ahead_timer != NULL) {
-            lv_timer_reset(s_look_ahead_timer);
-            lv_timer_resume(s_look_ahead_timer);
-        }
-    } else {
-        s_look_ahead_step += step_delta;
-        if (s_look_ahead_step < 0) {
-            s_look_ahead_step = 0;
-            if (s_look_ahead_timer != NULL) {
-                lv_timer_pause(s_look_ahead_timer);
-            }
-        } else if (s_look_ahead_timer != NULL) {
-            lv_timer_reset(s_look_ahead_timer);
-            lv_timer_resume(s_look_ahead_timer);
-        }
-        refresh_look_ahead_visuals_locked();
-        refresh_status_pill_locked();
+    if (dir == 0 || s_nav_mode == ARAHIN_NAV_MODE_COMPASS || !route_store_has_nav_route()) {
+        lvgl_port_unlock();
+        return;
+    }
+
+    float scale_px_per_m = ((float)get_disp_scale_100_clamped() / 100.0f) *
+                           ((float)HUD_MIN_DIM / 240.0f);
+    float denom = (scale_px_per_m > 0.2f) ? scale_px_per_m : 0.2f;
+    float step_m = ((float)drag_px / denom) * 1.4f;
+    if (step_m < 15.0f) {
+        step_m = 15.0f;
+    } else if (step_m > 250.0f) {
+        step_m = 250.0f;
+    }
+
+    float max_m = (s_la_remaining_m > 5000.0f) ? s_la_remaining_m : 5000.0f;
+    s_la_target_m += (dir > 0) ? step_m : -step_m;
+    if (s_la_target_m < 0.0f) {
+        s_la_target_m = 0.0f;
+    } else if (s_la_target_m > max_m) {
+        s_la_target_m = max_m;
+    }
+
+    if (s_look_ahead_timer != NULL) {
+        lv_timer_reset(s_look_ahead_timer);
+        lv_timer_resume(s_look_ahead_timer);
+    }
+    if (s_la_anim_timer != NULL) {
+        lv_timer_resume(s_la_anim_timer);
     }
 
     lvgl_port_unlock();
+}
+
+void hud_ui_explore_pan(int16_t dx_px, int16_t dy_px)
+{
+    if (!s_initialized || !lvgl_port_lock(0)) {
+        return;
+    }
+
+    if (!s_look_ahead_active) {
+        lvgl_port_unlock();
+        return;
+    }
+
+    if (s_look_ahead_timer != NULL) {
+        lv_timer_reset(s_look_ahead_timer);
+        lv_timer_resume(s_look_ahead_timer);
+    }
+
+    float scale_px_per_m = ((float)get_disp_scale_100_clamped() / 100.0f) *
+                           ((float)HUD_MIN_DIM / 240.0f);
+    float denom = (scale_px_per_m > 0.2f) ? scale_px_per_m : 0.2f;
+
+    if (route_store_has_nav_route()) {
+        if (dy_px != 0) {
+            float step_m = (-(float)dy_px / denom) * 1.4f;
+            float max_m = (s_la_remaining_m > 5000.0f) ? s_la_remaining_m : 5000.0f;
+            s_la_target_m += step_m;
+            if (s_la_target_m < 0.0f) {
+                s_la_target_m = 0.0f;
+            } else if (s_la_target_m > max_m) {
+                s_la_target_m = max_m;
+            }
+            if (s_la_anim_timer != NULL) {
+                lv_timer_resume(s_la_anim_timer);
+            }
+        }
+    } else if (hud_flat_map_is_enabled() && s_has_last_map_pose) {
+        float rot_rad = (float)(s_last_map_pose.heading_deg % 360U) * ((float)M_PI / 180.0f);
+        float cos_h = cosf(rot_rad);
+        float sin_h = sinf(rot_rad);
+
+        float d_cam_x_m = -(float)dx_px / denom;
+        float d_cam_y_m =  (float)dy_px / denom;
+        s_pan_east_m  += (d_cam_x_m * cos_h) + (d_cam_y_m * sin_h);
+        s_pan_north_m += (-d_cam_x_m * sin_h) + (d_cam_y_m * cos_h);
+
+        float dist_sq = (s_pan_east_m * s_pan_east_m) + (s_pan_north_m * s_pan_north_m);
+        if (dist_sq > (1500.0f * 1500.0f)) {
+            float inv = 1500.0f / sqrtf(dist_sq);
+            s_pan_east_m *= inv;
+            s_pan_north_m *= inv;
+        }
+
+        apply_pan_offset_locked(s_last_map_pose.lat_e7, s_last_map_pose.lng_e7,
+                                &s_eff_cam_lat_e7, &s_eff_cam_lng_e7);
+        s_eff_cam_heading_deg = (float)s_last_map_pose.heading_deg;
+        s_has_eff_cam = true;
+
+        if (s_flat_map_overlay != NULL &&
+            s_nav_mode != ARAHIN_NAV_MODE_COMPASS && s_active_screen == HUD_SCREEN_NAV) {
+            lv_obj_invalidate(s_flat_map_overlay);
+        }
+    }
+
+    lvgl_port_unlock();
+}
+
+void hud_ui_explore_set_zoom_norm(uint16_t norm_0_1000, bool dragging)
+{
+    (void)dragging;
+
+    if (!s_initialized || !lvgl_port_lock(30)) {
+        return;
+    }
+
+    uint16_t n = (norm_0_1000 > 1000U) ? 1000U : norm_0_1000;
+    uint16_t scale_100 = (uint16_t)(HUD_SCALE_MIN_100 +
+        (((uint32_t)n * (HUD_SCALE_MAX_100 - HUD_SCALE_MIN_100) + 500U) / 1000U));
+
+    s_target_scale_100 = (float)scale_100;
+    s_disp_scale_100 = (float)scale_100;
+    s_local_zoom_hold_until_us = esp_timer_get_time() + 1800000LL;
+
+    if (s_look_ahead_active && s_look_ahead_timer != NULL) {
+        lv_timer_reset(s_look_ahead_timer);
+        lv_timer_resume(s_look_ahead_timer);
+    }
+
+    hud_screen_options_set_zoom_label(scale_100);
+    project_local_route_locked();
+    if (hud_flat_map_is_enabled() && s_flat_map_overlay != NULL &&
+        s_nav_mode != ARAHIN_NAV_MODE_COMPASS && s_active_screen == HUD_SCREEN_NAV) {
+        invalidate_map_band_locked(s_flat_map_overlay);
+    }
+#if BOARD_HAS_TOUCH
+    invalidate_zoom_slider_locked();
+#endif
+
+    lvgl_port_unlock();
+}
+
+uint16_t hud_ui_step_zoom(void)
+{
+    static const uint16_t k_zoom_presets[] = { 100U, 150U, 200U, 300U, 400U };
+
+    if (!s_initialized || !lvgl_port_lock(0)) {
+        return hud_ui_get_scale_100();
+    }
+
+    uint16_t curr = clamp_scale_100((uint16_t)lroundf(s_target_scale_100));
+    uint16_t chosen = k_zoom_presets[0];
+    for (size_t i = 0U; i < (sizeof(k_zoom_presets) / sizeof(k_zoom_presets[0])); i++) {
+        if (k_zoom_presets[i] > curr) {
+            chosen = k_zoom_presets[i];
+            break;
+        }
+    }
+
+    s_target_scale_100 = (float)chosen;
+    if (s_la_anim_timer != NULL) {
+        lv_timer_resume(s_la_anim_timer);
+    }
+    hud_screen_options_set_zoom_label(chosen);
+
+    lvgl_port_unlock();
+    return chosen;
+}
+
+uint16_t hud_ui_get_scale_100(void)
+{
+    return clamp_scale_100((uint16_t)lroundf(s_target_scale_100));
 }
 
 void hud_ui_sync_hw_values(uint8_t brightness_pct, uint8_t rot_idx)
@@ -3469,6 +5277,18 @@ void hud_ui_show_toast(const char *msg)
     lvgl_port_unlock();
 }
 
+uint8_t hud_ui_get_theme_id(void)
+{
+    uint8_t id = 1U;
+    if (s_initialized && lvgl_port_lock(20)) {
+        id = (uint8_t)(s_theme_idx + 1U);
+        lvgl_port_unlock();
+    } else {
+        id = (uint8_t)(s_theme_idx + 1U);
+    }
+    return id;
+}
+
 const char *hud_ui_get_theme_name(void)
 {
     return s_themes[s_theme_idx].short_name;
@@ -3522,6 +5342,9 @@ void hud_ui_set_dimmed(bool dimmed)
     if (s_bg_overlay != NULL) {
         lv_obj_set_style_opa(s_bg_overlay, sec_opa, LV_PART_MAIN);
     }
+    if (s_flat_map_overlay != NULL) {
+        lv_obj_set_style_opa(s_flat_map_overlay, sec_opa, LV_PART_MAIN);
+    }
     if (s_ticks_overlay != NULL) {
         lv_obj_set_style_opa(s_ticks_overlay, sec_opa, LV_PART_MAIN);
     }
@@ -3562,6 +5385,168 @@ void hud_ui_play_wake_anim(void)
     } else if (s_active_screen == HUD_SCREEN_STANDBY) {
         hud_screen_standby_play_boot_anim();
     }
+
+    lvgl_port_unlock();
+}
+
+void hud_ui_edge_flash(uint8_t color_id)
+{
+    if (!s_initialized || !lvgl_port_lock(0)) {
+        return;
+    }
+
+    lv_color_t col = lv_color_hex(edge_color_hex_locked(color_id));
+    s_edge_flashing = true;
+
+#if BOARD_DISPLAY_SHAPE == BOARD_SHAPE_CIRCLE
+    if (s_edge_arc != NULL) {
+#if HUD_ANIM_ENABLED
+        lv_anim_delete(s_edge_arc, edge_flash_opa_cb);
+#endif
+        lv_obj_set_style_arc_color(s_edge_arc, col, LV_PART_INDICATOR);
+        lv_obj_set_style_arc_opa(s_edge_arc, LV_OPA_COVER, LV_PART_INDICATOR);
+        lv_arc_set_value(s_edge_arc, 1000);
+        lv_obj_remove_flag(s_edge_arc, LV_OBJ_FLAG_HIDDEN);
+#if HUD_ANIM_ENABLED
+        lv_anim_t a;
+        lv_anim_init(&a);
+        lv_anim_set_var(&a, s_edge_arc);
+        lv_anim_set_exec_cb(&a, edge_flash_opa_cb);
+        lv_anim_set_values(&a, LV_OPA_COVER, LV_OPA_TRANSP);
+        lv_anim_set_duration(&a, 450U);
+        lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+        lv_anim_set_ready_cb(&a, edge_flash_ready_cb);
+        lv_anim_start(&a);
+#else
+        if (s_edge_flash_timer != NULL) {
+            lv_timer_reset(s_edge_flash_timer);
+            lv_timer_resume(s_edge_flash_timer);
+        }
+#endif
+    }
+#else
+    if (s_edge_border != NULL) {
+#if HUD_ANIM_ENABLED
+        lv_anim_delete(s_edge_border, edge_flash_opa_cb);
+#endif
+        lv_obj_set_style_border_color(s_edge_border, col, LV_PART_MAIN);
+        lv_obj_set_style_border_opa(s_edge_border, LV_OPA_COVER, LV_PART_MAIN);
+        lv_obj_remove_flag(s_edge_border, LV_OBJ_FLAG_HIDDEN);
+#if HUD_ANIM_ENABLED
+        lv_anim_t a;
+        lv_anim_init(&a);
+        lv_anim_set_var(&a, s_edge_border);
+        lv_anim_set_exec_cb(&a, edge_flash_opa_cb);
+        lv_anim_set_values(&a, LV_OPA_COVER, LV_OPA_TRANSP);
+        lv_anim_set_duration(&a, 450U);
+        lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+        lv_anim_set_ready_cb(&a, edge_flash_ready_cb);
+        lv_anim_start(&a);
+#else
+        if (s_edge_flash_timer != NULL) {
+            lv_timer_reset(s_edge_flash_timer);
+            lv_timer_resume(s_edge_flash_timer);
+        }
+#endif
+    }
+#endif
+
+    lvgl_port_unlock();
+}
+
+void hud_ui_edge_set_progress(uint16_t permille_0_1000, uint8_t color_id)
+{
+    if (!s_initialized || !lvgl_port_lock(0)) {
+        return;
+    }
+
+    if (permille_0_1000 > 1000U) {
+        permille_0_1000 = 1000U;
+    }
+
+    if (permille_0_1000 == s_edge_progress_permille &&
+        color_id == s_edge_color_id &&
+        !s_edge_flashing) {
+        lvgl_port_unlock();
+        return;
+    }
+
+    s_edge_progress_permille = permille_0_1000;
+    s_edge_color_id = color_id;
+
+    if (permille_0_1000 == 0U) {
+        if (!s_edge_flashing) {
+            edge_apply_progress_locked();
+        }
+    } else {
+        s_edge_flashing = false;
+#if HUD_ANIM_ENABLED
+#if BOARD_DISPLAY_SHAPE == BOARD_SHAPE_CIRCLE
+        if (s_edge_arc != NULL) {
+            lv_anim_delete(s_edge_arc, edge_flash_opa_cb);
+        }
+#else
+        if (s_edge_border != NULL) {
+            lv_anim_delete(s_edge_border, edge_flash_opa_cb);
+        }
+#endif
+#else
+        if (s_edge_flash_timer != NULL) {
+            lv_timer_pause(s_edge_flash_timer);
+        }
+#endif
+        edge_apply_progress_locked();
+    }
+
+    lvgl_port_unlock();
+}
+
+void hud_ui_set_recording(uint8_t rec_state)
+{
+    if (!s_initialized || !lvgl_port_lock(0)) {
+        return;
+    }
+
+    if (s_rec_state == rec_state) {
+        lvgl_port_unlock();
+        return;
+    }
+
+    s_rec_state = rec_state;
+    nav_apply_recording_locked(rec_state);
+    hud_screen_dash_set_recording(rec_state);
+
+    lvgl_port_unlock();
+}
+
+void hud_ui_set_auto_reroute(bool auto_mode)
+{
+    if (!s_initialized || !lvgl_port_lock(0)) {
+        return;
+    }
+
+    hud_screen_options_set_reroute_label(auto_mode);
+
+    lvgl_port_unlock();
+}
+
+void hud_ui_set_off_route(bool active, bool is_before_start, uint32_t dist_m)
+{
+    if (!s_initialized || !lvgl_port_lock(0)) {
+        return;
+    }
+
+    if (s_off_route_active == active &&
+        s_off_route_before_start == is_before_start &&
+        s_off_route_dist_m == dist_m) {
+        lvgl_port_unlock();
+        return;
+    }
+
+    s_off_route_active = active;
+    s_off_route_before_start = is_before_start;
+    s_off_route_dist_m = dist_m;
+    refresh_status_pill_locked();
 
     lvgl_port_unlock();
 }

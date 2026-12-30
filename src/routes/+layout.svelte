@@ -1,13 +1,25 @@
 <script lang="ts">
   import './global.css';
-  import { onMount } from 'svelte';
+  import { onMount, onDestroy } from 'svelte';
   import { browser, dev } from '$app/environment';
   import { appTheme } from '$lib/stores/themeStore';
+  import { hudConfig } from '$lib/stores/spatialStore';
 
-  appTheme.subscribe((theme) => {
+  const unsubTheme = appTheme.subscribe((theme) => {
     if (typeof document !== 'undefined') {
       document.documentElement.setAttribute('data-theme', theme);
     }
+  });
+
+  const unsubHudConfig = hudConfig.subscribe((cfg) => {
+    if (typeof document !== 'undefined') {
+      document.documentElement.setAttribute('data-accent', cfg.colorTheme || 'white');
+    }
+  });
+
+  onDestroy(() => {
+    unsubTheme();
+    unsubHudConfig();
   });
 
   onMount(() => {

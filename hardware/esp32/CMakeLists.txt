@@ -49,6 +49,8 @@ foreach(_var ${_cache_vars})
                     set(_has_board_profile TRUE)
                 endif()
                 add_compile_definitions(${_board_macro}=${_board_val})
+            elseif(_board_macro STREQUAL "BOARD_BLE_NAME")
+                add_compile_definitions(ARAHIN_BLE_DEVICE_NAME=\"${_board_val}\")
             else()
                 add_compile_definitions(${_board_macro}=${_board_val})
             endif()
@@ -63,6 +65,34 @@ if(NOT _has_board_profile)
         include_directories(BEFORE "${CMAKE_CURRENT_LIST_DIR}/boards/waveshare_s3_amoled_175")
         add_compile_definitions(BOARD_PROFILE_HAS_DEF_H=1)
     endif()
+endif()
+
+# Resolve firmware version from -DFW_VERSION, env, CI ref, or latest git tag
+set(_fw_ver_raw "")
+set(_fw_ver_re "^v?([0-9]+)\\.([0-9]+)\\.([0-9]+)")
+foreach(_ver_candidate IN ITEMS "${FW_VERSION}" "$ENV{FW_VERSION}" "$ENV{GITHUB_REF_NAME}")
+    if(_ver_candidate MATCHES "${_fw_ver_re}")
+        set(_fw_ver_raw "${_ver_candidate}")
+        break()
+    endif()
+endforeach()
+if(NOT _fw_ver_raw)
+    execute_process(
+        COMMAND git describe --tags --abbrev=0
+        WORKING_DIRECTORY "${CMAKE_CURRENT_LIST_DIR}"
+        OUTPUT_VARIABLE _git_tag
+        RESULT_VARIABLE _git_rc
+        ERROR_QUIET
+        OUTPUT_STRIP_TRAILING_WHITESPACE
+    )
+    if(_git_rc EQUAL 0 AND _git_tag MATCHES "${_fw_ver_re}")
+        set(_fw_ver_raw "${_git_tag}")
+    endif()
+endif()
+if(_fw_ver_raw MATCHES "${_fw_ver_re}")
+    set(PROJECT_VER "${CMAKE_MATCH_1}.${CMAKE_MATCH_2}.${CMAKE_MATCH_3}")
+    add_compile_definitions(FW_MAJ=${CMAKE_MATCH_1}U FW_MIN=${CMAKE_MATCH_2}U FW_PAT=${CMAKE_MATCH_3}U)
+    message(STATUS "Arahin firmware version: v${PROJECT_VER}")
 endif()
 
 project(arahin)

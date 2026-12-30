@@ -53,5 +53,10 @@ CONFIG_LV_USE_QRCODE=y
 CONFIG_LV_USE_ASSERT_NULL=n
 CONFIG_LV_USE_ASSERT_MALLOC=n
 
-# Compiler Optimization (O2 for fast LVGL software rendering on 466x466)
-CONFIG_COMPILER_OPTIMIZATION_PERF=y
+# Compiler Optimization (Os to fit dual-OTA partitions)
+CONFIG_COMPILER_OPTIMIZATION_SIZE=y
+
+# FATFS & Wear-Levelling (SD card + internal Flash map store)
+CONFIG_FATFS_LFN_HEAP=y
+CONFIG_FATFS_MAX_LFN=128
+CONFIG_WL_SECTOR_SIZE_4096=y

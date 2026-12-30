@@ -20,6 +20,8 @@ export interface BoardMetrics {
   bleRxHz: number;
   drawCbUs: number;
   flushUs: number;
+  routeCbUs: number;
+  lastPerfAt: number;
   bleDrops: number;
   freeDmaKb: number;
   minDmaKb: number;
@@ -35,6 +37,12 @@ export interface SerialLogEntry {
   ts: number;
   text: string;
   isMetric: boolean;
+}
+
+export interface PwaLogEntry {
+  ts: number;
+  level: 'info' | 'warn' | 'error';
+  message: string;
 }
 
 export interface MetricStats {
@@ -118,6 +126,8 @@ const initialBoardMetrics: BoardMetrics = {
   bleRxHz: 0,
   drawCbUs: 0,
   flushUs: 0,
+  routeCbUs: 0,
+  lastPerfAt: 0,
   bleDrops: 0,
   freeDmaKb: 0,
   minDmaKb: 0,
@@ -139,6 +149,7 @@ const initialRecordingState: RecordingState = {
 export const pwaMetrics = writable<PwaMetrics>({ ...initialPwaMetrics });
 export const boardMetrics = writable<BoardMetrics>({ ...initialBoardMetrics });
 export const serialLogs = writable<SerialLogEntry[]>([]);
+export const pwaLogs = writable<PwaLogEntry[]>([]);
 export const recordingState = writable<RecordingState>({ ...initialRecordingState });
 
 // ==================== LIGHTWEIGHT PIPELINE INSTRUMENTATION ====================
@@ -147,7 +158,69 @@ const WINDOW_MS = 1000;
 const PUBLISH_THROTTLE_MS = 200;
 const EMA_ALPHA = 0.2;
 const MAX_SERIAL_LOGS = 200;
+const MAX_PWA_LOGS = 150;
 const RECORDING_SAMPLE_MS = 500;
+
+let pwaConsoleHookInstalled = false;
+let inPwaLogHook = false;
+
+function formatLogArg(arg: unknown): string {
+  if (typeof arg === 'string') return arg;
+  if (arg instanceof Error) return arg.message ? `${arg.name}: ${arg.message}` : arg.name;
+  try {
+    return JSON.stringify(arg);
+  } catch {
+    return String(arg);
+  }
+}
+
+export function pushPwaLog(level: 'info' | 'warn' | 'error', message: string): void {
+  const clean = message.trim();
+  if (!clean) return;
+  const truncated = clean.length > 400 ? `${clean.slice(0, 397)}...` : clean;
+  pwaLogs.update((logs) => {
+    const next = [...logs, { ts: Date.now(), level, message: truncated }];
+    return next.length > MAX_PWA_LOGS ? next.slice(next.length - MAX_PWA_LOGS) : next;
+  });
+}
+
+export function clearPwaLogs(): void {
+  pwaLogs.set([]);
+}
+
+function installPwaConsoleHook(): void {
+  if (pwaConsoleHookInstalled || typeof window === 'undefined' || typeof console === 'undefined') {
+    return;
+  }
+  pwaConsoleHookInstalled = true;
+
+  const origWarn = console.warn.bind(console);
+  const origError = console.error.bind(console);
+
+  console.warn = (...args: unknown[]) => {
+    origWarn(...args);
+    if (inPwaLogHook) return;
+    inPwaLogHook = true;
+    try {
+      pushPwaLog('warn', args.map(formatLogArg).join(' '));
+    } finally {
+      inPwaLogHook = false;
+    }
+  };
+
+  console.error = (...args: unknown[]) => {
+    origError(...args);
+    if (inPwaLogHook) return;
+    inPwaLogHook = true;
+    try {
+      pushPwaLog('error', args.map(formatLogArg).join(' '));
+    } finally {
+      inPwaLogHook = false;
+    }
+  };
+}
+
+installPwaConsoleHook();
 
 const nowMs = (): number => (typeof performance !== 'undefined' ? performance.now() : Date.now());
 const round2 = (v: number): number => Math.round(v * 100) / 100;
@@ -544,7 +617,8 @@ export function processSerialLine(rawLine: string): void {
 
   const isMetricPrefix = line.startsWith('@METRIC ');
   const isAckPrefix = line.startsWith('@METRIC_ACK ');
-  appendSerialLog(line, isMetricPrefix || isAckPrefix);
+  const perfMatch = line.match(/\bPERF:\s*(.+)/i);
+  appendSerialLog(line, isMetricPrefix || isAckPrefix || perfMatch !== null);
 
   if (isMetricPrefix) {
     const jsonText = line.slice(8).trim();
@@ -584,6 +658,27 @@ export function processSerialLine(rawLine: string): void {
       setBoardMetrics((prev) => ({
         ...prev,
         metricsEnabled: ackState
+      }));
+    }
+    return;
+  }
+
+  if (perfMatch) {
+    const payload = perfMatch[1];
+    const bleM = payload.match(/\bble=([0-9.]+)\s*Hz/i);
+    const drawM = payload.match(/\bdraw=([0-9.]+)\s*Hz/i);
+    const routeCbM = payload.match(/\broute_cb=([0-9.]+)\s*us/i);
+    if (bleM || drawM || routeCbM) {
+      const bleVal = bleM ? Number(bleM[1]) : undefined;
+      const drawVal = drawM ? Number(drawM[1]) : undefined;
+      const routeCbVal = routeCbM ? Number(routeCbM[1]) : undefined;
+      const now = Date.now();
+      setBoardMetrics((prev) => ({
+        ...prev,
+        lastPerfAt: now,
+        bleRxHz: bleVal !== undefined && Number.isFinite(bleVal) ? bleVal : prev.bleRxHz,
+        drawFps: drawVal !== undefined && Number.isFinite(drawVal) ? drawVal : prev.drawFps,
+        routeCbUs: routeCbVal !== undefined && Number.isFinite(routeCbVal) ? routeCbVal : prev.routeCbUs
       }));
     }
   }

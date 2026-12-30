@@ -46,6 +46,14 @@
 #define BOARD_TOUCH_CTRL_NONE       0
 #define BOARD_TOUCH_CTRL_CST9217    1
 
+// IMU controllers
+#define BOARD_IMU_TYPE_NONE         0
+#define BOARD_IMU_TYPE_QMI8658      1
+
+// GNSS / GPS controllers
+#define BOARD_GPS_TYPE_NONE         0
+#define BOARD_GPS_TYPE_LC76G_I2C    1
+
 // Load board profile header (zero fallback: must be provided via build profile)
 #if defined(BOARD_DEF_HEADER)
 #include BOARD_DEF_HEADER
@@ -62,12 +70,12 @@ extern "C" {
 #endif
 
 // Board power and sleep hook functions (weak defaults in power_mgr.c; board_light_sleep_pins_init is mandatory)
-esp_err_t board_power_early_init(void) __attribute__((weak));
-esp_err_t board_power_init(void) __attribute__((weak));
-bool board_power_is_charging(void) __attribute__((weak));
-uint32_t board_power_get_battery_mv(void) __attribute__((weak));
-void board_power_pre_sleep(void) __attribute__((weak));
-void board_power_post_wake(void) __attribute__((weak));
+esp_err_t board_power_early_init(void);
+esp_err_t board_power_init(void);
+bool board_power_is_charging(void);
+uint32_t board_power_get_battery_mv(void);
+void board_power_pre_sleep(void);
+void board_power_post_wake(void);
 void board_light_sleep_pins_init(void);
 
 // Board display hook functions (implemented in boards/<board_id>/board_display.c)
@@ -76,7 +84,7 @@ esp_err_t board_display_create_panel(esp_lcd_panel_io_handle_t *out_io,
                                      esp_lcd_panel_handle_t *out_panel);
 esp_err_t board_display_set_brightness(esp_lcd_panel_io_handle_t io, uint8_t pct);
 #endif
-void board_display_round_area(int32_t *x1, int32_t *y1, int32_t *x2, int32_t *y2) __attribute__((weak));
+void board_display_round_area(int32_t *x1, int32_t *y1, int32_t *x2, int32_t *y2);
 
 // ============================================================================
 // Category A: Mandatory Board Definitions (compile-time #error if missing)
@@ -596,6 +604,126 @@ void board_display_round_area(int32_t *x1, int32_t *y1, int32_t *x2, int32_t *y2
 #ifndef BOARD_CHARGE_ACTIVE_LEVEL
 #define BOARD_CHARGE_ACTIVE_LEVEL 0
 #endif
+#endif
+
+// IMU (I2C Inertial Measurement Unit)
+#ifndef BOARD_HAS_IMU
+#ifdef CONFIG_BOARD_HAS_IMU
+#define BOARD_HAS_IMU CONFIG_BOARD_HAS_IMU
+#else
+#define BOARD_HAS_IMU 0
+#endif
+#endif
+
+#if BOARD_HAS_IMU
+#ifndef BOARD_IMU_TYPE
+#error "Missing mandatory board definition: BOARD_IMU_TYPE required when BOARD_HAS_IMU is 1"
+#endif
+#ifndef BOARD_IMU_I2C_SDA_PIN
+#error "Missing mandatory board definition: BOARD_IMU_I2C_SDA_PIN required when BOARD_HAS_IMU is 1"
+#endif
+#ifndef BOARD_IMU_I2C_SCL_PIN
+#error "Missing mandatory board definition: BOARD_IMU_I2C_SCL_PIN required when BOARD_HAS_IMU is 1"
+#endif
+#ifndef BOARD_IMU_I2C_ADDR
+#error "Missing mandatory board definition: BOARD_IMU_I2C_ADDR required when BOARD_HAS_IMU is 1"
+#endif
+#ifndef BOARD_IMU_INT_PIN
+#define BOARD_IMU_INT_PIN -1
+#endif
+#ifndef BOARD_IMU_YAW_SIGN
+#define BOARD_IMU_YAW_SIGN -1
+#endif
+#else
+#ifndef BOARD_IMU_TYPE
+#define BOARD_IMU_TYPE BOARD_IMU_TYPE_NONE
+#endif
+#ifndef BOARD_IMU_I2C_SDA_PIN
+#define BOARD_IMU_I2C_SDA_PIN -1
+#endif
+#ifndef BOARD_IMU_I2C_SCL_PIN
+#define BOARD_IMU_I2C_SCL_PIN -1
+#endif
+#ifndef BOARD_IMU_I2C_ADDR
+#define BOARD_IMU_I2C_ADDR 0
+#endif
+#ifndef BOARD_IMU_INT_PIN
+#define BOARD_IMU_INT_PIN -1
+#endif
+#ifndef BOARD_IMU_YAW_SIGN
+#define BOARD_IMU_YAW_SIGN 1
+#endif
+#endif
+
+// GNSS / GPS
+#ifndef BOARD_HAS_GPS
+#ifdef CONFIG_BOARD_HAS_GPS
+#define BOARD_HAS_GPS CONFIG_BOARD_HAS_GPS
+#else
+#define BOARD_HAS_GPS 0
+#endif
+#endif
+
+#if BOARD_HAS_GPS
+#ifndef BOARD_GPS_TYPE
+#error "Missing mandatory board definition: BOARD_GPS_TYPE required when BOARD_HAS_GPS is 1"
+#endif
+#if BOARD_GPS_TYPE == BOARD_GPS_TYPE_LC76G_I2C
+#ifndef BOARD_GPS_I2C_SDA_PIN
+#error "Missing mandatory board definition: BOARD_GPS_I2C_SDA_PIN required when BOARD_GPS_TYPE is BOARD_GPS_TYPE_LC76G_I2C"
+#endif
+#ifndef BOARD_GPS_I2C_SCL_PIN
+#error "Missing mandatory board definition: BOARD_GPS_I2C_SCL_PIN required when BOARD_GPS_TYPE is BOARD_GPS_TYPE_LC76G_I2C"
+#endif
+#ifndef BOARD_GPS_I2C_CMD_ADDR
+#error "Missing mandatory board definition: BOARD_GPS_I2C_CMD_ADDR required when BOARD_GPS_TYPE is BOARD_GPS_TYPE_LC76G_I2C"
+#endif
+#ifndef BOARD_GPS_I2C_DATA_ADDR
+#error "Missing mandatory board definition: BOARD_GPS_I2C_DATA_ADDR required when BOARD_GPS_TYPE is BOARD_GPS_TYPE_LC76G_I2C"
+#endif
+#endif
+#else
+#ifndef BOARD_GPS_TYPE
+#define BOARD_GPS_TYPE BOARD_GPS_TYPE_NONE
+#endif
+#ifndef BOARD_GPS_I2C_SDA_PIN
+#define BOARD_GPS_I2C_SDA_PIN -1
+#endif
+#ifndef BOARD_GPS_I2C_SCL_PIN
+#define BOARD_GPS_I2C_SCL_PIN -1
+#endif
+#ifndef BOARD_GPS_I2C_CMD_ADDR
+#define BOARD_GPS_I2C_CMD_ADDR 0
+#endif
+#ifndef BOARD_GPS_I2C_DATA_ADDR
+#define BOARD_GPS_I2C_DATA_ADDR 0
+#endif
+#endif
+
+// MicroSD & Map Storage Defaults
+#ifndef BOARD_HAS_SDCARD
+#define BOARD_HAS_SDCARD 0
+#endif
+#ifndef BOARD_SD_BUS_SDMMC
+#define BOARD_SD_BUS_SDMMC 0
+#endif
+#ifndef BOARD_SDMMC_CMD_PIN
+#define BOARD_SDMMC_CMD_PIN -1
+#endif
+#ifndef BOARD_SDMMC_CLK_PIN
+#define BOARD_SDMMC_CLK_PIN -1
+#endif
+#ifndef BOARD_SDMMC_D0_PIN
+#define BOARD_SDMMC_D0_PIN -1
+#endif
+#ifndef BOARD_HAS_FLASH_STORAGE
+#define BOARD_HAS_FLASH_STORAGE 1
+#endif
+#ifndef BOARD_MAP_MAX_SEGMENTS
+#define BOARD_MAP_MAX_SEGMENTS 240
+#endif
+#ifndef BOARD_ROUTE_MAX_POINTS
+#define BOARD_ROUTE_MAX_POINTS 768
 #endif
 
 #ifdef __cplusplus

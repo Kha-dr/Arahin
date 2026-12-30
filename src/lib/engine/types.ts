@@ -48,12 +48,15 @@ export interface TbtGuidanceState {
   showLanes: boolean; // lanes available and approaching
 }
 
-export type HudColorTheme = 'white' | 'cyan' | 'amber' | 'emerald' | 'monochrome';
+export type HudColorTheme = 'white' | 'cyan' | 'amber' | 'emerald' | 'monochrome' | 'gta6_pink';
+
+export type MapEngineMode = 'minimal' | 'flat_map';
 
 export interface BoardCapabilities {
   supportsBrightness: boolean;
   supportsColorTheme: boolean;
   supportsRotation: boolean;
+  supportsMapStore?: boolean;
 }
 
 export interface HudConfig {
@@ -62,9 +65,10 @@ export interface HudConfig {
   height: number;
   diameter: number;
   scaleFactor: number; // Pixels per meter (default 2.0)
+  autoZoom?: boolean; // Optional speed & turn-proximity auto-zoom (default false)
   roadWidthMeters: number; // Real-world road width in meters (default 5.0m)
   arrowSize: number; // Vehicle chevron indicator size in pixels (default 14)
-  colorTheme?: HudColorTheme; // HUD Color Palette ('white' | 'cyan' | 'amber' | 'emerald' | 'monochrome')
+  colorTheme?: HudColorTheme; // HUD Color Palette ('white' | 'cyan' | 'amber' | 'emerald' | 'monochrome' | 'gta6_pink')
   brightness?: number; // Screen Brightness: 10..100% (default 100%)
   showGhostRoads: boolean; // Show intersecting crossroads
   showTurnByTurn?: boolean; // Show Turn-by-Turn & Lane Guidance below HUD
@@ -80,8 +84,8 @@ export interface HudConfig {
   navigationMode?: 'route' | 'compass'; // On-road Turn-by-Turn vs Off-road Waypoint Compass
   spatialTilt?: boolean; // 2.5D Spatial Perspective: Tilted forward for depth perception & horizon vanishing look
   tiltAngle?: number; // Perspective tilt pitch angle: 0..65 degrees (default 45)
-  ghostRoadStyle?: 'solid' | 'outline' | 'dashed'; // Crossroads appearance: solid gradient vs outline vs dashes (default 'solid')
   autoResetTripOnStart?: boolean; // Automatically reset trip odometer when starting a journey (default false)
+  mapEngineMode?: MapEngineMode; // 'minimal' (Minimal Route Engine) vs 'flat_map' (Flat Map Engine)
 }
 
 export interface TripStats {
@@ -181,6 +185,18 @@ export const HUD_COLOR_PALETTES: Record<HudColorTheme, HudPaletteDef> = {
     compassTicks: '#475569',
     vehicleFill: '#38bdf8',
     lookAheadColor: '#ffb703'
+  },
+  gta6_pink: {
+    id: 'gta6_pink',
+    name: 'Pink',
+    opcode: 0x06,
+    previewColor: '#ff2e93',
+    routeSolid: '#ff2e93',
+    routeFade: 'rgba(255, 46, 147, 0.72)',
+    accent: '#ff70b8',
+    compassTicks: '#9d174d',
+    vehicleFill: '#00f5ff',
+    lookAheadColor: '#ffe066'
   }
 };
 
@@ -202,9 +218,11 @@ export interface SpatialResult {
   nearestNodeIndex: number;
   distanceToDestinationMeters: number;
   crossTrackDistanceMeters: number; // Distance from current location to closest route segment
-  isOffRoute: boolean; // True if vehicle has deviated beyond threshold (> 45m)
+  isOffRoute: boolean; // True if vehicle has deviated beyond threshold
+  routeBearingDeg?: number; // Local forward route bearing (0..360) at nearestNodeIndex
   ghostSegments: ScreenSegment[]; // 2-point segments (compat)
   ghostBranches: ScreenGhostBranch[]; // Curved multi-point crossroad paths
+  routeSegmentElevations?: RoadElevation[];
 }
 
 export interface RoadIntersection {
@@ -212,6 +230,13 @@ export interface RoadIntersection {
   nonRouteBearings: number[]; // Actual compass angles of intersecting side streets
   geometryBranches?: LatLng[][]; // Optional real curved OSM way geometries
 }
+
+export type RoadElevation = 0 | 1 | 2 | 3;
+
+export const ROAD_ELEV_TUNNEL: RoadElevation = 0;
+export const ROAD_ELEV_GROUND: RoadElevation = 1;
+export const ROAD_ELEV_BRIDGE: RoadElevation = 2;
+export const ROAD_ELEV_UPPER: RoadElevation = 3;
 
 export interface RouteInfo {
   points: LatLng[];
@@ -226,4 +251,5 @@ export interface RouteInfo {
   intersections?: RoadIntersection[];
   steps?: RouteStep[];
   waypoints?: LatLng[];
+  segmentElevations?: RoadElevation[];
 }

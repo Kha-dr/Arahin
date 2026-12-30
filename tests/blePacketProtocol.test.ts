@@ -194,46 +194,27 @@ describe('BlePacketProtocol Tests', () => {
   });
 
   describe('Single Combined BLE Frame Tests', () => {
-    test('should pack Vector (Section A), Intersections (Section B), and TBT (Section C) with 3-byte header', () => {
-      const vec = new Uint8Array([120, 120, 120, 100]); // 4 bytes
+    test('should pack Intersections (Section B) and TBT (Section C) with 2-byte header', () => {
       const inter = new Uint8Array([120, 120, 80, 120]); // 4 bytes
       const tbt = new Uint8Array([0x02, 0x01, 0xF4]);    // 3 bytes
 
-      const frame = BlePacketProtocol.encodeCombinedFrame(vec, inter, tbt);
+      const frame = BlePacketProtocol.encodeCombinedFrame(inter, tbt);
 
-      // Header: [LenA, LenB, LenC] = [4, 4, 3]
+      // Header: [LenB, LenC] = [4, 3]
       assert.equal(frame[0], 4);
-      assert.equal(frame[1], 4);
-      assert.equal(frame[2], 3);
+      assert.equal(frame[1], 3);
 
-      // Total length: 3 + 4 + 4 + 3 = 14 bytes
-      assert.equal(frame.length, 14);
+      // Total length: 2 + 4 + 3 = 9 bytes
+      assert.equal(frame.length, 9);
 
-      // Section A payload at [3..6]
-      assert.deepEqual(Array.from(frame.slice(3, 7)), [120, 120, 120, 100]);
-      // Section B payload at [7..10]
-      assert.deepEqual(Array.from(frame.slice(7, 11)), [120, 120, 80, 120]);
-      // Section C payload at [11..13]
-      assert.deepEqual(Array.from(frame.slice(11, 14)), [0x02, 0x01, 0xF4]);
+      // Section B payload at [2..5]
+      assert.deepEqual(Array.from(frame.slice(2, 6)), [120, 120, 80, 120]);
+      // Section C payload at [6..8]
+      assert.deepEqual(Array.from(frame.slice(6, 9)), [0x02, 0x01, 0xF4]);
     });
   });
 
   describe('Ultra Binary Compression & Deadband Tests', () => {
-    test('should encode road vectors into 4-bit nibble relative delta bytes with ~50% compression', () => {
-      // 5 points (10 bytes): (120, 120), (122, 123), (124, 125), (126, 127), (128, 129)
-      const absCoords = new Uint8Array([120, 120, 122, 123, 124, 125, 126, 127, 128, 129]);
-      const relativeBytes = BlePacketProtocol.encodeRelativeVector(absCoords);
-
-      // 2 bytes for anchor (120, 120) + 4 bytes for 4 delta points = 6 bytes (40% reduction!)
-      assert.equal(relativeBytes.length, 6);
-      assert.equal(relativeBytes[0], 120);
-      assert.equal(relativeBytes[1], 120);
-
-      // Decode back
-      const decoded = BlePacketProtocol.decodeRelativeVector(relativeBytes);
-      assert.deepEqual(Array.from(decoded), Array.from(absCoords));
-    });
-
     test('should tokenize common road prefixes into 1-byte opcodes', () => {
       const tokenized = BlePacketProtocol.tokenizeRoadName('Jl. Sudirman');
       // 'Jl. ' is tokenized to 0xE0
@@ -308,6 +289,7 @@ describe('BlePacketProtocol Tests', () => {
       assert.deepEqual(Array.from(BlePacketProtocol.encodeControlTheme('amber')), [0xFF, 0x02, 0x03]);
       assert.deepEqual(Array.from(BlePacketProtocol.encodeControlTheme('emerald')), [0xFF, 0x02, 0x04]);
       assert.deepEqual(Array.from(BlePacketProtocol.encodeControlTheme('monochrome')), [0xFF, 0x02, 0x05]);
+      assert.deepEqual(Array.from(BlePacketProtocol.encodeControlTheme('gta6_pink')), [0xFF, 0x02, 0x06]);
     });
 
     test('should encode road width control command with clamping', () => {
@@ -322,12 +304,10 @@ describe('BlePacketProtocol Tests', () => {
       const cmd3d = BlePacketProtocol.encodeControlHudView({
         riderY240: 154,
         arrowSizePx: 14,
-        bleCompression: true,
         showTurnByTurn: true,
         showGhostRoads: true,
         is3D: true,
         headingDeg: 270,
-        ghostRoadStyle: 'outline',
         displayRotation: 90,
         tiltAngle: 52
       });
@@ -336,7 +316,8 @@ describe('BlePacketProtocol Tests', () => {
       assert.equal(cmd3d[1], 0x06);
       assert.equal(cmd3d[2], 154);
       assert.equal(cmd3d[3], 14);
-      assert.equal(cmd3d[4], 1 | 2 | 4 | 8 | (1 << 4) | (1 << 6));
+      assert.equal(cmd3d[4] & 0x01, 0);
+      assert.equal(cmd3d[4], 2 | 4 | 8 | (1 << 6));
       assert.equal((cmd3d[5] << 8) | cmd3d[6], 270);
       assert.equal(cmd3d[7], 52);
 
@@ -344,19 +325,18 @@ describe('BlePacketProtocol Tests', () => {
       const cmdDefault3d = BlePacketProtocol.encodeControlHudView({
         riderY240: 154,
         arrowSizePx: 14,
-        bleCompression: false,
         showTurnByTurn: true,
         showGhostRoads: false,
         is3D: true,
         headingDeg: 0
       });
       assert.equal(cmdDefault3d.length, 8);
+      assert.equal(cmdDefault3d[4] & 0x01, 0);
       assert.equal(cmdDefault3d[7], 45);
 
       const cmdClamped3d = BlePacketProtocol.encodeControlHudView({
         riderY240: 154,
         arrowSizePx: 14,
-        bleCompression: false,
         showTurnByTurn: true,
         showGhostRoads: false,
         is3D: true,
@@ -368,7 +348,6 @@ describe('BlePacketProtocol Tests', () => {
       const cmd2d = BlePacketProtocol.encodeControlHudView({
         riderY240: 120,
         arrowSizePx: 14,
-        bleCompression: false,
         showTurnByTurn: true,
         showGhostRoads: false,
         is3D: false,
@@ -377,6 +356,20 @@ describe('BlePacketProtocol Tests', () => {
       });
       assert.equal(cmd2d.length, 8);
       assert.equal(cmd2d[7], 0);
+
+      const cmdWithBanner = BlePacketProtocol.encodeControlHudView({
+        riderY240: 168,
+        arrowSizePx: 14,
+        showTurnByTurn: true,
+        showGhostRoads: true,
+        is3D: true,
+        headingDeg: 180,
+        tiltAngle: 20,
+        tbtHeightPercent: 30
+      });
+      assert.equal(cmdWithBanner.length, 9);
+      assert.equal(cmdWithBanner[2], 168);
+      assert.equal(cmdWithBanner[8], 30);
     });
   });
 });
