@@ -1,158 +1,75 @@
-# 🏍️ ARAHIN — Motorcycle HUD & Smart Navigation Ecosystem
+# Arahin
 
-[![Build & Release](https://github.com/khad1r/Arahin/actions/workflows/build-and-release.yml/badge.svg)](https://github.com/khad1r/Arahin/actions/workflows/build-and-release.yml)
-[![SvelteKit](https://img.shields.io/badge/SvelteKit-5.x-FF3E00?logo=svelte&logoColor=white)](https://svelte.dev)
-[![ESP32](https://img.shields.io/badge/Hardware-ESP32%20%7C%20S3%20%7C%20C3-E7352C?logo=espressif&logoColor=white)](https://espressif.com)
-[![License](https://img.shields.io/badge/License-Proprietary-red.svg)](LICENSE)
+Arahin is a motorcycle navigation web app paired with **Kilas Arahin**, an ESP32 handlebar HUD firmware.
 
-**Arahin** is an ultra-low-latency, glanceable motorcycle Heads-Up Display (HUD) and smart navigation ecosystem. It connects a mobile Progressive Web App (PWA) to round/rectangular handlebar HUD screens (ESP32) via high-speed Bluetooth Low Energy (BLE).
+You plan a route in the browser (no app store install), sync compact vector map tiles and route data over Bluetooth LE, and ride. Because the board stores tiles and routes locally and supports an onboard GPS module (LC76G) plus 6-axis IMU (QMI8658), BLE traffic stays tiny while riding and the display keeps working even if your phone connection drops or you leave the phone in your pocket.
 
-🌐 **Live Web Application**: [https://arahin.pages.dev](https://arahin.pages.dev)
+- **Web App**: [https://arahin.khadr.dev](https://arahin.khadr.dev)
+- **Web Flasher**: [https://arahin.khadr.dev/flash](https://arahin.khadr.dev/flash)
 
----
+## What It Does
 
-## ⚡ Key Highlights
+- **Onboard GPS and IMU support**: Boards with an LC76G GNSS module and QMI8658 IMU track position, speed, and heading on their own. Gyro heading fuses with GPS so turns rotate smoothly without 1 Hz GPS lag, and rides can be recorded offline to flash or MicroSD.
+- **Low BLE bandwidth**: Instead of streaming images or full map frames over Bluetooth, the phone syncs compact `.akt` vector tiles once and sends tiny pose, turn-by-turn, and control packets. The ESP32 projects and renders the 2D/3D map locally.
+- **Works with weak or no connection**: Cached tiles stay on the board's flash or MicroSD card. If the phone disconnects or signal drops, the board continues rendering the map, tracking position via onboard GPS, detecting off-route turns, and rerouting locally on stored tiles.
+- **Browser Web Serial flasher (`/flash`)**: Flash official releases, rolling previews, or custom `.bin` files over USB directly from Chrome or Edge. Before writing flash, `/flash` checks the ESP32 image header, chip ID, partition table size, physical flash capacity, and rejects app-only OTA binaries at `0x0`.
+- **Multi-board firmware**: Core UI and protocol code stay separate from display and input drivers so round AMOLED, TFT, and small monochrome OLED boards share one codebase.
 
-- 🧭 **60 FPS Hardware-Accelerated Vector HUD**: Real-time heading-up transformation, road polyline streaming, range rings, and ghost crossroads for spatial awareness.
-- 📱 **Zero-Install Web Bluetooth (BLE)**: Seamless connection directly from Google Chrome / Microsoft Edge on Android & iOS without third-party app stores.
-- ⚡ **1-Click In-Browser Web Flasher**: Flash firmware directly to ESP32 boards via Web Serial (`/flash`) without installing PlatformIO or the Arduino IDE.
-- 🕹️ **Decoupled Physical & Touch Inputs**: Full support for rotary jog dials, push buttons, and capacitive touchscreens (CST816S / FT6236).
-- 🛰️ **Smart Navigation Engines**:
-  - Google Maps URL resolution (`maps.app.goo.gl`, place IDs, multi-stop routes).
-  - Off-route automatic rerouting (consecutive tick detection + cooldown).
-  - Dead reckoning & distance countdown monotonicity.
-  - Scale-aware look-ahead route scrubbing with 5-second auto-recenter.
-- 🎨 **5 Optical Themes & PWM Dimming**: Classic White, Fighter-Jet Cyan, High-Vis Amber, Matrix Emerald, and OLED Monochrome with real-time backlight control.
-- 🌍 **Bilingual & Offline-Ready**: Full Indonesian & English language support and offline route caching.
+## Documentation
 
----
+Each guide covers one part of the system:
 
-## 🏗️ Architecture & Ecosystem
+- [Architecture](docs/architecture.md): How the web app, ESP32 firmware, board HALs, and storage fit together.
+- [BLE Protocol](docs/ble-protocol.md): GATT service, characteristics, control opcodes, and why link traffic stays low.
+- [Routing](docs/routing.md): Online providers (OSRM, BRouter, Google Routes BYOK), offline A* routing, overpass/underpass elevation, and off-route rerouting.
+- [Online and Offline Modes](docs/online-offline.md): What runs on the phone, what runs on the board, and how standalone GPS and trip recording work.
+- [Supported Boards](hardware/esp32/BOARDS.md): Hardware profiles, pins, and capabilities.
 
-```
-┌─────────────────────────────────────────────────────────────┐
-│                 ARAHIN NAVIGATION PWA                       │
-│             (SvelteKit 5 + TypeScript + Leaflet)            │
-│  - Route Planning & Parsing (Google Maps URLs / Search)     │
-│  - Spatial Transformation & Intersection Extraction         │
-│  - Binary Frame Delta Encoder (Vectors + TBT + Controls)   │
-│  - Web Bluetooth GATT & Web Serial Firmware Flasher         │
-└──────────────┬───────────────────────────────┬──────────────┘
-               │ Bluetooth LE (0xAA/0xBB)
-               ▼
-┌──────────────────────────────┐
-│    KILAS ESP32 HUD SDK       │
-│ (GC9A01 / ST7789 / SSD1306)  │
-│ - Double-Buffered 60 FPS HUD │
-│ - Hardware Input Bus         │
-│ - Approaching Safety Alerts  │
-└──────────────────────────────┘
-```
+## Quick Start
 
----
+### Web App (SvelteKit 5)
 
-## 📂 Repository Structure
+Requires Node.js 20+ and npm.
 
-```
-Arahin/
-├── .github/workflows/         # CI/CD pipelines (Firmware compilation, tests, releases)
-├── docs/                      # Architectural specifications & master roadmaps
-│   ├── archify/               # Interactive Archify HTML & JSON architecture diagram
-│   ├── KILAS_UI_UX_SPEC.md    # Kilas HUD UI/UX specification & wireframes
-│   ├── HARDWARE_PLAN.md       # Motorcycle electrical, custom PCB & optics plan
-│   ├── CHECKLIST.md           # Master implementation roadmap (Phases 1 - 5)
-│   ├── PLAN.md                # Hardware & backend integration plan
-│   └── CAPACITOR_PLAN.md      # Mobile native app publishing plan
-├── hardware/
-│   └── esp32/                 # Kilas Arahin ESP32 C++ SDK & Firmware (PlatformIO / Arduino)
-│       ├── examples/          # Basic HUD, Physical Inputs, Touch, Safety Outputs
-│       ├── src/               # BLE GATT server, HUD renderer, packet parser, input adapters
-│       └── platformio.ini     # Build environments for GC9A01, ST7789, SSD1306, ESP32-S3
-├── scripts/                   # Automated build & version synchronization scripts
-├── src/                       # SvelteKit 5 Progressive Web Application
-│   ├── lib/
-│   │   ├── components/        # HUD preview canvas, Map, Flasher, Turn cards
-│   │   ├── engine/            # BLE protocol, Navigation, Spatial transform, Rerouting
-│   │   └── i18n/              # Indonesian and English locale definitions
-│   └── routes/                # PWA pages (/ , /flash, /settings)
-├── static/
-│   └── firmware/              # Precompiled production ESP32 binaries for Web Flasher
-└── tests/                     # 100+ Automated unit tests (Node.js test runner)
-```
-
----
-
-## 🚀 Quick Start (Web Application)
-
-### Prerequisites
-- Node.js 20+ (Node.js 22 LTS recommended)
-- npm 9+
-
-### Installation & Development
 ```bash
-# 1. Clone repository
-git clone https://github.com/khad1r/Arahin.git
+git clone https://github.com/Kha-dr/Arahin.git
 cd Arahin
-
-# 2. Install dependencies
 npm install
-
-# 3. Start local development server (with HTTPS for Web Bluetooth)
 npm run dev
 ```
 
-Open `https://localhost:5173` in Google Chrome or Microsoft Edge.
+Open the local URL in Chrome or Edge (Web Bluetooth and Web Serial require Chromium-based browsers).
 
-### Testing & Verification
 ```bash
-# Run the complete test suite (70+ unit tests)
-npm test
-
-# Run Svelte and TypeScript type checking
-npm run check
+npm run check   # Svelte and TypeScript checks
+npm test        # Unit tests
+npm run build   # Production static build
 ```
 
----
+### Firmware (ESP-IDF v5.3.1)
 
-## 🔌 Hardware Setup & Firmware Compilation
+You can flash prebuilt binaries from [arahin.khadr.dev/flash](https://arahin.khadr.dev/flash) without installing a local toolchain. To build locally with Docker:
 
-### Option 1: Browser 1-Click Flasher (No CLI required)
-1. Open the Web App at [https://arahin.pages.dev/flash](https://arahin.pages.dev/flash).
-2. Connect your ESP32 board via USB.
-3. Select your display target (e.g., Waveshare ESP32-S3-Touch-AMOLED-1.75) and click **"Connect & Flash Board"**.
-
-### Option 2: ESP-IDF CLI / Docker
 ```bash
-# Build firmware binaries for all targets into static/firmware/
-npm run build:firmware
-
-# Or build and package directly with ESP-IDF
-cd hardware/esp32
-python3 package_firmware.py build --board waveshare_s3_amoled_175 --build --sync-web
+docker run --rm -v "$PWD:/project" -w /project/hardware/esp32 espressif/idf:v5.3.1 \
+  python3 package_firmware.py --board waveshare_s3_amoled_175 --build --sync-web
 ```
 
-### Supported Hardware Targets
-| Target ID | Display Controller | Resolution | Shape | Input Support |
+### Current Primary Target
+
+| Board ID | MCU | Display | Sensors / Input | BLE Name |
 | :--- | :--- | :--- | :--- | :--- |
-| `waveshare_s3_amoled_175` | CO5300 QSPI AMOLED | 466×466 | Circle | CST9217 Capacitive Touch + BOOT |
+| `waveshare_s3_amoled_175` | ESP32-S3 | 1.75" 466x466 CO5300 QSPI AMOLED | CST9217 touch, AXP2101 PMU, QMI8658 IMU, optional LC76G GNSS | `Kilas Arahin 1.75` |
 
----
+Planned profiles (`esp32_cyd_28`, `esp32_c3_round_240`, `esp32_c3_oled_130`, `esp32_c3_oled_042`) are defined in [hardware/esp32/boards/boards.json](hardware/esp32/boards/boards.json).
 
-## 📡 Bluetooth LE GATT Specification
+## License
 
-- **Advertised Name**: `Kilas Arahin`
-- **Primary Service UUID**: `19b10000-e8f2-537e-4f6c-d104768a1214`
-- **Characteristics**:
-  - `19b10001-...`: Combined Unified Frame (Vectors + Intersections + TBT in single BLE packet)
-  - `19b10002-...`: Road Vector Polyline Stream (4-bit nibble delta compressed)
-  - `19b10003-...`: Crossroads & Intersecting Side Streets
-  - `19b10004-...`: Turn-by-Turn Maneuvers, Distances, and Tokenized Street Names
-  - `19b10005-...`: Hardware Controls, Geometry Descriptors, and 2-Way Input Signals (`0xBB`)
+Copyright (c) 2025-2026 khadr.dev. Dual-licensed by directory:
 
----
+- Firmware (`hardware/esp32/`): GPL-3.0 ([hardware/esp32/LICENSE](hardware/esp32/LICENSE))
+- Web app and flasher (`src/`, `static/`): AGPL-3.0 ([src/LICENSE](src/LICENSE))
+- Docs and visual assets (`docs/`, `README.md`, `*.md`): CC BY-NC-SA 4.0 ([docs/LICENSE](docs/LICENSE))
+- Third-party notices: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
 
-## 📄 License
-
-Copyright © 2026 **Arahin / Khadir**. All rights reserved.
-
-This project and its source code, firmware, hardware designs, and brand assets are **Proprietary and Confidential**. Unauthorized copying, modification, distribution, or reverse engineering is strictly prohibited. See [LICENSE](LICENSE) for details.
+See [LICENSE](LICENSE) for full terms and commercial licensing contact, and [CONTRIBUTING.md](CONTRIBUTING.md) for board-profile vs. core contribution terms.
