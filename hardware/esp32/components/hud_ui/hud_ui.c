@@ -160,7 +160,7 @@ static lv_point_precise_t s_route_pts[HUD_LOCAL_ROUTE_MAX_PTS];
 static uint8_t s_route_pt_seg_elev[HUD_LOCAL_ROUTE_MAX_PTS];
 static bool s_route_has_elev[4] = { false, false, false, false };
 
-#define HUD_ROUTE_SEG_MAX 160U
+#define HUD_ROUTE_SEG_MAX 240U
 
 typedef struct {
     int16_t x0, y0, x1, y1;
@@ -172,6 +172,13 @@ typedef struct {
 
 static hud_route_seg_t s_route_segs[HUD_ROUTE_SEG_MAX];
 static uint16_t s_route_seg_count = 0U;
+static bool s_dest_marker_valid = false;
+static int16_t s_dest_marker_x = 0;
+static int16_t s_dest_marker_y = 0;
+#define HUD_MAX_WP_MARKERS 8U
+static uint8_t s_wp_marker_count = 0U;
+static int16_t s_wp_marker_x[HUD_MAX_WP_MARKERS];
+static int16_t s_wp_marker_y[HUD_MAX_WP_MARKERS];
 
 static inline void clear_route_segs_locked(void)
 {
@@ -710,6 +717,7 @@ static void flat_map_draw_event_cb(lv_event_t *e)
                                 0, 0, 0U, disp_scale_100, false, 0U, 0, eff_route_w);
     }
 
+    hud_flat_map_draw_land(layer);
     hud_flat_map_draw_elev(layer, ROAD_ELEV_TUNNEL, t0, t1, t2);
     hud_flat_map_draw_elev(layer, ROAD_ELEV_GROUND, t0, t1, t2);
 }
@@ -911,16 +919,12 @@ static void ghost_draw_event_cb(lv_event_t *e)
             road_w = 3;
         }
     }
-    int32_t ghost_w = (road_w * 3) / 4;
+    int32_t ghost_w = (road_w * 65 + 50) / 100;
     if (ghost_w < 3) {
         ghost_w = 3;
     }
-    int32_t inner_w = ghost_w - 4;
-    if (inner_w < 2) {
-        inner_w = 2;
-    }
 
-    /* 3-step smooth linear tip fade from junction anchor (86%) -> tip (0%) for high FPS */
+    /* Solid map-style ghost crossroad strokes with 3-step tip fade (no hollow outline) */
     const int32_t k_steps = 3;
     int32_t horizon_y = s_horizon_y;
     int32_t rider_y = (HUD_H * (int32_t)s_rider_y_240) / 240;
@@ -930,20 +934,9 @@ static void ghost_draw_event_cb(lv_event_t *e)
 #if BOARD_DISP_COLOR_MODE == BOARD_COLOR_MONO_1BIT
     dsc.color = lv_color_hex(HUD_COLOR_WHITE);
 #else
-    dsc.color = lv_color_hex(HUD_COLOR_GHOST_ROAD);
+    dsc.color = lv_color_hex(0x2C3542U);
 #endif
     dsc.width = ghost_w;
-
-    lv_draw_line_dsc_t inner_dsc;
-    lv_draw_line_dsc_init(&inner_dsc);
-#if BOARD_DISP_COLOR_MODE == BOARD_COLOR_MONO_1BIT
-    inner_dsc.color = lv_color_hex(HUD_COLOR_BLACK);
-#else
-    inner_dsc.color = lv_color_hex(0x0B1120U);
-#endif
-    inner_dsc.width = inner_w;
-    inner_dsc.round_start = 1;
-    inner_dsc.round_end = 0;
 
     int32_t clip_y1 = layer->_clip_area.y1 - ghost_w - 2;
     int32_t clip_y2 = layer->_clip_area.y2 + ghost_w + 2;
@@ -972,7 +965,7 @@ static void ghost_draw_event_cb(lv_event_t *e)
             int32_t sy1 = y0 + ((y1 - y0) * (s + 1)) / k_steps;
             int32_t mid_y = (sy0 + sy1) / 2;
 
-            lv_opa_t opa = (lv_opa_t)((220 * (k_steps - s)) / k_steps);
+            lv_opa_t opa = (lv_opa_t)((210 * (k_steps - s)) / k_steps);
             opa = (lv_opa_t)(((int32_t)opa * (int32_t)anchor_opa) / 255);
             opa = apply_3d_horizon_fade(opa, mid_y, horizon_y);
             opa = apply_tail_fade(opa, mid_y, rider_y);
@@ -991,33 +984,6 @@ static void ghost_draw_event_cb(lv_event_t *e)
             dsc.round_start = (s == 0) ? 1 : 0;
             dsc.round_end = 0;
             lv_draw_line(layer, &dsc);
-        }
-
-        /* Fade hollow dark core smoothly with outer curbs so tip dissolves cleanly */
-        for (int32_t s = 0; s < k_steps - 1; s++) {
-            int32_t sx0 = x0 + ((x1 - x0) * s) / k_steps;
-            int32_t sy0 = y0 + ((y1 - y0) * s) / k_steps;
-            int32_t sx1 = x0 + ((x1 - x0) * (s + 1)) / k_steps;
-            int32_t sy1 = y0 + ((y1 - y0) * (s + 1)) / k_steps;
-            int32_t mid_y = (sy0 + sy1) / 2;
-            lv_opa_t opa = (lv_opa_t)((255 * (k_steps - s)) / k_steps);
-            opa = (lv_opa_t)(((int32_t)opa * (int32_t)anchor_opa) / 255);
-            opa = apply_3d_horizon_fade(opa, mid_y, horizon_y);
-            opa = apply_tail_fade(opa, mid_y, rider_y);
-            if (opa < 10) {
-                continue;
-            }
-            inner_dsc.p1.x = (lv_value_precise_t)sx0;
-            inner_dsc.p1.y = (lv_value_precise_t)sy0;
-            inner_dsc.p2.x = (lv_value_precise_t)sx1;
-            inner_dsc.p2.y = (lv_value_precise_t)sy1;
-#if BOARD_DISP_COLOR_MODE == BOARD_COLOR_MONO_1BIT
-            inner_dsc.opa = LV_OPA_COVER;
-#else
-            inner_dsc.opa = opa;
-#endif
-            inner_dsc.round_start = (s == 0) ? 1 : 0;
-            lv_draw_line(layer, &inner_dsc);
         }
     }
 }
@@ -1044,29 +1010,15 @@ static inline void append_route_seg(const route_cache_ctx_t *ctx,
         return;
     }
 
-    int32_t mx = (x0 + x1) / 2;
     int32_t my = (y0 + y1) / 2;
-    /* Outer bezel fade centered on screen center (HUD_CX, HUD_CY) so 3D ahead road stays full opacity to the horizon */
-    int32_t dx = mx - HUD_CX;
-    int32_t dy = my - HUD_CY;
-    int32_t dist_sq = (dx * dx) + (dy * dy);
-
-    lv_opa_t opa;
-    if (dist_sq <= ctx->inner_r_sq) {
-        opa = LV_OPA_COVER;
-    } else if (dist_sq >= ctx->outer_r_sq) {
-        return;
-    } else {
-        int32_t rem = ctx->outer_r_sq - dist_sq;
-        int32_t a = (rem * 255) / ctx->fade_span_sq;
-        if (a < 10) {
-            return;
-        }
-        opa = (lv_opa_t)a;
-    }
+    /* Keep active route fully opaque; hardware bezel + sky mask clip edges cleanly so long straights never pop out */
+    lv_opa_t opa = LV_OPA_COVER;
 
     if (is_tail) {
-        opa = apply_tail_fade(opa, my, ctx->rider_y);
+        int32_t tail_y = (y0 < y1) ? y0 : y1;
+        /* Only fade behind the rider based on the near end if the segment starts past tail_start */
+        int32_t fade_y = (tail_y > ctx->rider_y + ((HUD_H * 12) / 100)) ? my : tail_y;
+        opa = apply_tail_fade(opa, fade_y, ctx->rider_y);
         if (opa < 10) {
             return;
         }
@@ -1181,19 +1133,29 @@ static void rebuild_route_draw_cache_locked(void)
         }
 
         bool in_tail = use_3d && (y0 > tail_start || y1 > tail_start);
+        int32_t seg_dx = (x1 > x0) ? (x1 - x0) : (x0 - x1);
         int32_t seg_dy = (y1 > y0) ? (y1 - y0) : (y0 - y1);
+        int32_t seg_span = (seg_dx > seg_dy) ? seg_dx : seg_dy;
+        int32_t k_sub_steps = 1;
         if (in_tail && seg_dy > 14) {
-            /* Subdivide longer segments entering the trailing tail fade band */
-            const int32_t k_sub_steps = 2;
+            k_sub_steps = 4;
+        } else if (seg_span > 48 && s_route_seg_count < (HUD_ROUTE_SEG_MAX - 16U)) {
+            k_sub_steps = (seg_span + 39) / 40;
+            if (k_sub_steps > 4) {
+                k_sub_steps = 4;
+            }
+        }
+        if (k_sub_steps > 1) {
             for (int32_t s = 0; s < k_sub_steps; s++) {
                 int32_t sx0 = x0 + ((x1 - x0) * s) / k_sub_steps;
                 int32_t sy0 = y0 + ((y1 - y0) * s) / k_sub_steps;
                 int32_t sx1 = x0 + ((x1 - x0) * (s + 1)) / k_sub_steps;
                 int32_t sy1 = y0 + ((y1 - y0) * (s + 1)) / k_sub_steps;
-                append_route_seg(&ctx, sx0, sy0, sx1, sy1, true, elev);
+                bool sub_tail = use_3d && (sy0 > tail_start || sy1 > tail_start);
+                append_route_seg(&ctx, sx0, sy0, sx1, sy1, sub_tail, elev);
             }
         } else {
-            append_route_seg(&ctx, x0, y0, x1, y1, false, elev);
+            append_route_seg(&ctx, x0, y0, x1, y1, in_tail, elev);
         }
     }
 }
@@ -1209,10 +1171,10 @@ static void draw_route_elev_pass(lv_layer_t *layer, uint8_t elev, lv_color_t rou
     lv_draw_line_dsc_init(&line_dsc);
 
     if (elev == ROAD_ELEV_BRIDGE || elev == ROAD_ELEV_UPPER) {
-        int32_t casing_pad = (HUD_W >= 360) ? 4 : 2;
+        int32_t casing_pad = 2;
         line_dsc.color = lv_color_hex(HUD_COLOR_BLACK);
-        line_dsc.round_start = 1;
-        line_dsc.round_end = 1;
+        line_dsc.round_start = 0;
+        line_dsc.round_end = 0;
         for (uint16_t i = 0U; i < s_route_seg_count; i++) {
             const hud_route_seg_t *seg = &s_route_segs[i];
             if (seg->elev != elev) {
@@ -1233,7 +1195,6 @@ static void draw_route_elev_pass(lv_layer_t *layer, uint8_t elev, lv_color_t rou
     }
 
     line_dsc.color = route_color;
-    line_dsc.round_start = 1;
     line_dsc.round_end = 1;
     for (uint16_t i = 0U; i < s_route_seg_count; i++) {
         const hud_route_seg_t *seg = &s_route_segs[i];
@@ -1243,6 +1204,7 @@ static void draw_route_elev_pass(lv_layer_t *layer, uint8_t elev, lv_color_t rou
         if ((int32_t)seg->max_y < clip_y1 || (int32_t)seg->min_y > clip_y2) {
             continue;
         }
+        line_dsc.round_start = (i == 0U || s_route_segs[i - 1U].elev != elev) ? 1 : 0;
         line_dsc.p1.x = (lv_value_precise_t)seg->x0;
         line_dsc.p1.y = (lv_value_precise_t)seg->y0;
         line_dsc.p2.x = (lv_value_precise_t)seg->x1;
@@ -1255,10 +1217,17 @@ static void draw_route_elev_pass(lv_layer_t *layer, uint8_t elev, lv_color_t rou
     }
 }
 
-static void draw_route_elev_xray_pass(lv_layer_t *layer, uint8_t elev, lv_color_t route_color,
-                                      int32_t clip_y1, int32_t clip_y2, uint32_t opa_mult)
+static void draw_route_xray_below_pass(lv_layer_t *layer, uint8_t max_elev, lv_color_t route_color,
+                                       int32_t clip_y1, int32_t clip_y2, uint32_t opa_mult)
 {
-    if (elev >= 4U || !s_route_has_elev[elev]) {
+    bool any_below = false;
+    for (uint8_t e = 0U; e < max_elev && e < 4U; e++) {
+        if (s_route_has_elev[e]) {
+            any_below = true;
+            break;
+        }
+    }
+    if (!any_below) {
         return;
     }
 
@@ -1266,12 +1235,15 @@ static void draw_route_elev_xray_pass(lv_layer_t *layer, uint8_t elev, lv_color_
     lv_draw_line_dsc_init(&line_dsc);
     line_dsc.color = route_color;
     line_dsc.round_end = 1;
+    uint8_t prev_elev = 0xFFU;
     for (uint16_t i = 0U; i < s_route_seg_count; i++) {
         const hud_route_seg_t *seg = &s_route_segs[i];
-        if (seg->elev != elev) {
+        if (seg->elev >= max_elev) {
+            prev_elev = 0xFFU;
             continue;
         }
         if ((int32_t)seg->max_y < clip_y1 || (int32_t)seg->min_y > clip_y2) {
+            prev_elev = seg->elev;
             continue;
         }
         line_dsc.p1.x = (lv_value_precise_t)seg->x0;
@@ -1280,7 +1252,8 @@ static void draw_route_elev_xray_pass(lv_layer_t *layer, uint8_t elev, lv_color_
         line_dsc.p2.y = (lv_value_precise_t)seg->y1;
         line_dsc.width = seg->width;
         line_dsc.opa = (lv_opa_t)(((uint32_t)seg->opa * opa_mult) / 255U);
-        line_dsc.round_start = (i == 0U || s_route_segs[i - 1U].elev != elev) ? 1 : 0;
+        line_dsc.round_start = (prev_elev != seg->elev) ? 1 : 0;
+        prev_elev = seg->elev;
         lv_draw_line(layer, &line_dsc);
     }
 }
@@ -1291,7 +1264,11 @@ static void route_draw_event_cb(lv_event_t *e)
                             (s_nav_mode != ARAHIN_NAV_MODE_COMPASS) &&
                             (hud_flat_map_has_elev(ROAD_ELEV_BRIDGE) ||
                              hud_flat_map_has_elev(ROAD_ELEV_UPPER));
-    if (s_route_seg_count == 0U && !draw_map_bridges) {
+    bool need_skyline_mask = false;
+#if BOARD_DISP_COLOR_MODE != BOARD_COLOR_MONO_1BIT
+    need_skyline_mask = s_is_3d && (s_tilt_deg > 0U) && (s_horizon_y > 0);
+#endif
+    if (s_route_seg_count == 0U && !draw_map_bridges && !need_skyline_mask) {
         return;
     }
 
@@ -1300,47 +1277,119 @@ static void route_draw_event_cb(lv_event_t *e)
         return;
     }
 
-    const hud_theme_palette_t *t = &s_themes[s_theme_idx];
-#if BOARD_DISP_COLOR_MODE == BOARD_COLOR_MONO_1BIT
-    lv_color_t route_color = lv_color_hex(t->route_hex);
-#else
-    lv_color_t route_color = s_route_is_approach_leadin
-        ? lv_color_hex(HUD_COLOR_AMBER)
-        : lv_color_hex(t->route_hex);
-#endif
-    lv_color_t t0;
-    lv_color_t t1;
-    lv_color_t t2;
-    if (draw_map_bridges) {
-        get_flat_map_tier_colors(&t0, &t1, &t2);
-    }
-
     int32_t clip_y1 = layer->_clip_area.y1;
     int32_t clip_y2 = layer->_clip_area.y2;
 
     int64_t draw_t0 = esp_timer_get_time();
-    draw_route_elev_pass(layer, ROAD_ELEV_TUNNEL, route_color, clip_y1, clip_y2);
-    draw_route_elev_pass(layer, ROAD_ELEV_GROUND, route_color, clip_y1, clip_y2);
-    if (draw_map_bridges && hud_flat_map_has_elev(ROAD_ELEV_BRIDGE)) {
-        hud_flat_map_draw_elev(layer, ROAD_ELEV_BRIDGE, t0, t1, t2);
-        draw_route_elev_xray_pass(layer, ROAD_ELEV_TUNNEL, route_color, clip_y1, clip_y2, 115U);
-        draw_route_elev_xray_pass(layer, ROAD_ELEV_GROUND, route_color, clip_y1, clip_y2, 115U);
+    if (s_route_seg_count > 0U || draw_map_bridges) {
+        const hud_theme_palette_t *t = &s_themes[s_theme_idx];
+#if BOARD_DISP_COLOR_MODE == BOARD_COLOR_MONO_1BIT
+        lv_color_t route_color = lv_color_hex(t->route_hex);
+#else
+        lv_color_t route_color = s_route_is_approach_leadin
+            ? lv_color_hex(HUD_COLOR_AMBER)
+            : lv_color_hex(t->route_hex);
+#endif
+        lv_color_t t0;
+        lv_color_t t1;
+        lv_color_t t2;
+        if (draw_map_bridges) {
+            get_flat_map_tier_colors(&t0, &t1, &t2);
+        }
+
+        bool has_bridge_band = draw_map_bridges && hud_flat_map_has_elev_in_band(ROAD_ELEV_BRIDGE, clip_y1, clip_y2);
+        bool has_upper_band = draw_map_bridges && hud_flat_map_has_elev_in_band(ROAD_ELEV_UPPER, clip_y1, clip_y2);
+        draw_route_elev_pass(layer, ROAD_ELEV_TUNNEL, route_color, clip_y1, clip_y2);
+        draw_route_elev_pass(layer, ROAD_ELEV_GROUND, route_color, clip_y1, clip_y2);
+        if (has_bridge_band) {
+            hud_flat_map_draw_elev(layer, ROAD_ELEV_BRIDGE, t0, t1, t2);
+            if (!has_upper_band) {
+                draw_route_xray_below_pass(layer, ROAD_ELEV_BRIDGE, route_color, clip_y1, clip_y2, 115U);
+            }
+        }
+        draw_route_elev_pass(layer, ROAD_ELEV_BRIDGE, route_color, clip_y1, clip_y2);
+        if (has_upper_band) {
+            hud_flat_map_draw_elev(layer, ROAD_ELEV_UPPER, t0, t1, t2);
+            draw_route_xray_below_pass(layer, ROAD_ELEV_UPPER, route_color, clip_y1, clip_y2, 115U);
+        }
+        draw_route_elev_pass(layer, ROAD_ELEV_UPPER, route_color, clip_y1, clip_y2);
+
+        if (s_wp_marker_count > 0U && s_nav_mode != ARAHIN_NAV_MODE_COMPASS) {
+            int32_t wp_r = HUD_SCALE(6);
+            if (wp_r < 4) wp_r = 4;
+            lv_draw_rect_dsc_t wp_dsc;
+            lv_draw_rect_dsc_init(&wp_dsc);
+            wp_dsc.radius = LV_RADIUS_CIRCLE;
+            wp_dsc.bg_color = lv_color_hex(HUD_COLOR_BG);
+            wp_dsc.bg_opa = LV_OPA_COVER;
+#if BOARD_DISP_COLOR_MODE == BOARD_COLOR_MONO_1BIT
+            wp_dsc.border_color = route_color;
+#else
+            wp_dsc.border_color = lv_color_lighten(route_color, 72);
+#endif
+            wp_dsc.border_width = HUD_SCALE(2) > 1 ? HUD_SCALE(2) : 2;
+            wp_dsc.border_opa = LV_OPA_COVER;
+            for (uint8_t wi = 0U; wi < s_wp_marker_count; wi++) {
+                int32_t wx = (int32_t)s_wp_marker_x[wi];
+                int32_t wy = (int32_t)s_wp_marker_y[wi];
+                if ((wy + wp_r) >= clip_y1 && (wy - wp_r) <= clip_y2 &&
+                    (!need_skyline_mask || wy >= (s_horizon_y + 2))) {
+                    lv_area_t wp_area = { wx - wp_r, wy - wp_r, wx + wp_r, wy + wp_r };
+                    lv_draw_rect(layer, &wp_dsc, &wp_area);
+                }
+            }
+        }
+
+        if (s_dest_marker_valid && s_nav_mode != ARAHIN_NAV_MODE_COMPASS) {
+            int32_t outer_r = HUD_SCALE(8);
+            int32_t inner_r = HUD_SCALE(3);
+            if (outer_r < 5) outer_r = 5;
+            if (inner_r < 2) inner_r = 2;
+            int32_t mx = (int32_t)s_dest_marker_x;
+            int32_t my = (int32_t)s_dest_marker_y;
+            if ((my + outer_r) >= clip_y1 && (my - outer_r) <= clip_y2 &&
+                (!need_skyline_mask || my >= (s_horizon_y + 2))) {
+                lv_draw_rect_dsc_t ring_dsc;
+                lv_draw_rect_dsc_init(&ring_dsc);
+                ring_dsc.radius = LV_RADIUS_CIRCLE;
+                ring_dsc.bg_color = lv_color_hex(HUD_COLOR_BG);
+                ring_dsc.bg_opa = LV_OPA_COVER;
+                ring_dsc.border_color = route_color;
+                ring_dsc.border_width = HUD_SCALE(3) > 2 ? HUD_SCALE(3) : 2;
+                ring_dsc.border_opa = LV_OPA_COVER;
+                lv_area_t outer_area = { mx - outer_r, my - outer_r, mx + outer_r, my + outer_r };
+                lv_draw_rect(layer, &ring_dsc, &outer_area);
+
+                lv_draw_rect_dsc_t dot_dsc;
+                lv_draw_rect_dsc_init(&dot_dsc);
+                dot_dsc.radius = LV_RADIUS_CIRCLE;
+#if BOARD_DISP_COLOR_MODE == BOARD_COLOR_MONO_1BIT
+                dot_dsc.bg_color = route_color;
+#else
+                dot_dsc.bg_color = lv_color_lighten(route_color, 96);
+#endif
+                dot_dsc.bg_opa = LV_OPA_COVER;
+                lv_area_t inner_area = { mx - inner_r, my - inner_r, mx + inner_r, my + inner_r };
+                lv_draw_rect(layer, &dot_dsc, &inner_area);
+            }
+        }
     }
-    draw_route_elev_pass(layer, ROAD_ELEV_BRIDGE, route_color, clip_y1, clip_y2);
-    if (draw_map_bridges && hud_flat_map_has_elev(ROAD_ELEV_UPPER)) {
-        hud_flat_map_draw_elev(layer, ROAD_ELEV_UPPER, t0, t1, t2);
-        draw_route_elev_xray_pass(layer, ROAD_ELEV_TUNNEL, route_color, clip_y1, clip_y2, 115U);
-        draw_route_elev_xray_pass(layer, ROAD_ELEV_GROUND, route_color, clip_y1, clip_y2, 115U);
-        draw_route_elev_xray_pass(layer, ROAD_ELEV_BRIDGE, route_color, clip_y1, clip_y2, 115U);
-    }
-    draw_route_elev_pass(layer, ROAD_ELEV_UPPER, route_color, clip_y1, clip_y2);
 #if BOARD_DISP_COLOR_MODE != BOARD_COLOR_MONO_1BIT
-    if (s_is_3d && (s_tilt_deg > 0U) && (s_horizon_y > 0)) {
+    if (need_skyline_mask) {
+        /* Hard black sky mask above horizon_y prevents thick road/route caps from peeking into the compass */
+        if (clip_y1 < s_horizon_y) {
+            lv_draw_rect_dsc_t sky_dsc;
+            lv_draw_rect_dsc_init(&sky_dsc);
+            sky_dsc.bg_color = lv_color_hex(HUD_COLOR_BG);
+            sky_dsc.bg_opa = LV_OPA_COVER;
+            lv_area_t sky_area = { 0, 0, HUD_W - 1, s_horizon_y - 1 };
+            lv_draw_rect(layer, &sky_dsc, &sky_area);
+        }
         int32_t mask_h = (HUD_H * 6) / 100;
         if (mask_h < 10) {
             mask_h = 10;
         }
-        int32_t mask_y1 = s_horizon_y - 2;
+        int32_t mask_y1 = s_horizon_y;
         int32_t mask_y2 = s_horizon_y + mask_h;
         if (mask_y2 >= clip_y1 && mask_y1 <= clip_y2) {
             lv_draw_rect_dsc_t rect_dsc;
@@ -1348,10 +1397,10 @@ static void route_draw_event_cb(lv_event_t *e)
             rect_dsc.bg_opa = LV_OPA_COVER;
             rect_dsc.bg_grad.dir = LV_GRAD_DIR_VER;
             rect_dsc.bg_grad.stops_count = 2;
-            rect_dsc.bg_grad.stops[0].color = lv_color_hex(0x000000U);
+            rect_dsc.bg_grad.stops[0].color = lv_color_hex(HUD_COLOR_BG);
             rect_dsc.bg_grad.stops[0].opa = LV_OPA_COVER;
             rect_dsc.bg_grad.stops[0].frac = 0;
-            rect_dsc.bg_grad.stops[1].color = lv_color_hex(0x000000U);
+            rect_dsc.bg_grad.stops[1].color = lv_color_hex(HUD_COLOR_BG);
             rect_dsc.bg_grad.stops[1].opa = LV_OPA_TRANSP;
             rect_dsc.bg_grad.stops[1].frac = 255;
             lv_area_t mask_area = { 0, mask_y1, HUD_W - 1, mask_y2 };
@@ -1359,17 +1408,25 @@ static void route_draw_event_cb(lv_event_t *e)
         }
     }
 #endif
+    static int32_t s_perf_last_clip_y1 = HUD_H;
+    bool new_frame = (clip_y1 <= s_perf_last_clip_y1);
+    s_perf_last_clip_y1 = clip_y1;
+
     int64_t draw_dt = esp_timer_get_time() - draw_t0;
     if (draw_dt > 0) {
         s_perf_draw_us_acc += (uint64_t)draw_dt;
     }
-    s_perf_draw_frames++;
+    if (new_frame) {
+        s_perf_draw_frames++;
+    }
 #ifdef CONFIG_ARAHIN_DEV_METRICS
     taskENTER_CRITICAL(&s_dev_perf_mux);
     if (draw_dt > 0) {
         s_dev_draw_us_acc += (uint64_t)draw_dt;
     }
-    s_dev_draw_frames++;
+    if (new_frame) {
+        s_dev_draw_frames++;
+    }
     taskEXIT_CRITICAL(&s_dev_perf_mux);
 #endif
 }
@@ -1725,8 +1782,8 @@ static void horizon_compass_draw_event_cb(lv_event_t *e)
     lv_draw_line_dsc_init(&dsc);
     dsc.color = base_c;
     dsc.width = 1;
-    dsc.round_start = 1;
-    dsc.round_end = 1;
+    dsc.round_start = 0;
+    dsc.round_end = 0;
 
     /* 1. 8-segment curved 3D horizon baseline with quadratic edge fade */
     for (int i = 0; i < 8; i++) {
@@ -2422,18 +2479,35 @@ static uint32_t edge_color_hex_locked(uint8_t color_id)
 static void edge_apply_progress_locked(void)
 {
 #if BOARD_DISPLAY_SHAPE == BOARD_SHAPE_CIRCLE
+    static uint8_t s_last_edge_col = 0xFFU;
+    static uint16_t s_last_edge_val = 0xFFFFU;
     if (s_edge_arc == NULL) {
         return;
     }
     if (s_edge_progress_permille == 0U) {
-        lv_obj_add_flag(s_edge_arc, LV_OBJ_FLAG_HIDDEN);
+        if (!lv_obj_has_flag(s_edge_arc, LV_OBJ_FLAG_HIDDEN)) {
+            lv_obj_add_flag(s_edge_arc, LV_OBJ_FLAG_HIDDEN);
+        }
+        s_last_edge_val = 0U;
         return;
     }
-    lv_color_t col = lv_color_hex(edge_color_hex_locked(s_edge_color_id));
-    lv_obj_set_style_arc_color(s_edge_arc, col, LV_PART_INDICATOR);
-    lv_obj_set_style_arc_opa(s_edge_arc, LV_OPA_COVER, LV_PART_INDICATOR);
-    lv_arc_set_value(s_edge_arc, (int32_t)s_edge_progress_permille);
-    lv_obj_remove_flag(s_edge_arc, LV_OBJ_FLAG_HIDDEN);
+    if (s_last_edge_col != s_edge_color_id) {
+        lv_color_t col = lv_color_hex(edge_color_hex_locked(s_edge_color_id));
+        lv_obj_set_style_arc_color(s_edge_arc, col, LV_PART_INDICATOR);
+        lv_obj_set_style_arc_opa(s_edge_arc, LV_OPA_COVER, LV_PART_INDICATOR);
+        s_last_edge_col = s_edge_color_id;
+    }
+    /* Quantize to 2% steps (50 steps around bezel) to avoid redundant full-screen LVGL invalidations */
+    uint16_t q_val = (s_edge_progress_permille >= 990U)
+        ? 1000U
+        : (uint16_t)(((s_edge_progress_permille + 10U) / 20U) * 20U);
+    if (s_last_edge_val != q_val) {
+        lv_arc_set_value(s_edge_arc, (int32_t)q_val);
+        s_last_edge_val = q_val;
+    }
+    if (lv_obj_has_flag(s_edge_arc, LV_OBJ_FLAG_HIDDEN)) {
+        lv_obj_remove_flag(s_edge_arc, LV_OBJ_FLAG_HIDDEN);
+    }
 #else
     if (s_edge_bar == NULL || s_edge_border == NULL) {
         return;
@@ -2548,7 +2622,7 @@ static void refresh_status_pill_locked(void)
         lv_obj_set_style_bg_color(s_status_dot, lv_color_hex(0xF59E0BU), LV_PART_MAIN);
         lv_obj_remove_flag(s_status_dot, LV_OBJ_FLAG_HIDDEN);
         show_pill = true;
-    } else if (!s_ble_connected && s_active_screen != HUD_SCREEN_STANDBY) {
+    } else if (!s_ble_connected && s_active_screen != HUD_SCREEN_STANDBY && !gps_hal_is_present()) {
         lv_label_set_text_static(s_status_label, "WAITING FOR BLE");
         lv_obj_set_style_border_color(s_status_pill, lv_color_hex(HUD_COLOR_BEZEL), LV_PART_MAIN);
         lv_obj_set_style_text_color(s_status_label, lv_color_hex(HUD_COLOR_PILL_DIM_TXT), LV_PART_MAIN);
@@ -3027,12 +3101,60 @@ static void project_local_route_locked(void)
         set_level_cue_locked(route_store_get_upcoming_level_cue(s_route_hint_idx, 250.0f));
     }
 
+    int16_t dest_x = 0;
+    int16_t dest_y = 0;
+    float dest_dist_m = 0.0f;
+    bool prev_dest_valid = s_dest_marker_valid;
+    int16_t prev_dest_x = s_dest_marker_x;
+    int16_t prev_dest_y = s_dest_marker_y;
+    s_dest_marker_valid = (s_nav_mode != ARAHIN_NAV_MODE_COMPASS) &&
+                          route_store_get_dest_screen_pos(
+                              cam_lat_e7, cam_lng_e7, cam_heading_deg,
+                              scale_px_per_m, HUD_W, HUD_H, rider_y_px,
+                              proj_3d, proj_3d ? s_tilt_deg : 0U,
+                              proj_hint, 450.0f,
+                              &dest_x, &dest_y, &dest_dist_m);
+    if (s_dest_marker_valid) {
+        s_dest_marker_x = dest_x;
+        s_dest_marker_y = dest_y;
+    }
+
+    uint8_t prev_wp_count = s_wp_marker_count;
+    int16_t prev_wp_x[HUD_MAX_WP_MARKERS];
+    int16_t prev_wp_y[HUD_MAX_WP_MARKERS];
+    for (uint8_t wi = 0U; wi < prev_wp_count && wi < HUD_MAX_WP_MARKERS; wi++) {
+        prev_wp_x[wi] = s_wp_marker_x[wi];
+        prev_wp_y[wi] = s_wp_marker_y[wi];
+    }
+    s_wp_marker_count = (s_nav_mode != ARAHIN_NAV_MODE_COMPASS)
+        ? route_store_get_waypoint_screen_positions(
+              cam_lat_e7, cam_lng_e7, cam_heading_deg,
+              scale_px_per_m, HUD_W, HUD_H, rider_y_px,
+              proj_3d, proj_3d ? s_tilt_deg : 0U,
+              proj_hint, 450.0f,
+              s_wp_marker_x, s_wp_marker_y, HUD_MAX_WP_MARKERS)
+        : 0U;
+
     uint8_t next_route_count = (proj_ok && proj_count >= 2U) ? proj_count : 0U;
     if (next_route_count > HUD_LOCAL_ROUTE_MAX_PTS) {
         next_route_count = HUD_LOCAL_ROUTE_MAX_PTS;
     }
 
-    bool route_dirty = (next_route_count != s_route_count) || (s_route_is_approach_leadin != is_leadin);
+    bool wp_changed = (s_wp_marker_count != prev_wp_count);
+    if (!wp_changed) {
+        for (uint8_t wi = 0U; wi < s_wp_marker_count; wi++) {
+            if (s_wp_marker_x[wi] != prev_wp_x[wi] || s_wp_marker_y[wi] != prev_wp_y[wi]) {
+                wp_changed = true;
+                break;
+            }
+        }
+    }
+
+    bool route_dirty = (next_route_count != s_route_count) ||
+                       (s_route_is_approach_leadin != is_leadin) ||
+                       (s_dest_marker_valid != prev_dest_valid) ||
+                       (s_dest_marker_valid && (s_dest_marker_x != prev_dest_x || s_dest_marker_y != prev_dest_y)) ||
+                       wp_changed;
     lv_area_t curr_route_bbox = { 0, 0, 0, 0 };
     bool has_curr_route = (next_route_count > 0U);
     int32_t bbox_pad = get_scaled_road_width() + 4;
@@ -3070,6 +3192,48 @@ static void project_local_route_locked(void)
         curr_route_bbox.y1 -= bbox_pad;
         curr_route_bbox.x2 += bbox_pad;
         curr_route_bbox.y2 += bbox_pad;
+    }
+
+    /* Include waypoint and destination marker bounds so partial strip invalidation keeps them anchored during rotation. */
+    int32_t marker_pad = HUD_SCALE(8) + 2;
+    if (marker_pad < 7) {
+        marker_pad = 7;
+    }
+    for (uint8_t wi = 0U; wi < s_wp_marker_count; wi++) {
+        int32_t mx1 = (int32_t)s_wp_marker_x[wi] - marker_pad;
+        int32_t my1 = (int32_t)s_wp_marker_y[wi] - marker_pad;
+        int32_t mx2 = (int32_t)s_wp_marker_x[wi] + marker_pad;
+        int32_t my2 = (int32_t)s_wp_marker_y[wi] + marker_pad;
+        if (!has_curr_route) {
+            curr_route_bbox.x1 = mx1;
+            curr_route_bbox.y1 = my1;
+            curr_route_bbox.x2 = mx2;
+            curr_route_bbox.y2 = my2;
+            has_curr_route = true;
+        } else {
+            if (mx1 < curr_route_bbox.x1) { curr_route_bbox.x1 = mx1; }
+            if (my1 < curr_route_bbox.y1) { curr_route_bbox.y1 = my1; }
+            if (mx2 > curr_route_bbox.x2) { curr_route_bbox.x2 = mx2; }
+            if (my2 > curr_route_bbox.y2) { curr_route_bbox.y2 = my2; }
+        }
+    }
+    if (s_dest_marker_valid) {
+        int32_t mx1 = (int32_t)s_dest_marker_x - marker_pad;
+        int32_t my1 = (int32_t)s_dest_marker_y - marker_pad;
+        int32_t mx2 = (int32_t)s_dest_marker_x + marker_pad;
+        int32_t my2 = (int32_t)s_dest_marker_y + marker_pad;
+        if (!has_curr_route) {
+            curr_route_bbox.x1 = mx1;
+            curr_route_bbox.y1 = my1;
+            curr_route_bbox.x2 = mx2;
+            curr_route_bbox.y2 = my2;
+            has_curr_route = true;
+        } else {
+            if (mx1 < curr_route_bbox.x1) { curr_route_bbox.x1 = mx1; }
+            if (my1 < curr_route_bbox.y1) { curr_route_bbox.y1 = my1; }
+            if (mx2 > curr_route_bbox.x2) { curr_route_bbox.x2 = mx2; }
+            if (my2 > curr_route_bbox.y2) { curr_route_bbox.y2 = my2; }
+        }
     }
 
     s_route_count = next_route_count;
@@ -3549,10 +3713,6 @@ static void build_hud_scene(lv_obj_t *root)
     /* 1. Background bezel & dashed elliptical ground-plane range rings */
     update_tilt_metrics_locked();
 
-    s_bg_overlay = lv_obj_create(s_screen_nav);
-    init_fullscreen_transparent_obj(s_bg_overlay);
-    lv_obj_add_event_cb(s_bg_overlay, bg_rings_draw_event_cb, LV_EVENT_DRAW_MAIN, NULL);
-
     int32_t rider_y_offset = ((HUD_H * (int32_t)s_rider_y_240) / 240) - HUD_CY;
 
     /* 2. Map container for flat map basemap + ghost branches + main route (hardware bezel clips round panels) */
@@ -3573,6 +3733,11 @@ static void build_hud_scene(lv_obj_t *root)
     s_route_overlay = lv_obj_create(s_map_clip);
     init_fullscreen_transparent_obj(s_route_overlay);
     lv_obj_add_event_cb(s_route_overlay, route_draw_event_cb, LV_EVENT_DRAW_MAIN, NULL);
+
+    /* Dashed elliptical range rings drawn ABOVE map/land so roads & water never hide them */
+    s_bg_overlay = lv_obj_create(s_screen_nav);
+    init_fullscreen_transparent_obj(s_bg_overlay);
+    lv_obj_add_event_cb(s_bg_overlay, bg_rings_draw_event_cb, LV_EVENT_DRAW_MAIN, NULL);
 
     /* Off-Road Compass Mode vector overlay (hidden in Route mode) */
     s_compass_overlay = lv_obj_create(s_screen_nav);
@@ -4073,30 +4238,22 @@ void hud_ui_next_screen(int delta)
 
     if (!s_ble_connected) {
         if (gps_hal_is_present()) {
-            /* Standalone GPS board cycle: STANDBY -> HUD (NAV) -> DASH -> OPTIONS -> STANDBY */
-            static const hud_screen_t k_offline_seq[4] = {
-                HUD_SCREEN_STANDBY,
-                HUD_SCREEN_NAV,
-                HUD_SCREEN_DASH,
-                HUD_SCREEN_OPTIONS,
-            };
-            int idx = 0;
-            for (int i = 0; i < 4; i++) {
-                if (k_offline_seq[i] == s_active_screen) {
-                    idx = i;
-                    break;
+            /* Hold on Standby opens Standalone HUD; once active, swipes cycle NAV <-> DASH <-> OPTIONS without bouncing back to Standby. */
+            if (s_active_screen == HUD_SCREEN_STANDBY) {
+                set_screen_locked(HUD_SCREEN_NAV);
+            } else {
+                int cur = (int)s_active_screen;
+                int next = (cur + delta) % 3;
+                if (next < 0) {
+                    next += 3;
                 }
+                set_screen_locked((hud_screen_t)next);
             }
-            int next = (idx + delta) % 4;
-            if (next < 0) {
-                next += 4;
-            }
-            set_screen_locked(k_offline_seq[next]);
         } else {
-            /* Non-GPS board offline: STANDBY <-> OPTIONS only (no empty HUD/Dash screens) */
-            set_screen_locked((s_active_screen == HUD_SCREEN_STANDBY)
-                                  ? HUD_SCREEN_OPTIONS
-                                  : HUD_SCREEN_STANDBY);
+            /* Non-GPS board offline: Standby hold opens Options */
+            if (s_active_screen == HUD_SCREEN_STANDBY) {
+                set_screen_locked(HUD_SCREEN_OPTIONS);
+            }
         }
     } else {
         int cur = (s_active_screen == HUD_SCREEN_STANDBY) ? 0 : (int)s_active_screen;

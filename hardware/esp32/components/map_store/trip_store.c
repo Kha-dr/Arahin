@@ -59,7 +59,7 @@ static StaticSemaphore_t s_mutex_buf;
 static SemaphoreHandle_t s_mutex = NULL;
 
 static bool s_initialized = false;
-static bool s_enabled = true;
+static bool s_enabled = false;
 static bool s_recording = false;
 static trip_rec_state_t s_rec_state = TRIP_REC_IDLE;
 
@@ -441,7 +441,7 @@ esp_err_t trip_store_init(void)
 
     xSemaphoreTake(s_mutex, portMAX_DELAY);
 
-    s_enabled = true;
+    s_enabled = false;
     nvs_handle_t nvs = 0;
     if (nvs_open(TRIP_NVS_NAMESPACE, NVS_READONLY, &nvs) == ESP_OK) {
         uint8_t val = 1U;

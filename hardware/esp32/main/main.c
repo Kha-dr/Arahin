@@ -79,7 +79,7 @@ static int32_t s_prev_gps_lat_e7 = 0;
 static int32_t s_prev_gps_lng_e7 = 0;
 static bool s_has_prev_gps = false;
 static int64_t s_prev_gps_us = 0;
-static bool s_auto_reroute = true;
+static bool s_auto_reroute = false;
 static uint8_t s_off_route_streak = 0U;
 static bool s_off_route_active = false;
 static uint16_t s_last_rejoin_idx = 0U;
@@ -87,24 +87,46 @@ static int32_t s_last_rejoin_lat = 0;
 static int32_t s_last_rejoin_lng = 0;
 static bool s_last_is_before_start = false;
 static uint32_t s_last_off_route_dist_m = 0U;
+#define LONG_SLEEP_TO_STANDBY_MS (120000U)
+
 static bool s_phone_rec_active = false;
+static TickType_t s_sleep_enter_tick = 0;
+
+static void sync_hold_armed(void)
+{
+    if (s_display_sleeping) {
+        input_hal_set_hold_reroute_armed(false);
+        return;
+    }
+    hud_screen_t scr = hud_ui_get_screen();
+    bool arm_standby_open = (scr == HUD_SCREEN_STANDBY);
+    bool arm_off_route = (s_off_route_active && !s_auto_reroute && scr == HUD_SCREEN_NAV);
+    input_hal_set_hold_reroute_armed(arm_standby_open || arm_off_route);
+}
 
 static void note_activity(void)
 {
-    s_last_activity_tick = xTaskGetTickCount();
+    TickType_t now = xTaskGetTickCount();
+    s_last_activity_tick = now;
     if (s_display_sleeping) {
+        uint32_t sleep_ms = (uint32_t)((now - s_sleep_enter_tick) * portTICK_PERIOD_MS);
         s_display_sleeping = false;
         s_is_dimmed = false;
         hud_ui_set_dimmed(false);
         input_hal_set_instant_tap(false);
         imu_hal_set_sleep_mode(false);
         gps_hal_set_sleep_mode(false);
+        if (sleep_ms >= LONG_SLEEP_TO_STANDBY_MS && !ble_arahin_is_connected()) {
+            hud_ui_set_screen(HUD_SCREEN_STANDBY);
+        }
         hud_ui_play_wake_anim();
         display_hal_wake(s_brightness_pct);
         s_app_state = (ble_arahin_is_connected() && s_ble_session_ready)
             ? APP_STATE_NAV_ACTIVE
             : APP_STATE_STANDBY;
-        ESP_LOGI(TAG, "Display woke on activity (state=%d)", (int)s_app_state);
+        sync_hold_armed();
+        ESP_LOGI(TAG, "Display woke on activity (sleep=%lums, state=%d)",
+                 (unsigned long)sleep_ms, (int)s_app_state);
     } else if (s_is_dimmed) {
         s_is_dimmed = false;
         hud_ui_set_dimmed(false);
@@ -119,10 +141,12 @@ static void enter_display_sleep(const char *reason)
     }
     ESP_LOGI(TAG, "Entering display sleep (%s)", reason ? reason : "idle");
     trip_store_flush_and_close();
+    s_sleep_enter_tick = xTaskGetTickCount();
     s_app_state = APP_STATE_LIGHT_SLEEP;
     s_display_sleeping = true;
     s_is_dimmed = false;
     hud_ui_set_dimmed(false);
+    input_hal_set_hold_reroute_armed(false);
     /* Instant single-tap wake while screen is off; keep USB-JTAG, I2C touch & BLE alive */
     input_hal_set_instant_tap(true);
     imu_hal_set_sleep_mode(true);
@@ -152,8 +176,7 @@ static void sync_input_mode_for_screen(void)
         sync_explore_zoom_norm();
     }
     input_hal_set_explore_mode(explore);
-    input_hal_set_hold_reroute_armed(s_off_route_active && !s_auto_reroute &&
-                                     hud_ui_get_screen() == HUD_SCREEN_NAV);
+    sync_hold_armed();
 }
 
 static uint8_t next_brightness_step(uint8_t curr)
@@ -694,7 +717,7 @@ static void handle_standby_input(const arahin_input_event_t *evt)
     switch (evt->signal) {
     case ARAHIN_SIGNAL_SWITCH_DASHBOARD:
     case ARAHIN_SIGNAL_PREV_SCREEN:
-        action_switch_screen(evt);
+        /* Opening offline/standalone from Standby uses hold-to-activate bezel ring instead of swipe. */
         break;
     case ARAHIN_SIGNAL_CYCLE_THEME:
         action_cycle_theme(evt->param1, evt->param2);
@@ -770,7 +793,18 @@ static void handle_input_event(const arahin_input_event_t *evt)
             break;
         }
         note_activity();
-        if (evt->param2 == 1U) {
+        if (hud_ui_get_screen() == HUD_SCREEN_STANDBY) {
+            if (evt->param2 == 1U) {
+                hud_ui_edge_set_progress(evt->param1, HUD_EDGE_COLOR_GREEN);
+            } else if (evt->param2 == 0U) {
+                hud_ui_edge_set_progress(0U, HUD_EDGE_COLOR_GREEN);
+            } else if (evt->param2 == 2U) {
+                hud_ui_edge_set_progress(0U, HUD_EDGE_COLOR_GREEN);
+                hud_ui_edge_flash(HUD_EDGE_COLOR_GREEN);
+                hud_ui_next_screen(1);
+                sync_hold_armed();
+            }
+        } else if (evt->param2 == 1U) {
             hud_ui_edge_set_progress(evt->param1, HUD_EDGE_COLOR_AMBER);
         } else if (evt->param2 == 0U) {
             hud_ui_edge_set_progress(0U, HUD_EDGE_COLOR_AMBER);
@@ -1189,6 +1223,7 @@ void app_main(void)
             }
             input_hal_set_explore_mode(explore_now);
         }
+        sync_hold_armed();
 
         TickType_t now = xTaskGetTickCount();
         bool connected = ble_arahin_is_connected();

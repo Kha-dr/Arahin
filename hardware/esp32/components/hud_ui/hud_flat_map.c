@@ -19,6 +19,30 @@
 #define AKT_E7_TO_METERS     1.1132e-2f
 #define AKT_MAX_POLY_PTS     64U
 #define AKT_CLIP_MARGIN_PX   8
+#if BOARD_DISP_COLOR_MODE != BOARD_COLOR_MONO_1BIT
+#define AKT_MAX_LAND_TRIS    512U
+#define AKT_MAX_LAND_RAILS   256U
+typedef struct {
+    int16_t x0, y0, x1, y1, x2, y2;
+    int16_t min_y, max_y;
+    uint8_t kind; /* AKT_LAND_KIND_WATER or AKT_LAND_KIND_PARK */
+} flat_land_tri_t;
+
+typedef struct {
+    int16_t x0, y0, x1, y1;
+    int16_t min_y, max_y;
+} flat_land_rail_t;
+
+#if defined(CONFIG_SPIRAM) && CONFIG_SPIRAM
+static flat_land_tri_t *s_land_tris = NULL;
+static flat_land_rail_t *s_land_rails = NULL;
+#else
+static flat_land_tri_t s_land_tris[AKT_MAX_LAND_TRIS];
+static flat_land_rail_t s_land_rails[AKT_MAX_LAND_RAILS];
+#endif
+static uint32_t s_land_tri_count = 0U;
+static uint32_t s_land_rail_count = 0U;
+#endif
 
 typedef struct {
     bool     has_pose;
@@ -37,7 +61,7 @@ static flat_map_state_t s_fm = {
     .lng_e7 = 0,
     .heading_deg = 0U,
     .scale_px_per_100m = 120U,
-    .flat_map_enabled = false,
+    .flat_map_enabled = true,
     .last_any_tile_cached = false,
     .last_store_gen = 0U,
 };
@@ -45,10 +69,12 @@ static flat_map_state_t s_fm = {
 /* Single shared 4KB tile buffer: zero stack overflow, zero heap alloc */
 static uint8_t s_draw_tile_buf[AKT_MAX_TILE_BYTES];
 
+#define MAP_SEG_FLAG_CONT    0x80U
+
 typedef struct {
     int16_t x0, y0, x1, y1;
     int16_t min_y, max_y;
-    uint8_t tier;   /* 0, 1, 2 */
+    uint8_t tier;   /* bits 0..1: tier 0..2, bit 7: MAP_SEG_FLAG_CONT */
     uint8_t elev;   /* ROAD_ELEV_TUNNEL=0, GROUND=1, BRIDGE=2, UPPER=3 */
     uint8_t width;
     lv_opa_t opa;
@@ -81,6 +107,8 @@ static uint32_t s_bucket_start[12];
 static uint32_t s_bucket_end[12];
 static uint32_t s_elev_start[4];
 static uint32_t s_elev_end[4];
+static int16_t s_elev_min_y[4];
+static int16_t s_elev_max_y[4];
 static bool s_has_elev[4] = { false, false, false, false };
 static bool s_cache_valid = false;
 static flat_map_cache_key_t s_cache_key;
@@ -179,6 +207,221 @@ static inline void project_vertex(const flat_map_proj_t *p,
     *out_sy = (int32_t)(sy >= 0.0f ? (sy + 0.5f) : (sy - 0.5f));
 }
 
+static void skip_akt_tier(const uint8_t *buf, size_t tile_len, size_t *cursor,
+                          uint16_t poly_count, bool has_elev, bool has_lanes, bool coord_u16)
+{
+    const size_t pt_bytes = coord_u16 ? 4U : 2U;
+    for (uint16_t i = 0U; i < poly_count; i++) {
+        if (*cursor >= tile_len) return;
+        uint8_t raw = buf[(*cursor)++];
+        uint8_t pt_count = has_elev ? (uint8_t)(raw & 0x3FU) : raw;
+        if (has_lanes) {
+            if (*cursor >= tile_len) return;
+            (*cursor)++;
+        }
+        size_t need = (size_t)pt_count * pt_bytes;
+        if ((*cursor + need) > tile_len) return;
+        *cursor += need;
+    }
+}
+
+#if BOARD_DISP_COLOR_MODE != BOARD_COLOR_MONO_1BIT
+static void ensure_land_buffers(void)
+{
+#if defined(CONFIG_SPIRAM) && CONFIG_SPIRAM
+    if (s_land_tris == NULL) {
+        s_land_tris = (flat_land_tri_t *)heap_caps_malloc(
+            sizeof(flat_land_tri_t) * AKT_MAX_LAND_TRIS, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    }
+    if (s_land_rails == NULL) {
+        s_land_rails = (flat_land_rail_t *)heap_caps_malloc(
+            sizeof(flat_land_rail_t) * AKT_MAX_LAND_RAILS, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    }
+#endif
+}
+
+static void append_akt_land(const uint8_t *buf, size_t tile_len, size_t *cursor,
+                            int32_t tx, int32_t ty, const flat_map_proj_t *proj)
+{
+    ensure_land_buffers();
+#if defined(CONFIG_SPIRAM) && CONFIG_SPIRAM
+    if (s_land_tris == NULL || s_land_rails == NULL) return;
+#endif
+    if ((*cursor + 2U) > tile_len) return;
+    uint16_t land_count = (uint16_t)(buf[*cursor] | ((uint16_t)buf[*cursor + 1U] << 8U));
+    *cursor += 2U;
+
+    const int32_t horizon_y = proj->horizon_y;
+    int32_t px_arr[AKT_MAX_POLY_PTS];
+    int32_t py_arr[AKT_MAX_POLY_PTS];
+
+    for (uint16_t i = 0U; i < land_count; i++) {
+        if (*cursor >= tile_len) return;
+        uint8_t meta = buf[(*cursor)++];
+        uint8_t pt_count = (uint8_t)(meta & 0x3FU);
+        uint8_t kind = (uint8_t)((meta >> 6U) & 0x03U);
+        if (pt_count < 2U || pt_count > AKT_MAX_POLY_PTS) return;
+        size_t need = (size_t)pt_count * 4U;
+        if ((*cursor + need) > tile_len) return;
+
+        bool any_visible = false;
+        for (uint8_t p = 0U; p < pt_count; p++) {
+            uint16_t qx = (uint16_t)(buf[*cursor] | ((uint16_t)buf[*cursor + 1U] << 8U));
+            uint16_t qy = (uint16_t)(buf[*cursor + 2U] | ((uint16_t)buf[*cursor + 3U] << 8U));
+            *cursor += 4U;
+            float dy_dummy = 0.0f;
+            project_vertex(proj, tx, ty, qx, qy, &px_arr[p], &py_arr[p], &dy_dummy);
+            if (proj->is_3d && py_arr[p] < horizon_y) {
+                py_arr[p] = horizon_y;
+            }
+            if (px_arr[p] >= -AKT_CLIP_MARGIN_PX && px_arr[p] <= (proj->disp_w + AKT_CLIP_MARGIN_PX) &&
+                py_arr[p] >= -AKT_CLIP_MARGIN_PX && py_arr[p] <= (proj->disp_h + AKT_CLIP_MARGIN_PX)) {
+                any_visible = true;
+            }
+        }
+        if (!any_visible) continue;
+
+        if (kind == AKT_LAND_KIND_RAIL) {
+            for (uint8_t p = 1U; p < pt_count; p++) {
+                if (s_land_rail_count >= AKT_MAX_LAND_RAILS) break;
+                int32_t y0 = py_arr[p - 1U];
+                int32_t y1 = py_arr[p];
+                if (proj->is_3d && y0 <= horizon_y && y1 <= horizon_y) continue;
+                int16_t lo = (int16_t)((y0 < y1) ? y0 : y1);
+                int16_t hi = (int16_t)((y0 > y1) ? y0 : y1);
+                flat_land_rail_t *r = &s_land_rails[s_land_rail_count++];
+                r->x0 = clamp_seg_i16(px_arr[p - 1U]);
+                r->y0 = clamp_seg_i16(y0);
+                r->x1 = clamp_seg_i16(px_arr[p]);
+                r->y1 = clamp_seg_i16(y1);
+                r->min_y = (int16_t)(lo - 2);
+                r->max_y = (int16_t)(hi + 2);
+            }
+        } else if (pt_count >= 3U) {
+            /* Fast O(n) convexity test: convex polygons fan directly, concave use zero-heap ear-clipping */
+            int64_t area2 = 0;
+            bool is_convex = true;
+            int8_t turn_sign = 0;
+            for (uint8_t p = 0U; p < pt_count; p++) {
+                uint8_t q = (uint8_t)((p + 1U) % pt_count);
+                uint8_t r = (uint8_t)((p + 2U) % pt_count);
+                area2 += ((int64_t)px_arr[p] * (int64_t)py_arr[q]) -
+                         ((int64_t)px_arr[q] * (int64_t)py_arr[p]);
+                if (is_convex) {
+                    int64_t c = ((int64_t)(px_arr[q] - px_arr[p]) * (int64_t)(py_arr[r] - py_arr[q])) -
+                                ((int64_t)(py_arr[q] - py_arr[p]) * (int64_t)(px_arr[r] - px_arr[q]));
+                    if (c != 0) {
+                        int8_t s = (c > 0) ? 1 : -1;
+                        if (turn_sign == 0) {
+                            turn_sign = s;
+                        } else if (s != turn_sign) {
+                            is_convex = false;
+                        }
+                    }
+                }
+            }
+            if (area2 < 8 && area2 > -8) continue;
+
+            if (is_convex) {
+                int16_t x0 = clamp_seg_i16(px_arr[0]);
+                int16_t y0 = clamp_seg_i16(py_arr[0]);
+                for (uint8_t p = 1U; p < (uint8_t)(pt_count - 1U); p++) {
+                    if (s_land_tri_count >= AKT_MAX_LAND_TRIS) break;
+                    int16_t x1 = clamp_seg_i16(px_arr[p]);
+                    int16_t y1 = clamp_seg_i16(py_arr[p]);
+                    int16_t x2 = clamp_seg_i16(px_arr[p + 1U]);
+                    int16_t y2 = clamp_seg_i16(py_arr[p + 1U]);
+                    int16_t lo = y0;
+                    if (y1 < lo) lo = y1;
+                    if (y2 < lo) lo = y2;
+                    int16_t hi = y0;
+                    if (y1 > hi) hi = y1;
+                    if (y2 > hi) hi = y2;
+                    if (proj->is_3d && hi <= horizon_y) continue;
+                    int32_t cross = ((int32_t)(x1 - x0) * (int32_t)(y2 - y0)) -
+                                    ((int32_t)(y1 - y0) * (int32_t)(x2 - x0));
+                    if (cross > -8 && cross < 8) continue;
+                    flat_land_tri_t *tri = &s_land_tris[s_land_tri_count++];
+                    tri->x0 = x0; tri->y0 = y0;
+                    tri->x1 = x1; tri->y1 = y1;
+                    tri->x2 = x2; tri->y2 = y2;
+                    tri->min_y = lo;
+                    tri->max_y = hi;
+                    tri->kind = kind;
+                }
+                continue;
+            }
+
+            bool ccw = (area2 > 0);
+
+            uint8_t rem[AKT_MAX_POLY_PTS];
+            uint8_t rem_n = pt_count;
+            for (uint8_t p = 0U; p < pt_count; p++) {
+                rem[p] = p;
+            }
+
+            uint16_t guard = (uint16_t)pt_count * 2U;
+            while (rem_n >= 3U && guard-- > 0U && s_land_tri_count < AKT_MAX_LAND_TRIS) {
+                bool clipped_ear = false;
+                for (uint8_t r = 0U; r < rem_n; r++) {
+                    uint8_t i0 = rem[(r + rem_n - 1U) % rem_n];
+                    uint8_t i1 = rem[r];
+                    uint8_t i2 = rem[(r + 1U) % rem_n];
+                    int32_t ax = px_arr[i0], ay = py_arr[i0];
+                    int32_t bx = px_arr[i1], by = py_arr[i1];
+                    int32_t cx = px_arr[i2], cy = py_arr[i2];
+                    int64_t cross = ((int64_t)(bx - ax) * (int64_t)(cy - ay)) -
+                                    ((int64_t)(by - ay) * (int64_t)(cx - ax));
+                    if (ccw ? (cross <= 0) : (cross >= 0)) continue;
+
+                    bool has_inside = false;
+                    for (uint8_t k = 0U; k < rem_n; k++) {
+                        uint8_t ik = rem[k];
+                        if (ik == i0 || ik == i1 || ik == i2) continue;
+                        int32_t px = px_arr[ik], py = py_arr[ik];
+                        int64_t c1 = ((int64_t)(bx - ax) * (int64_t)(py - ay)) - ((int64_t)(by - ay) * (int64_t)(px - ax));
+                        int64_t c2 = ((int64_t)(cx - bx) * (int64_t)(py - by)) - ((int64_t)(cy - by) * (int64_t)(px - bx));
+                        int64_t c3 = ((int64_t)(ax - cx) * (int64_t)(py - cy)) - ((int64_t)(ay - cy) * (int64_t)(px - cx));
+                        if (ccw ? (c1 >= 0 && c2 >= 0 && c3 >= 0) : (c1 <= 0 && c2 <= 0 && c3 <= 0)) {
+                            has_inside = true;
+                            break;
+                        }
+                    }
+                    if (has_inside) continue;
+
+                    int16_t x0 = clamp_seg_i16(ax), y0 = clamp_seg_i16(ay);
+                    int16_t x1 = clamp_seg_i16(bx), y1 = clamp_seg_i16(by);
+                    int16_t x2 = clamp_seg_i16(cx), y2 = clamp_seg_i16(cy);
+                    int16_t lo = y0;
+                    if (y1 < lo) lo = y1;
+                    if (y2 < lo) lo = y2;
+                    int16_t hi = y0;
+                    if (y1 > hi) hi = y1;
+                    if (y2 > hi) hi = y2;
+                    if (!(proj->is_3d && hi <= horizon_y) && (cross > 8 || cross < -8)) {
+                        flat_land_tri_t *tri = &s_land_tris[s_land_tri_count++];
+                        tri->x0 = x0; tri->y0 = y0;
+                        tri->x1 = x1; tri->y1 = y1;
+                        tri->x2 = x2; tri->y2 = y2;
+                        tri->min_y = lo;
+                        tri->max_y = hi;
+                        tri->kind = kind;
+                    }
+
+                    for (uint8_t k = r; k < (uint8_t)(rem_n - 1U); k++) {
+                        rem[k] = rem[k + 1U];
+                    }
+                    rem_n--;
+                    clipped_ear = true;
+                    break;
+                }
+                if (!clipped_ear) break;
+            }
+        }
+    }
+}
+#endif
+
 static bool append_akt_tier_segs(const uint8_t *buf, size_t tile_len,
                                  size_t *cursor, uint16_t poly_count,
                                  int32_t tx, int32_t ty,
@@ -253,6 +496,7 @@ static bool append_akt_tier_segs(const uint8_t *buf, size_t tile_len,
         }
         project_vertex(proj, tx, ty, qx0, qy0, &x0, &y0, &dy0);
 
+        bool prev_emitted = false;
         for (uint8_t p = 1U; p < pt_count; p++) {
             int32_t x1 = 0;
             int32_t y1 = 0;
@@ -338,14 +582,17 @@ static bool append_akt_tier_segs(const uint8_t *buf, size_t tile_len,
                 seg->y1 = sy1;
                 seg->min_y = (int16_t)(y_lo - (int16_t)seg_width - 1);
                 seg->max_y = (int16_t)(y_hi + (int16_t)seg_width + 1);
-                seg->tier = tier;
+                seg->tier = (uint8_t)(tier | (prev_emitted ? MAP_SEG_FLAG_CONT : 0U));
                 seg->elev = elev;
                 seg->width = (uint8_t)seg_width;
                 seg->opa = seg_opa;
+                prev_emitted = true;
 
                 if (*seg_count >= (uint32_t)BOARD_MAP_MAX_SEGMENTS) {
                     return false;
                 }
+            } else {
+                prev_emitted = false;
             }
 
             x0 = x1;
@@ -532,6 +779,10 @@ void hud_flat_map_prepare_at(int32_t disp_w, int32_t disp_h,
 
         bool any_cached = false;
         uint32_t seg_count = 0U;
+#if BOARD_DISP_COLOR_MODE != BOARD_COLOR_MONO_1BIT
+        s_land_tri_count = 0U;
+        s_land_rail_count = 0U;
+#endif
         s_has_elev[0] = false;
         s_has_elev[1] = false;
         s_has_elev[2] = false;
@@ -582,17 +833,35 @@ void hud_flat_map_prepare_at(int32_t disp_w, int32_t disp_h,
                                                hdr.tier2_count, tx, ty, &proj,
                                                2U, w_tier2, LV_OPA_COVER, &seg_count, true,
                                                has_elev, has_lanes, coord_u16);
+                } else if (hdr.tier2_count > 0U) {
+                    skip_akt_tier(s_draw_tile_buf, tile_len, &cursor,
+                                  hdr.tier2_count, has_elev, has_lanes, coord_u16);
                 }
+#if BOARD_DISP_COLOR_MODE != BOARD_COLOR_MONO_1BIT
+                if ((hdr.flags & AKT_FLAG_HAS_LAND) != 0U) {
+                    append_akt_land(s_draw_tile_buf, tile_len, &cursor, tx, ty, &proj);
+                }
+#endif
             }
         }
 
         uint32_t counts[12] = { 0 };
+        for (uint32_t e = 0U; e < 4U; e++) {
+            s_elev_min_y[e] = 32767;
+            s_elev_max_y[e] = -32768;
+        }
         for (uint32_t i = 0U; i < seg_count; i++) {
             uint8_t e = s_map_segs[i].elev;
-            uint8_t t = s_map_segs[i].tier;
+            uint8_t t = (uint8_t)(s_map_segs[i].tier & 0x03U);
             if (e < 4U && t < 3U) {
                 uint32_t b = ((uint32_t)e * 3U) + (2U - (uint32_t)t);
                 counts[b]++;
+                if (s_map_segs[i].min_y < s_elev_min_y[e]) {
+                    s_elev_min_y[e] = s_map_segs[i].min_y;
+                }
+                if (s_map_segs[i].max_y > s_elev_max_y[e]) {
+                    s_elev_max_y[e] = s_map_segs[i].max_y;
+                }
             }
         }
 
@@ -607,7 +876,7 @@ void hud_flat_map_prepare_at(int32_t disp_w, int32_t disp_h,
 
         for (uint32_t i = 0U; i < seg_count; i++) {
             uint8_t e = s_map_segs[i].elev;
-            uint8_t t = s_map_segs[i].tier;
+            uint8_t t = (uint8_t)(s_map_segs[i].tier & 0x03U);
             if (e < 4U && t < 3U) {
                 uint32_t b = ((uint32_t)e * 3U) + (2U - (uint32_t)t);
                 s_sorted_idx[cursor[b]++] = (uint16_t)i;
@@ -633,6 +902,77 @@ bool hud_flat_map_has_elev(uint8_t elev)
     return s_cache_valid && (elev < 4U) && s_has_elev[elev];
 }
 
+bool hud_flat_map_has_elev_in_band(uint8_t elev, int32_t clip_y1, int32_t clip_y2)
+{
+    if (!s_cache_valid || elev >= 4U || !s_has_elev[elev]) {
+        return false;
+    }
+    int32_t pad = (elev == ROAD_ELEV_BRIDGE || elev == ROAD_ELEV_UPPER) ? 2 : 0;
+    return ((int32_t)s_elev_max_y[elev] + pad) >= clip_y1 &&
+           ((int32_t)s_elev_min_y[elev] - pad) <= clip_y2;
+}
+
+void hud_flat_map_draw_land(lv_layer_t *layer)
+{
+#if BOARD_DISP_COLOR_MODE == BOARD_COLOR_MONO_1BIT
+    (void)layer;
+    return;
+#else
+    if (layer == NULL || !s_cache_valid || (s_land_tri_count == 0U && s_land_rail_count == 0U)) {
+        return;
+    }
+#if defined(CONFIG_SPIRAM) && CONFIG_SPIRAM
+    if (s_land_tris == NULL || s_land_rails == NULL) {
+        return;
+    }
+#endif
+    const int32_t clip_y1 = layer->_clip_area.y1;
+    const int32_t clip_y2 = layer->_clip_area.y2;
+
+    if (s_land_tri_count > 0U) {
+        lv_draw_triangle_dsc_t tdsc;
+        lv_draw_triangle_dsc_init(&tdsc);
+        tdsc.bg_opa = LV_OPA_COVER;
+        const lv_color_t water_col = lv_color_hex(0x0D1F2DU);
+        const lv_color_t park_col = lv_color_hex(0x0F1D14U);
+        for (uint8_t pass = 0U; pass < 2U; pass++) {
+            tdsc.bg_color = (pass == 0U) ? water_col : park_col;
+            for (uint32_t i = 0U; i < s_land_tri_count; i++) {
+                const flat_land_tri_t *tri = &s_land_tris[i];
+                if (tri->kind != pass) continue;
+                if ((int32_t)tri->max_y < clip_y1 || (int32_t)tri->min_y > clip_y2) continue;
+                tdsc.p[0].x = (lv_value_precise_t)tri->x0;
+                tdsc.p[0].y = (lv_value_precise_t)tri->y0;
+                tdsc.p[1].x = (lv_value_precise_t)tri->x1;
+                tdsc.p[1].y = (lv_value_precise_t)tri->y1;
+                tdsc.p[2].x = (lv_value_precise_t)tri->x2;
+                tdsc.p[2].y = (lv_value_precise_t)tri->y2;
+                lv_draw_triangle(layer, &tdsc);
+            }
+        }
+    }
+
+    if (s_land_rail_count > 0U) {
+        lv_draw_line_dsc_t ldsc;
+        lv_draw_line_dsc_init(&ldsc);
+        ldsc.color = lv_color_hex(0x262B33U);
+        ldsc.width = 2;
+        ldsc.opa = LV_OPA_COVER;
+        ldsc.dash_width = 5;
+        ldsc.dash_gap = 5;
+        for (uint32_t i = 0U; i < s_land_rail_count; i++) {
+            const flat_land_rail_t *r = &s_land_rails[i];
+            if ((int32_t)r->max_y < clip_y1 || (int32_t)r->min_y > clip_y2) continue;
+            ldsc.p1.x = (lv_value_precise_t)r->x0;
+            ldsc.p1.y = (lv_value_precise_t)r->y0;
+            ldsc.p2.x = (lv_value_precise_t)r->x1;
+            ldsc.p2.y = (lv_value_precise_t)r->y1;
+            lv_draw_line(layer, &ldsc);
+        }
+    }
+#endif
+}
+
 void hud_flat_map_draw_elev(lv_layer_t *layer, uint8_t elev,
                             lv_color_t tier0_col, lv_color_t tier1_col, lv_color_t tier2_col)
 {
@@ -647,38 +987,14 @@ void hud_flat_map_draw_elev(lv_layer_t *layer, uint8_t elev,
 
     const int32_t clip_y1 = layer->_clip_area.y1;
     const int32_t clip_y2 = layer->_clip_area.y2;
+    if (!hud_flat_map_has_elev_in_band(elev, clip_y1, clip_y2)) {
+        return;
+    }
     const lv_color_t tier_cols[3] = { tier0_col, tier1_col, tier2_col };
 
     lv_draw_line_dsc_t dsc;
     lv_draw_line_dsc_init(&dsc);
-
-    if (elev == ROAD_ELEV_BRIDGE || elev == ROAD_ELEV_UPPER) {
-        int32_t casing_pad = (HUD_W >= 360) ? 4 : 2;
-        uint32_t start = s_elev_start[elev];
-        uint32_t end = s_elev_end[elev];
-        dsc.color = lv_color_hex(0x000000U);
-#if BOARD_DISP_COLOR_MODE != BOARD_COLOR_MONO_1BIT
-        dsc.round_start = 1;
-        dsc.round_end = 1;
-#else
-        dsc.round_start = 0;
-        dsc.round_end = 0;
-#endif
-        for (uint32_t idx = start; idx < end; idx++) {
-            const flat_map_seg_t *seg = &s_map_segs[s_sorted_idx[idx]];
-            if (((int32_t)seg->max_y + casing_pad) < clip_y1 ||
-                ((int32_t)seg->min_y - casing_pad) > clip_y2) {
-                continue;
-            }
-            dsc.width = (int32_t)seg->width + casing_pad;
-            dsc.opa = seg->opa;
-            dsc.p1.x = (lv_value_precise_t)seg->x0;
-            dsc.p1.y = (lv_value_precise_t)seg->y0;
-            dsc.p2.x = (lv_value_precise_t)seg->x1;
-            dsc.p2.y = (lv_value_precise_t)seg->y1;
-            lv_draw_line(layer, &dsc);
-        }
-    }
+    const bool is_elevated = (elev == ROAD_ELEV_BRIDGE || elev == ROAD_ELEV_UPPER);
 
     for (int t = 2; t >= 0; t--) {
         uint32_t b = ((uint32_t)elev * 3U) + (uint32_t)(2 - t);
@@ -688,19 +1004,29 @@ void hud_flat_map_draw_elev(lv_layer_t *layer, uint8_t elev,
             continue;
         }
 #if BOARD_DISP_COLOR_MODE != BOARD_COLOR_MONO_1BIT
-        dsc.round_start = 1;
-        dsc.round_end = 1;
+        dsc.color = is_elevated ? lv_color_lighten(tier_cols[t], 24) : tier_cols[t];
 #else
-        dsc.round_start = 0;
-        dsc.round_end = 0;
-#endif
         dsc.color = tier_cols[t];
+#endif
         for (uint32_t idx = start; idx < end; idx++) {
             const flat_map_seg_t *seg = &s_map_segs[s_sorted_idx[idx]];
             if ((int32_t)seg->max_y < clip_y1 || (int32_t)seg->min_y > clip_y2) {
                 continue;
             }
-            dsc.width = (int32_t)seg->width;
+            int32_t w = (int32_t)seg->width;
+#if BOARD_DISP_COLOR_MODE != BOARD_COLOR_MONO_1BIT
+            if (t == 0 && w > 6) {
+                dsc.round_start = ((seg->tier & MAP_SEG_FLAG_CONT) != 0U) ? 0 : 1;
+                dsc.round_end = 1;
+            } else {
+                dsc.round_start = 0;
+                dsc.round_end = 0;
+            }
+#else
+            dsc.round_start = 0;
+            dsc.round_end = 0;
+#endif
+            dsc.width = w;
             dsc.opa = (elev == ROAD_ELEV_TUNNEL)
                 ? (lv_opa_t)(((uint32_t)seg->opa * 145U) / 255U)
                 : seg->opa;
@@ -726,6 +1052,7 @@ void hud_flat_map_draw_at(lv_layer_t *layer, int32_t disp_w, int32_t disp_h,
     hud_flat_map_prepare_at(disp_w, disp_h, rider_y_px, cam_lat_e7, cam_lng_e7,
                             cam_heading_deg, scale_px_per_100m,
                             is_3d, tilt_deg, horizon_y, route_width_px);
+    hud_flat_map_draw_land(layer);
     for (uint8_t elev = 0U; elev < 4U; elev++) {
         hud_flat_map_draw_elev(layer, elev, tier0_col, tier1_col, tier2_col);
     }

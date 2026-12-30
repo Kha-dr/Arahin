@@ -31,11 +31,11 @@ static const char *TAG = "input_touch";
 #define TOUCH_RELEASE_DEBOUNCE_US  35000LL
 #define TOUCH_ACTION_COOLDOWN_US   140000LL
 #define TOUCH_LONG_PRESS_US        700000LL
-#define TOUCH_HOLD_REROUTE_START_US 220000LL
-#define TOUCH_HOLD_REROUTE_FULL_US  1000000LL
-#define TOUCH_HOLD_REROUTE_SPAN_MS  780LL
+#define TOUCH_HOLD_REROUTE_START_US 180000LL
+#define TOUCH_HOLD_REROUTE_FULL_US  850000LL
+#define TOUCH_HOLD_REROUTE_SPAN_MS  670LL
 #define TOUCH_HOLD_REROUTE_STEP_US  33000LL
-#define TOUCH_HOLD_REROUTE_DRAG_PX  16
+#define TOUCH_HOLD_REROUTE_DRAG_PX  (((BOARD_DISPLAY_WIDTH / 14) > 20) ? (BOARD_DISPLAY_WIDTH / 14) : 20)
 #define TOUCH_SWIPE_THRESH_PX      (((BOARD_DISPLAY_HEIGHT / 10) > 24) ? (BOARD_DISPLAY_HEIGHT / 10) : 24)
 #define TOUCH_DRAG_STEP_PX         (((BOARD_DISPLAY_HEIGHT / 40) > 6) ? (BOARD_DISPLAY_HEIGHT / 40) : 6)
 #define TOUCH_DRAG_MIN_INTERVAL_US 75000LL
@@ -358,7 +358,7 @@ static void touch_task(void *arg)
                                 tap_pending = false;
                                 last_hold_emit_us = now_us;
                                 int64_t elapsed_ms = elapsed_us / 1000LL;
-                                uint16_t permille = (uint16_t)(((elapsed_ms - 220LL) * 1000LL) /
+                                uint16_t permille = (uint16_t)(((elapsed_ms - 180LL) * 1000LL) /
                                                                TOUCH_HOLD_REROUTE_SPAN_MS);
                                 if (permille > 1000U) {
                                     permille = 1000U;
@@ -390,9 +390,6 @@ static void touch_task(void *arg)
                             long_press_handled = true;
                             tap_pending = false;
                             cooldown_until_us = now_us + TOUCH_ACTION_COOLDOWN_US;
-                            ESP_LOGD(TAG, "Touch gesture: LONG_PRESS -> CYCLE_THEME (%u, %u)",
-                                     (unsigned)last_x, (unsigned)last_y);
-                            input_hal_emit(INPUT_EVT_SIGNAL, ARAHIN_SIGNAL_CYCLE_THEME, last_x, last_y);
                         } else if (axis == TOUCH_AXIS_VERT) {
                             int32_t drag_dy = (int32_t)y - (int32_t)drag_anchor_y;
                             if ((now_us - last_drag_emit_us) >= TOUCH_DRAG_MIN_INTERVAL_US) {
@@ -458,9 +455,6 @@ static void touch_task(void *arg)
                     if (dur_us >= TOUCH_LONG_PRESS_US) {
                         tap_pending = false;
                         cooldown_until_us = now_us + TOUCH_ACTION_COOLDOWN_US;
-                        ESP_LOGD(TAG, "Touch gesture: LONG_PRESS -> CYCLE_THEME (%u, %u)",
-                                 (unsigned)last_x, (unsigned)last_y);
-                        input_hal_emit(INPUT_EVT_SIGNAL, ARAHIN_SIGNAL_CYCLE_THEME, last_x, last_y);
                     } else if (s_instant_tap) {
                         tap_pending = false;
                         cooldown_until_us = now_us + TOUCH_ACTION_COOLDOWN_US;
