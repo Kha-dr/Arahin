@@ -1027,6 +1027,7 @@
     let anyTileCached = false;
     let basemapElevMask = 0;
     let drawBasemapElev: (elev: RoadElevation) => void = () => {};
+    let drawLandLayer: () => void = () => {};
 
     if (isFlatMap && !isCompassView) {
       const activeScaleFactor =
@@ -1475,6 +1476,75 @@
             }
             ctx.restore();
           };
+
+          drawLandLayer = () => {
+            const isMonoTheme = activeThemeKey === 'monochrome';
+            const waterColor = isMonoTheme ? 'rgb(20, 20, 20)' : '#0D1F2D';
+            const parkColor = isMonoTheme ? 'rgb(14, 14, 14)' : '#0F1D14';
+            const railColor = isMonoTheme ? 'rgb(52, 52, 52)' : '#262B33';
+            const behindYScale = 1.0 - 0.25 * sinTilt;
+
+            const projectTilePt = (baseE: number, baseN: number, stepE: number, stepN: number, qx: number, qy: number): [number, number] => {
+              const eastM = baseE + qx * stepE;
+              const northM = baseN + qy * stepN;
+              const dx = eastM * cosH - northM * sinH;
+              const dy = eastM * sinH + northM * cosH;
+              if (isPerspective3D && dy >= 0) {
+                const depth = 1.0 + (dy / 40.0) * sinTilt;
+                return [centerX + (dx * pxPerMeter) / depth, riderY - (dy * pxPerMeter * cosTiltHalf) / depth];
+              }
+              return [centerX + dx * pxPerMeter, riderY - dy * pxPerMeter * (isPerspective3D ? behindYScale : 1)];
+            };
+
+            ctx.save();
+            if (isPerspective3D) {
+              ctx.beginPath();
+              ctx.rect(0, horizonY, displayW, Math.max(0, tailEnd - horizonY));
+              ctx.clip();
+            }
+
+            // Pass 0: water fills, Pass 1: park fills, Pass 2: rail dashed lines
+            for (const kind of [0, 1, 2]) {
+              let started = false;
+              ctx.beginPath();
+              for (let tIdx = 0; tIdx < cachedTiles.length; tIdx++) {
+                const land = cachedTiles[tIdx].land;
+                if (!land || land.length === 0) continue;
+                const bounds = cachedBounds[tIdx];
+                const baseE = (bounds.minLng - centerLng) * metersPerDegLng;
+                const baseN = (bounds.minLat - centerLat) * metersPerDegLat;
+                const stepE = ((bounds.maxLng - bounds.minLng) / 65535) * metersPerDegLng;
+                const stepN = ((bounds.maxLat - bounds.minLat) / 65535) * metersPerDegLat;
+                for (let f = 0; f < land.length; f++) {
+                  const feat = land[f];
+                  if (feat.kind !== kind || feat.points.length < (kind === 2 ? 2 : 3)) continue;
+                  const [x0, y0] = projectTilePt(baseE, baseN, stepE, stepN, feat.points[0][0], feat.points[0][1]);
+                  ctx.moveTo(x0, y0);
+                  for (let p = 1; p < feat.points.length; p++) {
+                    const [xp, yp] = projectTilePt(baseE, baseN, stepE, stepN, feat.points[p][0], feat.points[p][1]);
+                    ctx.lineTo(xp, yp);
+                  }
+                  if (kind !== 2) ctx.closePath();
+                  started = true;
+                }
+              }
+              if (!started) continue;
+              if (kind === 0) {
+                ctx.fillStyle = waterColor;
+                ctx.fill();
+              } else if (kind === 1) {
+                ctx.fillStyle = parkColor;
+                ctx.fill();
+              } else {
+                ctx.strokeStyle = railColor;
+                ctx.lineWidth = Math.max(1.2, 1.8 * uiScale);
+                ctx.setLineDash([4 * dashScale, 4 * dashScale]);
+                ctx.stroke();
+                ctx.setLineDash([]);
+              }
+            }
+            ctx.restore();
+          };
         }
       }
     }
@@ -1798,8 +1868,9 @@
       }
     };
 
-    // Interleaved Layer 1-3: Tunnel Basemap (0), Tunnel Route (0), Ground Basemap (1)
+    // Interleaved Layer 0-3: Land (water/parks/rail), Tunnel Basemap (0), Tunnel Route (0), Ground Basemap (1)
     if (!isCompassView) {
+      drawLandLayer();
       drawBasemapElev(ROAD_ELEV_TUNNEL);
       drawRouteElev(ROAD_ELEV_TUNNEL);
       drawBasemapElev(ROAD_ELEV_GROUND);
@@ -2184,6 +2255,104 @@
         drawRouteElev(ROAD_ELEV_BRIDGE, 0.45);
       }
       drawRouteElev(ROAD_ELEV_UPPER);
+
+      // Subtle mid-waypoint (hollow ring) & destination (double-ring bullseye) markers within ~450 m
+      const navRoute = $recoveryState.approachRoute ? null : $currentRoute;
+      if (navRoute && $telemetry.currentLocation) {
+        let refLoc = $telemetry.currentLocation;
+        let refHeadingDeg = $telemetry.heading || 0;
+        if ($lookAheadOffset > 0 && navRoute.points.length >= 2) {
+          const cur = $telemetry.currentLocation;
+          const cosLatLook = Math.cos((cur.lat * Math.PI) / 180);
+          let laNearest = 0;
+          let minDSq = Infinity;
+          for (let i = 0; i < navRoute.points.length; i++) {
+            const pt = navRoute.points[i];
+            const dLat = pt.lat - cur.lat;
+            const dLng = (pt.lng - cur.lng) * cosLatLook;
+            const dSq = dLat * dLat + dLng * dLng;
+            if (dSq < minDSq) {
+              minDSq = dSq;
+              laNearest = i;
+            }
+          }
+          const laPos = GeoMath.findLookAheadPosition(navRoute.points, laNearest, $lookAheadOffset);
+          if (laPos) {
+            refLoc = laPos.location;
+            refHeadingDeg = laPos.bearing;
+          }
+        }
+        const projMarker = (pt: { lat: number; lng: number }): { x: number; y: number; dist: number } | null => {
+          const dist = GeoMath.calculateDistance(refLoc, pt);
+          if (!Number.isFinite(dist) || dist > 450) return null;
+          const relRad = ((GeoMath.calculateBearing(refLoc, pt) - refHeadingDeg) * Math.PI) / 180;
+          const dx = dist * Math.sin(relRad);
+          const dy = dist * Math.cos(relRad);
+          let mx: number;
+          let my: number;
+          if (isPerspective3D && tiltDeg > 0) {
+            if (dy >= 0) {
+              const depth = 1.0 + (dy / 40.0) * sinTilt;
+              mx = centerX + (dx * scaleFactor * uiScale) / depth;
+              my = riderY - (dy * scaleFactor * uiScale * cosTiltHalf) / depth;
+            } else {
+              mx = centerX + dx * scaleFactor * uiScale;
+              my = riderY - dy * scaleFactor * uiScale * (1.0 - 0.25 * sinTilt);
+            }
+          } else {
+            mx = centerX + dx * scaleFactor * uiScale;
+            my = riderY - dy * scaleFactor * uiScale;
+          }
+          if (isPerspective3D && horizonY > 0 && my < horizonY + 2) return null;
+          if (mx < -16 || mx > displayW + 16 || my < -16 || my > displayH + 16) return null;
+          return { x: mx, y: my, dist };
+        };
+
+        const rScale = Math.max(0.7, Math.min(1.5, Math.min(displayW, displayH) / 240));
+        const liftThemeHex = (hex: string, amount: number): string => {
+          const clean = hex.replace('#', '');
+          if (clean.length !== 6) return hex;
+          const r = parseInt(clean.slice(0, 2), 16);
+          const g = parseInt(clean.slice(2, 4), 16);
+          const b = parseInt(clean.slice(4, 6), 16);
+          const lr = Math.min(255, Math.round(r + (255 - r) * amount));
+          const lg = Math.min(255, Math.round(g + (255 - g) * amount));
+          const lb = Math.min(255, Math.round(b + (255 - b) * amount));
+          return `rgb(${lr}, ${lg}, ${lb})`;
+        };
+        const wpStroke = liftThemeHex(activeThemePalette.routeSolid, 0.28);
+        const destCore = liftThemeHex(activeThemePalette.routeSolid, 0.38);
+
+        if (navRoute.waypoints?.length) {
+          for (const wp of navRoute.waypoints) {
+            const m = projMarker(wp);
+            if (!m) continue;
+            ctx.beginPath();
+            ctx.arc(m.x, m.y, 5.5 * rScale, 0, Math.PI * 2);
+            ctx.fillStyle = '#000000';
+            ctx.fill();
+            ctx.lineWidth = Math.max(2, 2.2 * rScale);
+            ctx.strokeStyle = wpStroke;
+            ctx.stroke();
+          }
+        }
+        if (navRoute.destination) {
+          const dm = projMarker(navRoute.destination);
+          if (dm) {
+            ctx.beginPath();
+            ctx.arc(dm.x, dm.y, 7 * rScale, 0, Math.PI * 2);
+            ctx.fillStyle = '#000000';
+            ctx.fill();
+            ctx.lineWidth = Math.max(2.2, 2.6 * rScale);
+            ctx.strokeStyle = activeThemePalette.routeSolid;
+            ctx.stroke();
+            ctx.beginPath();
+            ctx.arc(dm.x, dm.y, 3 * rScale, 0, Math.PI * 2);
+            ctx.fillStyle = destCore;
+            ctx.fill();
+          }
+        }
+      }
     }
 
     if (!isCompassView && isPerspective3D && horizonY > 0) {

@@ -1025,6 +1025,121 @@
 
             <!-- Link Stats & Radio Settings (when connected) -->
             {#if isBleConnected}
+              <!-- Wireless BLE OTA -->
+              <section class="settings-section">
+                <div class="section-heading">
+                  <span class="section-kicker">{$t.ble.ota.title}</span>
+                  {#if !$otaState.supported}
+                    <span class="ota-badge muted">{$t.ble.ota.unsupported}</span>
+                  {:else if $otaState.phase === 'checking'}
+                    <span class="ota-badge muted">{$t.ble.ota.checking}</span>
+                  {:else if $otaState.phase === 'done'}
+                    <span class="ota-badge ok">{$t.ble.ota.done}</span>
+                  {:else if $otaState.updateAvailable}
+                    <span class="ota-badge update">{$t.ble.ota.updateAvailable}</span>
+                  {:else if $otaState.latestVersion}
+                    <span class="ota-badge ok">{$t.ble.ota.upToDate}</span>
+                  {/if}
+                </div>
+
+                {#if dev}
+                  <div class="ota-source-row">
+                    <span class="control-sub-label">{$t.flasher.firmwareSource}</span>
+                    <div class="segmented-row compact-seg">
+                      <button
+                        type="button"
+                        class="segment-btn"
+                        class:selected={otaSource === 'local'}
+                        on:click={() => (otaSource = 'local')}
+                        disabled={isOtaTransferring}
+                      >
+                        {$t.settings.sourceLocalShort}
+                      </button>
+                      <button
+                        type="button"
+                        class="segment-btn"
+                        class:selected={otaSource === 'github'}
+                        on:click={() => (otaSource = 'github')}
+                        disabled={isOtaTransferring}
+                      >
+                        GitHub
+                      </button>
+                    </div>
+                  </div>
+                {/if}
+
+                <div class="ota-version-bar">
+                  <span>
+                    {$t.ble.ota.currentVersion}:
+                    <strong>{$otaState.currentVersion ? `v${$otaState.currentVersion}` : '—'}</strong>
+                  </span>
+                  {#if $otaState.supported && $otaState.latestVersion}
+                    <span>
+                      {$t.ble.ota.latestVersion}:
+                      <strong>v{$otaState.latestVersion}</strong>
+                    </span>
+                  {/if}
+                </div>
+
+                {#if $otaState.error}
+                  <div class="error-banner">
+                    <span class="material-symbols-outlined">error</span>
+                    <span>{$otaState.error}</span>
+                  </div>
+                {/if}
+
+                {#if $otaState.supported}
+                  {#if isOtaTransferring}
+                    <div class="ota-progress-box">
+                      <div class="progress-meta">
+                        <span>
+                          {#if $otaState.phase === 'verifying'}
+                            {$t.ble.ota.verifying}
+                          {:else if $otaState.phase === 'rebooting'}
+                            {$t.ble.ota.rebooting}
+                          {:else}
+                            {$t.ble.ota.flashing}
+                          {/if}
+                        </span>
+                        <span>
+                          {$otaState.percent}%{#if $otaState.speedKbps > 0} · {$otaState.speedKbps} KB/s{/if}
+                        </span>
+                      </div>
+                      <div class="progress-track">
+                        <div class="progress-fill" style="width: {$otaState.percent}%"></div>
+                      </div>
+                      {#if $otaState.phase !== 'rebooting'}
+                        <button type="button" class="m3-btn m3-btn-tonal" on:click={handleAbortOta}>
+                          <span class="material-symbols-outlined">close</span>
+                          <span>{$t.ble.ota.cancel}</span>
+                        </button>
+                      {/if}
+                    </div>
+                  {:else}
+                    <div class="action-row">
+                      <button
+                        type="button"
+                        class="m3-btn m3-btn-tonal"
+                        on:click={handleCheckOta}
+                        disabled={$otaState.phase === 'checking'}
+                      >
+                        <span class="material-symbols-outlined">refresh</span>
+                        <span>{$t.ble.ota.checkUpdate}</span>
+                      </button>
+                      <button
+                        type="button"
+                        class="m3-btn m3-btn-filled"
+                        on:click={handleStartOta}
+                        disabled={$otaState.phase === 'checking' || !$otaState.downloadUrl}
+                      >
+                        <span class="material-symbols-outlined">system_update</span>
+                        <span>{$t.ble.ota.startUpdate}</span>
+                      </button>
+                    </div>
+                  {/if}
+                {/if}
+              </section>
+
               <section class="settings-section">
                 <div class="section-heading">
                   <span class="section-kicker">{$t.ble.liveMetrics}</span>
@@ -1266,121 +1381,6 @@
                   {/if}
                 </section>
               {/if}
-
-              <!-- Wireless BLE OTA -->
-              <section class="settings-section">
-                <div class="section-heading">
-                  <span class="section-kicker">{$t.ble.ota.title}</span>
-                  {#if !$otaState.supported}
-                    <span class="ota-badge muted">{$t.ble.ota.unsupported}</span>
-                  {:else if $otaState.phase === 'checking'}
-                    <span class="ota-badge muted">{$t.ble.ota.checking}</span>
-                  {:else if $otaState.phase === 'done'}
-                    <span class="ota-badge ok">{$t.ble.ota.done}</span>
-                  {:else if $otaState.updateAvailable}
-                    <span class="ota-badge update">{$t.ble.ota.updateAvailable}</span>
-                  {:else if $otaState.latestVersion}
-                    <span class="ota-badge ok">{$t.ble.ota.upToDate}</span>
-                  {/if}
-                </div>
-
-                {#if dev}
-                  <div class="ota-source-row">
-                    <span class="control-sub-label">{$t.flasher.firmwareSource}</span>
-                    <div class="segmented-row compact-seg">
-                      <button
-                        type="button"
-                        class="segment-btn"
-                        class:selected={otaSource === 'local'}
-                        on:click={() => (otaSource = 'local')}
-                        disabled={isOtaTransferring}
-                      >
-                        {$t.settings.sourceLocalShort}
-                      </button>
-                      <button
-                        type="button"
-                        class="segment-btn"
-                        class:selected={otaSource === 'github'}
-                        on:click={() => (otaSource = 'github')}
-                        disabled={isOtaTransferring}
-                      >
-                        GitHub
-                      </button>
-                    </div>
-                  </div>
-                {/if}
-
-                <div class="ota-version-bar">
-                  <span>
-                    {$t.ble.ota.currentVersion}:
-                    <strong>{$otaState.currentVersion ? `v${$otaState.currentVersion}` : '—'}</strong>
-                  </span>
-                  {#if $otaState.supported && $otaState.latestVersion}
-                    <span>
-                      {$t.ble.ota.latestVersion}:
-                      <strong>v{$otaState.latestVersion}</strong>
-                    </span>
-                  {/if}
-                </div>
-
-                {#if $otaState.error}
-                  <div class="error-banner">
-                    <span class="material-symbols-outlined">error</span>
-                    <span>{$otaState.error}</span>
-                  </div>
-                {/if}
-
-                {#if $otaState.supported}
-                  {#if isOtaTransferring}
-                    <div class="ota-progress-box">
-                      <div class="progress-meta">
-                        <span>
-                          {#if $otaState.phase === 'verifying'}
-                            {$t.ble.ota.verifying}
-                          {:else if $otaState.phase === 'rebooting'}
-                            {$t.ble.ota.rebooting}
-                          {:else}
-                            {$t.ble.ota.flashing}
-                          {/if}
-                        </span>
-                        <span>
-                          {$otaState.percent}%{#if $otaState.speedKbps > 0} · {$otaState.speedKbps} KB/s{/if}
-                        </span>
-                      </div>
-                      <div class="progress-track">
-                        <div class="progress-fill" style="width: {$otaState.percent}%"></div>
-                      </div>
-                      {#if $otaState.phase !== 'rebooting'}
-                        <button type="button" class="m3-btn m3-btn-tonal" on:click={handleAbortOta}>
-                          <span class="material-symbols-outlined">close</span>
-                          <span>{$t.ble.ota.cancel}</span>
-                        </button>
-                      {/if}
-                    </div>
-                  {:else}
-                    <div class="action-row">
-                      <button
-                        type="button"
-                        class="m3-btn m3-btn-tonal"
-                        on:click={handleCheckOta}
-                        disabled={$otaState.phase === 'checking'}
-                      >
-                        <span class="material-symbols-outlined">refresh</span>
-                        <span>{$t.ble.ota.checkUpdate}</span>
-                      </button>
-                      <button
-                        type="button"
-                        class="m3-btn m3-btn-filled"
-                        on:click={handleStartOta}
-                        disabled={$otaState.phase === 'checking' || !$otaState.downloadUrl}
-                      >
-                        <span class="material-symbols-outlined">system_update</span>
-                        <span>{$t.ble.ota.startUpdate}</span>
-                      </button>
-                    </div>
-                  {/if}
-                {/if}
-              </section>
             {/if}
 
             <!-- Web Serial Flasher Link -->

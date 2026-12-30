@@ -30,7 +30,7 @@ export const isRecordingGpx = writable<boolean>(false);
 
 const AUTO_REROUTE_STORAGE_KEY = 'arahin_auto_reroute';
 function loadInitialAutoReroute(): boolean {
-  if (typeof window === 'undefined') return true;
+  if (typeof window === 'undefined') return false;
   try {
     const saved = window.localStorage.getItem(AUTO_REROUTE_STORAGE_KEY);
     if (saved === 'false') return false;
@@ -38,7 +38,7 @@ function loadInitialAutoReroute(): boolean {
   } catch {
     // ignore storage errors
   }
-  return true;
+  return false;
 }
 
 export const autoRerouteEnabled = writable<boolean>(loadInitialAutoReroute());
@@ -54,7 +54,7 @@ const defaultHudConfig: HudConfig = {
   height: 240,
   diameter: 240,
   scaleFactor: 2.0,
-  autoZoom: false,
+  autoZoom: true,
   roadWidthMeters: 8.5, // 8.5 meters real physical road width (1.0x baseline)
   arrowSize: 14, // 14px default vehicle chevron size
   colorTheme: 'white', // 'white' | 'cyan' | 'amber' | 'emerald' | 'monochrome' | 'gta6_pink'
@@ -72,7 +72,7 @@ const defaultHudConfig: HudConfig = {
   spatialTilt: true, // 2.5D Spatial Perspective: Tilted forward for depth perception & horizon vanishing look
   tiltAngle: 45, // Default 45° perspective pitch
   autoResetTripOnStart: false,
-  mapEngineMode: 'minimal'
+  mapEngineMode: 'flat_map'
 };
 
 function clampScaleFactor(val: unknown): number {
@@ -1095,16 +1095,19 @@ export function syncActiveRouteToKilas(force = false): void {
     }
     if (hash !== 0) elevTag = `:e${hash}`;
   }
+  const wps = isApproachLeadIn ? undefined : effectiveRoute.waypoints;
+  const wpTag = wps?.length ? `:w${wps.length}:${wps.map((w) => `${w.lat.toFixed(4)},${w.lng.toFixed(4)}`).join(';')}` : '';
   const key = computeRouteSyncKey(
     isApproachLeadIn ? 'approach' : 'route',
     effectiveRoute.points,
-    `${effectiveRoute.summary ?? ''}${elevTag}`
+    `${effectiveRoute.summary ?? ''}${elevTag}${wpTag}`
   );
   if (!force && key === lastSyncedRouteKey) return;
 
   const encoded = encodeAkrRoute(effectiveRoute.points, {
     isApproachLeadIn,
-    segmentElevations: segElevs
+    segmentElevations: segElevs,
+    waypoints: wps
   });
   if (encoded.bytes.length < 16) return;
 
