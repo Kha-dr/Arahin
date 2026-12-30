@@ -158,7 +158,7 @@ esp_err_t display_hal_init(void)
         return ret;
     }
 
-    const lvgl_port_display_cfg_t disp_cfg = {
+    lvgl_port_display_cfg_t disp_cfg = {
         .io_handle = s_io_handle,
         .panel_handle = s_panel_handle,
         .buffer_size = BOARD_DISPLAY_WIDTH * BOARD_DISP_DRAW_BUF_LINES,
@@ -184,6 +184,11 @@ esp_err_t display_hal_init(void)
     };
 
     s_lv_disp = lvgl_port_add_disp(&disp_cfg);
+    if (s_lv_disp == NULL && disp_cfg.double_buffer) {
+        ESP_LOGW(TAG, "Double-buffer DMA alloc failed; retrying single-buffer");
+        disp_cfg.double_buffer = false;
+        s_lv_disp = lvgl_port_add_disp(&disp_cfg);
+    }
     if (s_lv_disp == NULL) {
         ESP_LOGE(TAG, "lvgl_port_add_disp failed");
         return ESP_FAIL;

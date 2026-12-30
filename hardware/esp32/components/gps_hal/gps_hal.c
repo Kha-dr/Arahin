@@ -528,6 +528,7 @@ static void gps_task(void *arg)
         0x00U, 0x08U, 0x51U, 0xAAU, 0x04U, 0x00U, 0x00U, 0x00U
     };
     uint32_t i2c_err_cnt = 0U;
+    bool ever_ok = false;
 
     for (;;) {
         bool sleeping = false;
@@ -535,7 +536,13 @@ static void gps_task(void *arg)
         sleeping = s_sleeping;
         taskEXIT_CRITICAL(&s_mux);
 
-        vTaskDelay(pdMS_TO_TICKS(sleeping ? GPS_POLL_SLEEP_MS : GPS_POLL_AWAKE_MS));
+        uint32_t poll_ms = sleeping ? GPS_POLL_SLEEP_MS : GPS_POLL_AWAKE_MS;
+        if (!sleeping && i2c_err_cnt >= 10U && !ever_ok) {
+            poll_ms = 15000U;
+        } else if (!sleeping && i2c_err_cnt >= 5U) {
+            poll_ms = 2000U;
+        }
+        vTaskDelay(pdMS_TO_TICKS(poll_ms));
 
         uint8_t len_buf[4] = { 0 };
         esp_err_t ret = i2c_master_transmit(
@@ -549,7 +556,8 @@ static void gps_task(void *arg)
             continue;
         }
 
-        vTaskDelay(pdMS_TO_TICKS(2));
+        /* Quectel LC76G requires >=10-15ms after 0x50 command write before 0x54 read */
+        vTaskDelay(pdMS_TO_TICKS(15));
 
         ret = i2c_master_receive(s_data_dev, len_buf, sizeof(len_buf), GPS_I2C_TIMEOUT_MS);
         if (ret != ESP_OK) {
@@ -561,6 +569,7 @@ static void gps_task(void *arg)
             continue;
         }
         i2c_err_cnt = 0U;
+        ever_ok = true;
 
         uint32_t avail = (uint32_t)len_buf[0]
                        | ((uint32_t)len_buf[1] << 8)
@@ -593,7 +602,7 @@ static void gps_task(void *arg)
                 break;
             }
 
-            vTaskDelay(pdMS_TO_TICKS(3));
+            vTaskDelay(pdMS_TO_TICKS(15));
 
             ret = i2c_master_receive(s_data_dev, s_rx_buf, chunk, GPS_I2C_TIMEOUT_MS);
             if (ret != ESP_OK) {

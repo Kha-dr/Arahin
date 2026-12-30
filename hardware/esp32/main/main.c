@@ -22,6 +22,7 @@
 #include "nvs_flash.h"
 #include "ota_mgr.h"
 #include "power_mgr.h"
+#include "route_reroute.h"
 #include "route_store.h"
 #include "trip_store.h"
 
@@ -78,6 +79,15 @@ static int32_t s_prev_gps_lat_e7 = 0;
 static int32_t s_prev_gps_lng_e7 = 0;
 static bool s_has_prev_gps = false;
 static int64_t s_prev_gps_us = 0;
+static bool s_auto_reroute = true;
+static uint8_t s_off_route_streak = 0U;
+static bool s_off_route_active = false;
+static uint16_t s_last_rejoin_idx = 0U;
+static int32_t s_last_rejoin_lat = 0;
+static int32_t s_last_rejoin_lng = 0;
+static bool s_last_is_before_start = false;
+static uint32_t s_last_off_route_dist_m = 0U;
+static bool s_phone_rec_active = false;
 
 static void note_activity(void)
 {
@@ -120,13 +130,30 @@ static void enter_display_sleep(const char *reason)
     display_hal_sleep();
 }
 
+static void sync_explore_zoom_norm(void)
+{
+    uint16_t sc = hud_ui_get_scale_100();
+    if (sc < 60U) {
+        sc = 60U;
+    } else if (sc > 450U) {
+        sc = 450U;
+    }
+    uint16_t norm = (uint16_t)((((uint32_t)(sc - 60U) * 1000U) + 195U) / 390U);
+    input_hal_sync_zoom_norm(norm);
+}
+
 static void sync_input_mode_for_screen(void)
 {
     /* Always use double-tap confirmation (including Options) to prevent accidental single-tap changes */
     input_hal_set_instant_tap(false);
     bool explore = (hud_ui_get_screen() == HUD_SCREEN_NAV && hud_ui_is_look_ahead_active());
     s_last_explore_input = explore;
+    if (explore) {
+        sync_explore_zoom_norm();
+    }
     input_hal_set_explore_mode(explore);
+    input_hal_set_hold_reroute_armed(s_off_route_active && !s_auto_reroute &&
+                                     hud_ui_get_screen() == HUD_SCREEN_NAV);
 }
 
 static uint8_t next_brightness_step(uint8_t curr)
@@ -202,6 +229,11 @@ static void execute_option_action(hud_option_action_t act)
         break;
     case HUD_OPT_TOGGLE_ENGINE:
         hud_ui_toggle_map_engine();
+        break;
+    case HUD_OPT_TOGGLE_REROUTE:
+        s_auto_reroute = !s_auto_reroute;
+        hud_ui_set_auto_reroute(s_auto_reroute);
+        hud_ui_show_toast(s_auto_reroute ? "REROUTE: AUTO" : "REROUTE: HOLD");
         break;
     case HUD_OPT_STEP_ZOOM: {
         uint16_t z = hud_ui_step_zoom();
@@ -312,15 +344,26 @@ static void handle_ble_event(const arahin_ble_event_t *evt)
         s_ble_session_ready = false;
         note_activity();
         send_telemetry_if_connected();
+        hud_ui_edge_flash(HUD_EDGE_COLOR_GREEN);
         ESP_LOGI(TAG, "BLE link established (waiting for PWA sync)");
         break;
 
     case ARAHIN_BLE_EVT_DISCONNECTED:
         ota_mgr_on_ble_disconnected();
         s_ble_session_ready = false;
-        s_app_state = APP_STATE_STANDBY;
+        if (s_phone_rec_active) {
+            s_phone_rec_active = false;
+            hud_ui_set_recording(0U);
+        }
         hud_ui_set_ble_connected(false);
-        ESP_LOGI(TAG, "State -> STANDBY (BLE disconnected)");
+        if (s_display_sleeping) {
+            s_app_state = APP_STATE_LIGHT_SLEEP;
+            display_hal_sleep();
+            ESP_LOGI(TAG, "BLE disconnected while sleeping (staying asleep)");
+        } else {
+            s_app_state = APP_STATE_STANDBY;
+            ESP_LOGI(TAG, "State -> STANDBY (BLE disconnected)");
+        }
         break;
 
     case ARAHIN_BLE_EVT_NAV_UPDATE:
@@ -332,13 +375,24 @@ static void handle_ble_event(const arahin_ble_event_t *evt)
         hud_ui_update_nav(&s_latest_nav);
         break;
 
-    case ARAHIN_BLE_EVT_ROUTE_UPDATE:
+    case ARAHIN_BLE_EVT_ROUTE_UPDATE: {
         if (ota_mgr_is_active()) {
             break;
         }
         activate_ble_session_if_needed();
+        bool had_route = hud_ui_has_route();
         hud_ui_on_route_updated();
+        s_off_route_streak = 0U;
+        s_off_route_active = false;
+        s_last_off_route_dist_m = 0U;
+        input_hal_set_hold_reroute_armed(false);
+        hud_ui_set_off_route(false, false, 0U);
+        hud_ui_edge_flash(HUD_EDGE_COLOR_GREEN);
+        if (had_route) {
+            hud_ui_show_toast("REROUTED");
+        }
         break;
+    }
 
     case ARAHIN_BLE_EVT_CONTROL_CMD:
         if (ota_mgr_is_active()) {
@@ -364,13 +418,15 @@ static void handle_ble_event(const arahin_ble_event_t *evt)
                      (int)BOARD_DISPLAY_WIDTH, (int)BOARD_DISPLAY_HEIGHT);
             break;
         case ARAHIN_CTRL_OP_TELEMETRY_SYNC: {
-            s_last_speed_kmh_x10 = evt->control.telemetry.speed_kmh_x10;
+            arahin_telemetry_sync_t tel = evt->control.telemetry;
+            (void)ble_arahin_get_latest_telemetry(&tel);
+            s_last_speed_kmh_x10 = tel.speed_kmh_x10;
             gps_hal_fix_t gfix;
             bool has_gfix = gps_hal_get_fix(&gfix);
 
-            if (evt->control.telemetry.has_clock && has_gfix && gfix.has_time) {
-                int32_t phone_min = ((int32_t)evt->control.telemetry.clock_hour * 60) +
-                                    (int32_t)evt->control.telemetry.clock_min;
+            if (tel.has_clock && has_gfix && gfix.has_time) {
+                int32_t phone_min = ((int32_t)tel.clock_hour * 60) +
+                                    (int32_t)tel.clock_min;
                 int32_t utc_min = ((int32_t)gfix.utc_hour * 60) + (int32_t)gfix.utc_min;
                 int32_t diff = phone_min - utc_min;
                 while (diff > 720) {
@@ -384,7 +440,7 @@ static void handle_ble_event(const arahin_ble_event_t *evt)
                 s_has_tz_offset = true;
             }
 
-            if (evt->control.telemetry.speed_kmh_x10 >= 50U &&
+            if (tel.speed_kmh_x10 >= 50U &&
                 !imu_hal_is_moving() &&
                 (!has_gfix || gfix.speed_kmh_x10 < 15U)) {
                 s_phone_sim_active = true;
@@ -392,7 +448,6 @@ static void handle_ble_event(const arahin_ble_event_t *evt)
                 s_phone_sim_active = false;
             }
 
-            arahin_telemetry_sync_t tel = evt->control.telemetry;
             if (has_gfix && gfix.is_strong_fix && !s_phone_sim_active) {
                 tel.speed_kmh_x10 = gfix.speed_kmh_x10;
             }
@@ -403,22 +458,25 @@ static void handle_ble_event(const arahin_ble_event_t *evt)
             break;
         }
         case ARAHIN_CTRL_OP_HUD_VIEW: {
-            s_rot_idx = (uint8_t)((evt->control.hud_view.flags >> 6) & 0x03U);
-            imu_hal_feed_gps(evt->control.hud_view.heading_deg, s_last_speed_kmh_x10);
-            uint16_t view_heading = evt->control.hud_view.heading_deg;
+            arahin_hud_view_t hv = evt->control.hud_view;
+            (void)ble_arahin_get_latest_hud_view(&hv);
+            s_rot_idx = (uint8_t)((hv.flags >> 6) & 0x03U);
+            imu_hal_feed_gps(hv.heading_deg, s_last_speed_kmh_x10);
+            uint16_t view_heading = hv.heading_deg;
             uint16_t fused = 0U;
             if (imu_hal_get_fused_heading(&fused)) {
                 view_heading = fused;
                 s_last_imu_heading_deg = fused;
             }
             hud_ui_set_view(
-                evt->control.hud_view.rider_y_240,
-                evt->control.hud_view.arrow_size_px,
-                (evt->control.hud_view.flags & 0x02U) != 0U,
-                (evt->control.hud_view.flags & 0x04U) != 0U,
-                (evt->control.hud_view.flags & 0x08U) != 0U,
+                hv.rider_y_240,
+                hv.arrow_size_px,
+                (hv.flags & 0x02U) != 0U,
+                (hv.flags & 0x04U) != 0U,
+                (hv.flags & 0x08U) != 0U,
                 view_heading,
-                evt->control.hud_view.tilt_deg);
+                hv.tilt_deg,
+                hv.tbt_height_pct);
             display_hal_set_rotation(s_rot_idx);
             hud_ui_sync_hw_values(s_brightness_pct, s_rot_idx);
             break;
@@ -441,6 +499,7 @@ static void handle_ble_event(const arahin_ble_event_t *evt)
         case ARAHIN_CTRL_OP_MAP_POSE: {
             s_last_phone_pose_us = esp_timer_get_time();
             arahin_map_pose_t pose = evt->control.map_pose;
+            (void)ble_arahin_get_latest_map_pose(&pose);
             gps_hal_fix_t gfix;
             uint16_t fused = 0U;
             if (gps_hal_get_fix(&gfix) && gfix.is_strong_fix && !s_phone_sim_active) {
@@ -463,6 +522,10 @@ static void handle_ble_event(const arahin_ble_event_t *evt)
             hud_ui_update_map_pose(&pose);
             break;
         }
+        case ARAHIN_CTRL_OP_AUTO_REROUTE:
+            s_auto_reroute = evt->control.auto_reroute;
+            hud_ui_set_auto_reroute(s_auto_reroute);
+            break;
         default:
             break;
         }
@@ -513,6 +576,7 @@ static void handle_nav_input(const arahin_input_event_t *evt)
         }
         hud_ui_set_look_ahead_mode(true);
         s_last_explore_input = true;
+        sync_explore_zoom_norm();
         input_hal_set_explore_mode(true);
         hud_ui_show_toast("EXPLORE");
         break;
@@ -533,6 +597,34 @@ static void handle_dash_input(const arahin_input_event_t *evt)
     case ARAHIN_SIGNAL_SWITCH_DASHBOARD:
     case ARAHIN_SIGNAL_PREV_SCREEN:
         action_switch_screen(evt);
+        break;
+    case ARAHIN_SIGNAL_RECENTER_GPS:
+        if (gps_hal_is_present()) {
+            gps_hal_fix_t gfix;
+            bool has_fix = gps_hal_get_fix(&gfix);
+            uint32_t saved_m = 0U;
+            trip_rec_state_t st = trip_store_toggle_manual(has_fix, &saved_m);
+            hud_ui_set_recording((uint8_t)st);
+            if (st == TRIP_REC_ACTIVE) {
+                hud_ui_edge_flash(HUD_EDGE_COLOR_RED);
+                hud_ui_show_toast("● REC");
+            } else if (st == TRIP_REC_WAIT_GPS) {
+                hud_ui_edge_flash(HUD_EDGE_COLOR_AMBER);
+                hud_ui_show_toast("WAIT GPS");
+            } else {
+                hud_ui_edge_flash(HUD_EDGE_COLOR_GREEN);
+                hud_ui_show_toast((saved_m < 10U) ? "REC STOPPED" : "TRIP SAVED");
+            }
+        } else if (ble_arahin_is_connected()) {
+            s_phone_rec_active = !s_phone_rec_active;
+            send_signal_if_connected(ARAHIN_SIGNAL_TOGGLE_REC, 0U, 0U);
+            hud_ui_set_recording(s_phone_rec_active ? 2U : 0U);
+            hud_ui_edge_flash(s_phone_rec_active ? HUD_EDGE_COLOR_RED : HUD_EDGE_COLOR_GREEN);
+            hud_ui_show_toast(s_phone_rec_active ? "● REC (PHONE)" : "TRIP SAVED");
+        } else {
+            hud_ui_edge_flash(HUD_EDGE_COLOR_AMBER);
+            hud_ui_show_toast("NO GPS");
+        }
         break;
     case ARAHIN_SIGNAL_CYCLE_THEME:
         action_cycle_theme(evt->param1, evt->param2);
@@ -668,6 +760,31 @@ static void handle_input_event(const arahin_input_event_t *evt)
         }
         break;
 
+    case INPUT_EVT_HOLD_PROGRESS:
+        if (s_display_sleeping) {
+            note_activity();
+            break;
+        }
+        note_activity();
+        if (evt->param2 == 1U) {
+            hud_ui_edge_set_progress(evt->param1, HUD_EDGE_COLOR_AMBER);
+        } else if (evt->param2 == 0U) {
+            hud_ui_edge_set_progress(0U, HUD_EDGE_COLOR_AMBER);
+        } else if (evt->param2 == 2U) {
+            hud_ui_edge_set_progress(0U, HUD_EDGE_COLOR_AMBER);
+            gps_hal_fix_t gfix;
+            if (ble_arahin_is_connected()) {
+                send_signal_if_connected(ARAHIN_SIGNAL_REROUTE_REQ, 0U, 0U);
+                hud_ui_show_toast("REROUTING...");
+            } else if (gps_hal_get_fix(&gfix)) {
+                (void)route_reroute_request(gfix.lat_e7, gfix.lng_e7,
+                                            s_last_rejoin_lat, s_last_rejoin_lng,
+                                            s_last_rejoin_idx);
+                hud_ui_show_toast("REROUTING...");
+            }
+        }
+        break;
+
     case INPUT_EVT_SLEEP_REQ:
         if (s_display_sleeping) {
             note_activity();
@@ -723,6 +840,7 @@ void app_main(void)
     }
     (void)route_store_init();
     (void)trip_store_init();
+    (void)route_reroute_init();
 
     /* 6. Resolution-independent HUD UI */
     ESP_ERROR_CHECK(hud_ui_init(disp));
@@ -808,6 +926,8 @@ void app_main(void)
             bool has_explore_zoom = false;
             uint16_t zoom_norm = 0U;
             bool zoom_released = false;
+            bool has_hold_progress = false;
+            uint16_t hold_progress_permille = 0U;
 
             do {
                 if (active == s_input_queue) {
@@ -822,6 +942,10 @@ void app_main(void)
                             if (s_input_evt.param2 == 0U) {
                                 zoom_released = true;
                             }
+                        } else if (s_input_evt.type == INPUT_EVT_HOLD_PROGRESS &&
+                                   s_input_evt.param2 == 1U) {
+                            has_hold_progress = true;
+                            hold_progress_permille = s_input_evt.param1;
                         } else {
                             if (has_explore_pan) {
                                 flush_pending_explore_pan(pan_dx, pan_dy);
@@ -834,6 +958,7 @@ void app_main(void)
                                 has_explore_zoom = false;
                                 zoom_released = false;
                             }
+                            has_hold_progress = false;
                             handle_input_event(&s_input_evt);
                         }
                     }
@@ -858,6 +983,9 @@ void app_main(void)
             if (has_explore_zoom) {
                 flush_pending_explore_zoom(zoom_norm, zoom_released);
             }
+            if (has_hold_progress) {
+                hud_ui_edge_set_progress(hold_progress_permille, HUD_EDGE_COLOR_AMBER);
+            }
             if (has_nav_update) {
                 process_pending_nav_update();
             }
@@ -879,6 +1007,7 @@ void app_main(void)
                                (uint32_t)gfix.utc_sec;
             trip_store_feed_fix(gfix.lat_e7, gfix.lng_e7, gfix.speed_kmh_x10,
                                 utc_sec, gfix.has_time);
+            hud_ui_set_recording((uint8_t)trip_store_get_rec_state());
             int64_t now_us = esp_timer_get_time();
             bool phone_connected = ble_arahin_is_connected() && s_ble_session_ready;
             bool phone_stale = !phone_connected || ((now_us - s_last_phone_pose_us) > 4000000LL);
@@ -964,7 +1093,79 @@ void app_main(void)
                 s_prev_gps_lng_e7 = gfix.lng_e7;
                 s_prev_gps_us = now_us;
                 s_has_prev_gps = true;
+
+                if (!phone_connected && route_store_has_nav_route()) {
+                    float dist_m = 0.0f;
+                    float route_bearing_deg = 0.0f;
+                    if (route_store_nearest_distance_and_bearing(gfix.lat_e7, gfix.lng_e7,
+                                                                 &dist_m, &route_bearing_deg)) {
+                        float off_route_thresh_m = 35.0f;
+                        if (gfix.speed_kmh_x10 >= 100U) {
+                            float hdiff = fabsf((float)heading - route_bearing_deg);
+                            if (hdiff > 180.0f) {
+                                hdiff = 360.0f - hdiff;
+                            }
+                            if (hdiff >= 25.0f) {
+                                off_route_thresh_m = 20.0f;
+                            }
+                        }
+                        if (dist_m > off_route_thresh_m) {
+                            if (s_off_route_streak < 255U) {
+                                s_off_route_streak++;
+                            }
+                            int32_t tlat = 0;
+                            int32_t tlng = 0;
+                            uint16_t rejoin_idx = 0U;
+                            bool is_before_start = false;
+                            if (s_off_route_streak >= 3U &&
+                                route_store_eval_off_route(gfix.lat_e7, gfix.lng_e7, NULL,
+                                                           &tlat, &tlng, &rejoin_idx, &is_before_start)) {
+                                s_last_rejoin_lat = tlat;
+                                s_last_rejoin_lng = tlng;
+                                s_last_rejoin_idx = rejoin_idx;
+                                s_last_is_before_start = is_before_start;
+                                s_last_off_route_dist_m = (uint32_t)dist_m;
+                                if (s_auto_reroute) {
+                                    if (!route_reroute_is_busy()) {
+                                        (void)route_reroute_request(gfix.lat_e7, gfix.lng_e7,
+                                                                    tlat, tlng, rejoin_idx);
+                                    }
+                                    input_hal_set_hold_reroute_armed(false);
+                                } else {
+                                    if (!s_off_route_active) {
+                                        hud_ui_edge_flash(HUD_EDGE_COLOR_AMBER);
+                                        hud_ui_show_toast(is_before_start ? "TO START" : "OFF ROUTE");
+                                    }
+                                    s_off_route_active = true;
+                                    hud_ui_set_off_route(true, is_before_start, s_last_off_route_dist_m);
+                                    input_hal_set_hold_reroute_armed(hud_ui_get_screen() == HUD_SCREEN_NAV);
+                                }
+                            }
+                        } else if (dist_m <= 30.0f) {
+                            s_off_route_streak = 0U;
+                            s_off_route_active = false;
+                            s_last_off_route_dist_m = 0U;
+                            input_hal_set_hold_reroute_armed(false);
+                            hud_ui_set_off_route(false, false, 0U);
+                        }
+                    }
+                }
             }
+        }
+
+        reroute_result_t rr = route_reroute_take_result();
+        if (rr == REROUTE_RES_OK) {
+            hud_ui_on_route_updated();
+            s_off_route_streak = 0U;
+            s_off_route_active = false;
+            s_last_off_route_dist_m = 0U;
+            input_hal_set_hold_reroute_armed(false);
+            hud_ui_set_off_route(false, false, 0U);
+            hud_ui_edge_flash(HUD_EDGE_COLOR_GREEN);
+            hud_ui_show_toast("REROUTED");
+        } else if (rr == REROUTE_RES_NO_TILES || rr == REROUTE_RES_NO_PATH) {
+            hud_ui_set_off_route(true, s_last_is_before_start, s_last_off_route_dist_m);
+            hud_ui_edge_flash(HUD_EDGE_COLOR_AMBER);
         }
 
         trip_store_tick_idle();
@@ -979,6 +1180,9 @@ void app_main(void)
         bool explore_now = (hud_ui_get_screen() == HUD_SCREEN_NAV && hud_ui_is_look_ahead_active());
         if (explore_now != s_last_explore_input) {
             s_last_explore_input = explore_now;
+            if (explore_now) {
+                sync_explore_zoom_norm();
+            }
             input_hal_set_explore_mode(explore_now);
         }
 

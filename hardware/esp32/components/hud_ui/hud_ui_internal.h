@@ -66,12 +66,14 @@ void hud_screen_dash_update_telemetry(const arahin_telemetry_sync_t *tel);
 void hud_screen_dash_set_ble_connected(bool connected);
 void hud_screen_dash_apply_theme(const hud_theme_palette_t *theme);
 void hud_screen_dash_set_dimmed(bool dimmed);
+void hud_screen_dash_set_recording(uint8_t rec_state);
 void hud_screen_dash_play_enter_anim(int dir);
 
 /* Screen 3: Capability-Driven Options Menu */
 lv_obj_t *hud_screen_options_create(lv_obj_t *parent, const hud_theme_palette_t *theme);
 void hud_screen_options_sync_values(bool tbt_on, uint8_t brightness_pct, const char *theme_name, uint8_t rot_idx, bool ble_connected);
 void hud_screen_options_set_engine_label(bool flat_map);
+void hud_screen_options_set_reroute_label(bool auto_mode);
 void hud_screen_options_set_zoom_label(uint16_t scale_100);
 void hud_screen_options_flush_if_dirty(void);
 void hud_screen_options_apply_theme(const hud_theme_palette_t *theme);

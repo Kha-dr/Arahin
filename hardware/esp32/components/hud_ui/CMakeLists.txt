@@ -21,5 +21,6 @@ idf_component_register(
         esp_common
     PRIV_REQUIRES
         freertos
+        gps_hal
         log
 )

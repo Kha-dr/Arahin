@@ -288,8 +288,8 @@ bool arahin_proto_decode_control(const uint8_t *data, size_t len, arahin_control
             }
             if (data[2] < 60U) {
                 out_cmd->hud_view.rider_y_240 = 60U;
-            } else if (data[2] > 200U) {
-                out_cmd->hud_view.rider_y_240 = 200U;
+            } else if (data[2] > 210U) {
+                out_cmd->hud_view.rider_y_240 = 210U;
             } else {
                 out_cmd->hud_view.rider_y_240 = data[2];
             }
@@ -308,6 +308,17 @@ bool arahin_proto_decode_control(const uint8_t *data, size_t len, arahin_control
             } else {
                 out_cmd->hud_view.tilt_deg =
                     ((out_cmd->hud_view.flags & 0x08U) != 0U) ? 45U : 0U;
+            }
+            if (len >= 9U) {
+                uint8_t pct = data[8];
+                if (pct < 15U) {
+                    pct = 15U;
+                } else if (pct > 35U) {
+                    pct = 35U;
+                }
+                out_cmd->hud_view.tbt_height_pct = pct;
+            } else {
+                out_cmd->hud_view.tbt_height_pct = 0U; /* 0 = keep current */
             }
             return true;
 
@@ -379,6 +390,10 @@ bool arahin_proto_decode_control(const uint8_t *data, size_t len, arahin_control
             out_cmd->map_pose.flags = data[14];
             return true;
         }
+
+        case ARAHIN_CTRL_OP_AUTO_REROUTE:
+            out_cmd->auto_reroute = (data[2] != 0U);
+            return true;
 
         default:
             return false;

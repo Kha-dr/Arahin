@@ -61,11 +61,15 @@ extern "C" {
 #endif
 
 #define ARAHIN_BLE_PROTOCOL_VERSION   0x01U
-#define ARAHIN_BLE_EVENT_QUEUE_DEPTH  16U
+#define ARAHIN_BLE_EVENT_QUEUE_DEPTH  32U
 #define ARAHIN_BLE_MAX_PACKET_LEN     512U
 
 #ifndef ARAHIN_BLE_DEVICE_NAME
+#ifdef BOARD_BLE_NAME
+#define ARAHIN_BLE_DEVICE_NAME BOARD_BLE_NAME
+#else
 #define ARAHIN_BLE_DEVICE_NAME "Kilas Arahin"
+#endif
 #endif
 
 /* -------------------------------------------------------------------------- */
@@ -130,6 +134,7 @@ typedef enum {
 #define ARAHIN_CTRL_OP_HUD_VIEW       0x06U
 #define ARAHIN_CTRL_OP_MODE_STATE     0x07U
 #define ARAHIN_CTRL_OP_MAP_POSE       0x08U
+#define ARAHIN_CTRL_OP_AUTO_REROUTE   0x09U
 
 #define ARAHIN_MAP_FLAG_FLAT_MAP      (1U << 0)
 
@@ -167,6 +172,7 @@ typedef enum {
     ARAHIN_SIGNAL_DISCONNECT         = 0x0D,
     ARAHIN_SIGNAL_SET_ZOOM           = 0x0E,
     ARAHIN_SIGNAL_CUSTOM_SIGNAL      = 0x0F,
+    ARAHIN_SIGNAL_REROUTE_REQ        = 0x10,
 } arahin_kilas_signal_t;
 
 /* Bitmask of sections updated by a nav packet */
@@ -232,6 +238,15 @@ typedef struct {
 } arahin_map_pose_t;
 
 typedef struct {
+    uint8_t rider_y_240;
+    uint8_t arrow_size_px;
+    uint8_t flags;
+    uint16_t heading_deg;
+    uint8_t tilt_deg;
+    uint8_t tbt_height_pct;
+} arahin_hud_view_t;
+
+typedef struct {
     uint8_t opcode;
     union {
         uint8_t brightness_pct;
@@ -243,16 +258,11 @@ typedef struct {
             uint16_t height;
             uint16_t diameter;
         } geometry;
-        struct {
-            uint8_t rider_y_240;
-            uint8_t arrow_size_px;
-            uint8_t flags;
-            uint16_t heading_deg;
-            uint8_t tilt_deg;
-        } hud_view;
+        arahin_hud_view_t hud_view;
         arahin_telemetry_sync_t telemetry;
         arahin_mode_state_t mode_state;
         arahin_map_pose_t map_pose;
+        bool auto_reroute;
     };
 } arahin_control_cmd_t;
 
@@ -341,6 +351,21 @@ bool ble_arahin_is_connected(void);
  * @brief Thread-safe snapshot copy of the latest decoded navigation state.
  */
 void ble_arahin_get_latest_nav(arahin_nav_state_t *out);
+
+/**
+ * @brief Thread-safe snapshot copy of the latest coalesced map pose (clears pending flag).
+ */
+bool ble_arahin_get_latest_map_pose(arahin_map_pose_t *out_pose);
+
+/**
+ * @brief Thread-safe snapshot copy of the latest coalesced HUD view (clears pending flag).
+ */
+bool ble_arahin_get_latest_hud_view(arahin_hud_view_t *out_view);
+
+/**
+ * @brief Thread-safe snapshot copy of the latest coalesced telemetry sync (clears pending flag).
+ */
+bool ble_arahin_get_latest_telemetry(arahin_telemetry_sync_t *out_tel);
 
 /**
  * @brief Send a 6-byte KilasSignal notification (0xBB) on CONTROL_CHAR.

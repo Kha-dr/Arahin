@@ -31,6 +31,11 @@ static const char *TAG = "input_touch";
 #define TOUCH_RELEASE_DEBOUNCE_US  35000LL
 #define TOUCH_ACTION_COOLDOWN_US   140000LL
 #define TOUCH_LONG_PRESS_US        700000LL
+#define TOUCH_HOLD_REROUTE_START_US 220000LL
+#define TOUCH_HOLD_REROUTE_FULL_US  1000000LL
+#define TOUCH_HOLD_REROUTE_SPAN_MS  780LL
+#define TOUCH_HOLD_REROUTE_STEP_US  33000LL
+#define TOUCH_HOLD_REROUTE_DRAG_PX  16
 #define TOUCH_SWIPE_THRESH_PX      (((BOARD_DISPLAY_HEIGHT / 10) > 24) ? (BOARD_DISPLAY_HEIGHT / 10) : 24)
 #define TOUCH_DRAG_STEP_PX         (((BOARD_DISPLAY_HEIGHT / 40) > 6) ? (BOARD_DISPLAY_HEIGHT / 40) : 6)
 #define TOUCH_DRAG_MIN_INTERVAL_US 75000LL
@@ -49,6 +54,7 @@ enum {
 
 static volatile bool s_instant_tap = false;
 static volatile bool s_explore_mode = false;
+static volatile uint16_t s_synced_zoom_norm = 360U;
 static i2c_master_bus_handle_t s_touch_bus = NULL;
 static esp_lcd_touch_handle_t s_tp = NULL;
 static TaskHandle_t s_touch_task = NULL;
@@ -61,6 +67,11 @@ void input_hal_set_instant_tap(bool enable)
 void input_hal_set_explore_mode(bool enable)
 {
     s_explore_mode = enable;
+}
+
+void input_hal_sync_zoom_norm(uint16_t norm_0_1000)
+{
+    s_synced_zoom_norm = (norm_0_1000 > 1000U) ? 1000U : norm_0_1000;
 }
 
 static uint16_t eval_zoom_slider_norm(uint16_t x, uint16_t y)
@@ -101,7 +112,8 @@ static bool hit_test_zoom_slider(uint16_t x, uint16_t y, uint16_t *out_norm)
     float rx = (float)x - cx;
     float ry = cy - (float)y;
     float dist = hypotf(rx, ry);
-    if (dist < (R * 0.72f) || rx < (R * 0.35f)) {
+    float ang_deg = atan2f(ry, rx) * (180.0f / 3.14159265f);
+    if (dist < (R * 0.60f) || rx < (R * 0.25f) || fabsf(ang_deg) > 62.0f) {
         return false;
     }
 #else
@@ -154,10 +166,16 @@ static void touch_task(void *arg)
     uint16_t last_y = 0;
     uint16_t max_travel = 0;
     bool explore_zoom_active = false;
+    bool explore_dbltap_hold = false;
+    bool explore_dbltap_zoom = false;
+    uint16_t explore_dbltap_start_norm = 360;
     uint16_t explore_last_norm = 500;
     uint16_t pan_anchor_x = 0;
     uint16_t pan_anchor_y = 0;
     int64_t last_explore_emit_us = 0;
+    bool hold_reroute_active = false;
+    bool hold_reroute_done = false;
+    int64_t last_hold_emit_us = 0;
 
     for (;;) {
         TickType_t wait_ticks;
@@ -233,18 +251,31 @@ static void touch_task(void *arg)
                 last_x = x;
                 last_y = y;
                 max_travel = 0;
+                hold_reroute_active = false;
+                hold_reroute_done = false;
+                last_hold_emit_us = 0;
                 ESP_LOGD(TAG, "Touch down (%u, %u)", (unsigned)x, (unsigned)y);
                 if (s_explore_mode) {
                     pan_anchor_x = x;
                     pan_anchor_y = y;
                     explore_zoom_active = hit_test_zoom_slider(x, y, &explore_last_norm);
+                    explore_dbltap_hold = false;
+                    explore_dbltap_zoom = false;
                     if (explore_zoom_active) {
                         tap_pending = false;
                         last_explore_emit_us = now_us;
+                        s_synced_zoom_norm = explore_last_norm;
                         input_hal_emit(INPUT_EVT_EXPLORE_ZOOM, ARAHIN_SIGNAL_NONE, explore_last_norm, 1);
+                    } else if (tap_pending && now_us <= tap_deadline_us) {
+                        /* 2nd touch of a double-tap: hold+slide vertically to zoom, or release to exit Explore */
+                        explore_dbltap_hold = true;
+                        explore_dbltap_start_norm = s_synced_zoom_norm;
+                        explore_last_norm = s_synced_zoom_norm;
                     }
                 } else {
                     explore_zoom_active = false;
+                    explore_dbltap_hold = false;
+                    explore_dbltap_zoom = false;
                 }
             } else {
                 last_x = x;
@@ -259,8 +290,34 @@ static void touch_task(void *arg)
                             uint16_t norm = eval_zoom_slider_norm(x, y);
                             if (abs((int)norm - (int)explore_last_norm) >= 8) {
                                 explore_last_norm = norm;
+                                s_synced_zoom_norm = norm;
                                 last_explore_emit_us = now_us;
                                 input_hal_emit(INPUT_EVT_EXPLORE_ZOOM, ARAHIN_SIGNAL_NONE, norm, 1);
+                            }
+                        }
+                    } else if (explore_dbltap_hold) {
+                        int32_t v_dy = (int32_t)start_y - (int32_t)y;
+                        if (!explore_dbltap_zoom && abs((int)v_dy) >= 10) {
+                            explore_dbltap_zoom = true;
+                            tap_pending = false;
+                            axis = TOUCH_AXIS_VERT;
+                        }
+                        if (explore_dbltap_zoom && (now_us - last_explore_emit_us) >= TOUCH_EXPLORE_MIN_INTERVAL_US) {
+                            int32_t span = (BOARD_DISPLAY_HEIGHT * 55) / 100;
+                            if (span < 40) {
+                                span = 40;
+                            }
+                            int32_t next_norm = (int32_t)explore_dbltap_start_norm + ((v_dy * 1000) / span);
+                            if (next_norm < 0) {
+                                next_norm = 0;
+                            } else if (next_norm > 1000) {
+                                next_norm = 1000;
+                            }
+                            if (abs((int)next_norm - (int)explore_last_norm) >= 6) {
+                                explore_last_norm = (uint16_t)next_norm;
+                                s_synced_zoom_norm = explore_last_norm;
+                                last_explore_emit_us = now_us;
+                                input_hal_emit(INPUT_EVT_EXPLORE_ZOOM, ARAHIN_SIGNAL_NONE, explore_last_norm, 1);
                             }
                         }
                     } else if (max_travel >= TOUCH_TAP_MAX_TRAVEL_PX) {
@@ -278,42 +335,80 @@ static void touch_task(void *arg)
                         }
                     }
                 } else if (!long_press_handled) {
-                    int adx = abs((int)x - (int)start_x);
-                    int ady = abs((int)y - (int)start_y);
-                    if (axis == TOUCH_AXIS_NONE &&
-                        (adx >= TOUCH_AXIS_LOCK_PX || ady >= TOUCH_AXIS_LOCK_PX)) {
-                        if (adx >= (ady * 2)) {
-                            axis = TOUCH_AXIS_HORIZ;
-                        } else if (ady >= (adx * 2)) {
-                            axis = TOUCH_AXIS_VERT;
-                        } else {
-                            axis = TOUCH_AXIS_DIAGONAL;
+                    bool hold_armed = input_hal_is_hold_reroute_armed() && !s_instant_tap;
+                    if (hold_armed) {
+                        if (max_travel > TOUCH_HOLD_REROUTE_DRAG_PX) {
+                            if (hold_reroute_active) {
+                                hold_reroute_active = false;
+                                input_hal_emit(INPUT_EVT_HOLD_PROGRESS, ARAHIN_SIGNAL_NONE, 0, 0);
+                            }
+                        } else if (!hold_reroute_done) {
+                            int64_t elapsed_us = now_us - down_ts_us;
+                            if (elapsed_us >= TOUCH_HOLD_REROUTE_FULL_US) {
+                                hold_reroute_active = false;
+                                hold_reroute_done = true;
+                                long_press_handled = true;
+                                tap_pending = false;
+                                cooldown_until_us = now_us + TOUCH_ACTION_COOLDOWN_US;
+                                input_hal_emit(INPUT_EVT_HOLD_PROGRESS, ARAHIN_SIGNAL_NONE, 1000, 2);
+                            } else if (elapsed_us >= TOUCH_HOLD_REROUTE_START_US &&
+                                       (!hold_reroute_active ||
+                                        (now_us - last_hold_emit_us) >= TOUCH_HOLD_REROUTE_STEP_US)) {
+                                hold_reroute_active = true;
+                                tap_pending = false;
+                                last_hold_emit_us = now_us;
+                                int64_t elapsed_ms = elapsed_us / 1000LL;
+                                uint16_t permille = (uint16_t)(((elapsed_ms - 220LL) * 1000LL) /
+                                                               TOUCH_HOLD_REROUTE_SPAN_MS);
+                                if (permille > 1000U) {
+                                    permille = 1000U;
+                                }
+                                input_hal_emit(INPUT_EVT_HOLD_PROGRESS, ARAHIN_SIGNAL_NONE, permille, 1);
+                            }
                         }
-                        tap_pending = false;
+                    } else if (hold_reroute_active) {
+                        hold_reroute_active = false;
+                        input_hal_emit(INPUT_EVT_HOLD_PROGRESS, ARAHIN_SIGNAL_NONE, 0, 0);
                     }
-                    if (axis == TOUCH_AXIS_NONE && max_travel <= TOUCH_TAP_MAX_TRAVEL_PX &&
-                        (now_us - down_ts_us) >= TOUCH_LONG_PRESS_US) {
-                        long_press_handled = true;
-                        tap_pending = false;
-                        cooldown_until_us = now_us + TOUCH_ACTION_COOLDOWN_US;
-                        ESP_LOGD(TAG, "Touch gesture: LONG_PRESS -> CYCLE_THEME (%u, %u)",
-                                 (unsigned)last_x, (unsigned)last_y);
-                        input_hal_emit(INPUT_EVT_SIGNAL, ARAHIN_SIGNAL_CYCLE_THEME, last_x, last_y);
-                    } else if (axis == TOUCH_AXIS_VERT) {
-                        int32_t drag_dy = (int32_t)y - (int32_t)drag_anchor_y;
-                        if ((now_us - last_drag_emit_us) >= TOUCH_DRAG_MIN_INTERVAL_US) {
-                            if (drag_dy <= -TOUCH_DRAG_STEP_PX) {
-                                drag_scrubbed = true;
-                                drag_anchor_y = y;
-                                last_drag_emit_us = now_us;
-                                input_hal_emit(INPUT_EVT_SIGNAL, ARAHIN_SIGNAL_LOOK_AHEAD_FORWARD,
-                                               (uint16_t)(-drag_dy), (uint16_t)BOARD_DISPLAY_HEIGHT);
-                            } else if (drag_dy >= TOUCH_DRAG_STEP_PX) {
-                                drag_scrubbed = true;
-                                drag_anchor_y = y;
-                                last_drag_emit_us = now_us;
-                                input_hal_emit(INPUT_EVT_SIGNAL, ARAHIN_SIGNAL_LOOK_AHEAD_BACK,
-                                               (uint16_t)drag_dy, (uint16_t)BOARD_DISPLAY_HEIGHT);
+                    if (!long_press_handled) {
+                        int adx = abs((int)x - (int)start_x);
+                        int ady = abs((int)y - (int)start_y);
+                        if (axis == TOUCH_AXIS_NONE &&
+                            (adx >= TOUCH_AXIS_LOCK_PX || ady >= TOUCH_AXIS_LOCK_PX)) {
+                            if (adx >= (ady * 2)) {
+                                axis = TOUCH_AXIS_HORIZ;
+                            } else if (ady >= (adx * 2)) {
+                                axis = TOUCH_AXIS_VERT;
+                            } else {
+                                axis = TOUCH_AXIS_DIAGONAL;
+                            }
+                            tap_pending = false;
+                        }
+                        if (!hold_armed && !hold_reroute_active && !hold_reroute_done &&
+                            axis == TOUCH_AXIS_NONE && max_travel <= TOUCH_TAP_MAX_TRAVEL_PX &&
+                            (now_us - down_ts_us) >= TOUCH_LONG_PRESS_US) {
+                            long_press_handled = true;
+                            tap_pending = false;
+                            cooldown_until_us = now_us + TOUCH_ACTION_COOLDOWN_US;
+                            ESP_LOGD(TAG, "Touch gesture: LONG_PRESS -> CYCLE_THEME (%u, %u)",
+                                     (unsigned)last_x, (unsigned)last_y);
+                            input_hal_emit(INPUT_EVT_SIGNAL, ARAHIN_SIGNAL_CYCLE_THEME, last_x, last_y);
+                        } else if (axis == TOUCH_AXIS_VERT) {
+                            int32_t drag_dy = (int32_t)y - (int32_t)drag_anchor_y;
+                            if ((now_us - last_drag_emit_us) >= TOUCH_DRAG_MIN_INTERVAL_US) {
+                                if (drag_dy <= -TOUCH_DRAG_STEP_PX) {
+                                    drag_scrubbed = true;
+                                    drag_anchor_y = y;
+                                    last_drag_emit_us = now_us;
+                                    input_hal_emit(INPUT_EVT_SIGNAL, ARAHIN_SIGNAL_LOOK_AHEAD_FORWARD,
+                                                   (uint16_t)(-drag_dy), (uint16_t)BOARD_DISPLAY_HEIGHT);
+                                } else if (drag_dy >= TOUCH_DRAG_STEP_PX) {
+                                    drag_scrubbed = true;
+                                    drag_anchor_y = y;
+                                    last_drag_emit_us = now_us;
+                                    input_hal_emit(INPUT_EVT_SIGNAL, ARAHIN_SIGNAL_LOOK_AHEAD_BACK,
+                                                   (uint16_t)drag_dy, (uint16_t)BOARD_DISPLAY_HEIGHT);
+                                }
                             }
                         }
                     }
@@ -328,11 +423,18 @@ static void touch_task(void *arg)
             }
             release_ts_us = 0;
             touch_active = false;
-            if (explore_zoom_active) {
+            if (explore_zoom_active || explore_dbltap_zoom) {
                 input_hal_emit(INPUT_EVT_EXPLORE_ZOOM, ARAHIN_SIGNAL_NONE, explore_last_norm, 0);
                 explore_zoom_active = false;
+                explore_dbltap_hold = false;
+                explore_dbltap_zoom = false;
                 cooldown_until_us = now_us + (TOUCH_ACTION_COOLDOWN_US / 2);
+            } else if (hold_reroute_active) {
+                explore_dbltap_hold = false;
+                hold_reroute_active = false;
+                input_hal_emit(INPUT_EVT_HOLD_PROGRESS, ARAHIN_SIGNAL_NONE, 0, 0);
             } else if (!long_press_handled) {
+                explore_dbltap_hold = false;
                 if (axis == TOUCH_AXIS_HORIZ) {
                     int32_t dx = (int32_t)last_x - (int32_t)start_x;
                     if (dx <= -TOUCH_SWIPE_THRESH_PX) {
@@ -469,6 +571,11 @@ void input_hal_set_instant_tap(bool enable)
 void input_hal_set_explore_mode(bool enable)
 {
     (void)enable;
+}
+
+void input_hal_sync_zoom_norm(uint16_t norm_0_1000)
+{
+    (void)norm_0_1000;
 }
 
 esp_err_t input_touch_init(void)

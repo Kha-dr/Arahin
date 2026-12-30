@@ -2,6 +2,7 @@ idf_component_register(
     SRCS
         "map_store.c"
         "route_store.c"
+        "route_reroute.c"
         "trip_store.c"
     INCLUDE_DIRS
         "include"

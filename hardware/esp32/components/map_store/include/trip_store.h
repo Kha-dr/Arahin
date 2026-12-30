@@ -29,9 +29,17 @@ typedef struct {
     bool enabled;
 } trip_store_stats_t;
 
+typedef enum {
+    TRIP_REC_IDLE = 0,
+    TRIP_REC_WAIT_GPS = 1,
+    TRIP_REC_ACTIVE = 2,
+} trip_rec_state_t;
+
 esp_err_t trip_store_init(void);
 void trip_store_set_enabled(bool enabled);
 bool trip_store_is_enabled(void);
+trip_rec_state_t trip_store_toggle_manual(bool has_gps_fix, uint32_t *out_saved_dist_m);
+trip_rec_state_t trip_store_get_rec_state(void);
 void trip_store_feed_fix(int32_t lat_e7, int32_t lng_e7, uint16_t speed_kmh_x10, uint32_t utc_sec_of_day, bool has_time);
 void trip_store_tick_idle(void);
 void trip_store_flush_and_close(void);

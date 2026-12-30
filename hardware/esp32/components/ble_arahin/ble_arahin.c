@@ -92,6 +92,16 @@ static uint16_t s_route_rx_expected_len = 0U;
 static bool s_route_rx_active = false;
 static arahin_nav_state_t s_rx_nav_state;
 static arahin_nav_state_t s_nav_state;
+static bool s_nav_evt_pending = false;
+static arahin_map_pose_t s_latest_map_pose;
+static bool s_has_map_pose = false;
+static bool s_map_pose_pending = false;
+static arahin_hud_view_t s_latest_hud_view;
+static bool s_has_hud_view = false;
+static bool s_hud_view_pending = false;
+static arahin_telemetry_sync_t s_latest_telemetry;
+static bool s_has_telemetry = false;
+static bool s_telemetry_pending = false;
 static arahin_ble_event_t s_tx_event;
 static trip_store_summary_t s_trip_list[16];
 static uint8_t s_trip_tx_buf[2U + 16U * 14U];
@@ -663,12 +673,19 @@ static int ble_arahin_gatt_access(uint16_t conn_handle, uint16_t attr_handle,
                 return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
             }
             if (updated != 0U) {
+                bool should_post = false;
                 taskENTER_CRITICAL(&s_state_mux);
                 s_nav_state = s_rx_nav_state;
+                if (!s_nav_evt_pending) {
+                    s_nav_evt_pending = true;
+                    should_post = true;
+                }
                 taskEXIT_CRITICAL(&s_state_mux);
-                s_tx_event.type = ARAHIN_BLE_EVT_NAV_UPDATE;
-                s_tx_event.updated_mask = updated;
-                post_event_nonblocking(&s_tx_event);
+                if (should_post) {
+                    s_tx_event.type = ARAHIN_BLE_EVT_NAV_UPDATE;
+                    s_tx_event.updated_mask = updated;
+                    post_event_nonblocking(&s_tx_event);
+                }
             }
             return 0;
         }
@@ -678,10 +695,44 @@ static int ble_arahin_gatt_access(uint16_t conn_handle, uint16_t attr_handle,
             if (!arahin_proto_decode_control(s_rx_buf, copied_len, &cmd)) {
                 return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
             }
-            s_tx_event.type = ARAHIN_BLE_EVT_CONTROL_CMD;
-            s_tx_event.updated_mask = 0U;
-            s_tx_event.control = cmd;
-            post_event_nonblocking(&s_tx_event);
+            bool should_post = true;
+            if (cmd.opcode == ARAHIN_CTRL_OP_MAP_POSE) {
+                should_post = false;
+                taskENTER_CRITICAL(&s_state_mux);
+                s_latest_map_pose = cmd.map_pose;
+                s_has_map_pose = true;
+                if (!s_map_pose_pending) {
+                    s_map_pose_pending = true;
+                    should_post = true;
+                }
+                taskEXIT_CRITICAL(&s_state_mux);
+            } else if (cmd.opcode == ARAHIN_CTRL_OP_HUD_VIEW) {
+                should_post = false;
+                taskENTER_CRITICAL(&s_state_mux);
+                s_latest_hud_view = cmd.hud_view;
+                s_has_hud_view = true;
+                if (!s_hud_view_pending) {
+                    s_hud_view_pending = true;
+                    should_post = true;
+                }
+                taskEXIT_CRITICAL(&s_state_mux);
+            } else if (cmd.opcode == ARAHIN_CTRL_OP_TELEMETRY_SYNC) {
+                should_post = false;
+                taskENTER_CRITICAL(&s_state_mux);
+                s_latest_telemetry = cmd.telemetry;
+                s_has_telemetry = true;
+                if (!s_telemetry_pending) {
+                    s_telemetry_pending = true;
+                    should_post = true;
+                }
+                taskEXIT_CRITICAL(&s_state_mux);
+            }
+            if (should_post) {
+                s_tx_event.type = ARAHIN_BLE_EVT_CONTROL_CMD;
+                s_tx_event.updated_mask = 0U;
+                s_tx_event.control = cmd;
+                post_event_nonblocking(&s_tx_event);
+            }
             return 0;
         }
 
@@ -836,6 +887,13 @@ static int ble_arahin_gap_event(struct ble_gap_event *event, void *arg)
             s_map_sync_notify_enabled = false;
             s_conn_mtu = 23U;
             memset(&s_nav_state, 0, sizeof(s_nav_state));
+            s_nav_evt_pending = false;
+            s_map_pose_pending = false;
+            s_has_map_pose = false;
+            s_hud_view_pending = false;
+            s_has_hud_view = false;
+            s_telemetry_pending = false;
+            s_has_telemetry = false;
             taskEXIT_CRITICAL(&s_state_mux);
 
             s_tx_event.type = ARAHIN_BLE_EVT_DISCONNECTED;
@@ -941,6 +999,16 @@ esp_err_t ble_arahin_init(QueueHandle_t event_queue)
     s_event_queue = event_queue;
     memset(&s_rx_nav_state, 0, sizeof(s_rx_nav_state));
     memset(&s_nav_state, 0, sizeof(s_nav_state));
+    memset(&s_latest_map_pose, 0, sizeof(s_latest_map_pose));
+    memset(&s_latest_hud_view, 0, sizeof(s_latest_hud_view));
+    memset(&s_latest_telemetry, 0, sizeof(s_latest_telemetry));
+    s_nav_evt_pending = false;
+    s_has_map_pose = false;
+    s_map_pose_pending = false;
+    s_has_hud_view = false;
+    s_hud_view_pending = false;
+    s_has_telemetry = false;
+    s_telemetry_pending = false;
     memset(&s_tx_event, 0, sizeof(s_tx_event));
 #ifdef CONFIG_SPIRAM
     (void)ensure_route_rx_buf();
@@ -1000,7 +1068,56 @@ void ble_arahin_get_latest_nav(arahin_nav_state_t *out)
     }
     taskENTER_CRITICAL(&s_state_mux);
     *out = s_nav_state;
+    s_nav_evt_pending = false;
     taskEXIT_CRITICAL(&s_state_mux);
+}
+
+bool ble_arahin_get_latest_map_pose(arahin_map_pose_t *out_pose)
+{
+    if (out_pose == NULL || !s_initialized) {
+        return false;
+    }
+    bool ok = false;
+    taskENTER_CRITICAL(&s_state_mux);
+    if (s_has_map_pose) {
+        *out_pose = s_latest_map_pose;
+        ok = true;
+    }
+    s_map_pose_pending = false;
+    taskEXIT_CRITICAL(&s_state_mux);
+    return ok;
+}
+
+bool ble_arahin_get_latest_hud_view(arahin_hud_view_t *out_view)
+{
+    if (out_view == NULL || !s_initialized) {
+        return false;
+    }
+    bool ok = false;
+    taskENTER_CRITICAL(&s_state_mux);
+    if (s_has_hud_view) {
+        *out_view = s_latest_hud_view;
+        ok = true;
+    }
+    s_hud_view_pending = false;
+    taskEXIT_CRITICAL(&s_state_mux);
+    return ok;
+}
+
+bool ble_arahin_get_latest_telemetry(arahin_telemetry_sync_t *out_tel)
+{
+    if (out_tel == NULL || !s_initialized) {
+        return false;
+    }
+    bool ok = false;
+    taskENTER_CRITICAL(&s_state_mux);
+    if (s_has_telemetry) {
+        *out_tel = s_latest_telemetry;
+        ok = true;
+    }
+    s_telemetry_pending = false;
+    taskEXIT_CRITICAL(&s_state_mux);
+    return ok;
 }
 
 esp_err_t ble_arahin_send_signal(uint8_t signal, uint16_t p1, uint16_t p2)

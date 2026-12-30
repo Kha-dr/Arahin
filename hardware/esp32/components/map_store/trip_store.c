@@ -34,10 +34,6 @@ static const char *TAG = "trip_store";
 #define TRIP_QUOTA_FLASH_KB         2048U
 #define TRIP_QUOTA_SD_KB            65536U
 
-#define TRIP_START_SPEED_X10        50U
-#define TRIP_START_MIN_FIXES        3U
-#define TRIP_START_MIN_TIME_US      5000000LL
-
 #define TRIP_SAMPLE_MIN_SPEED_X10   30U
 #define TRIP_SAMPLE_MIN_DT_S        2LL
 #define TRIP_SAMPLE_MAX_DT_S        10LL
@@ -65,6 +61,12 @@ static SemaphoreHandle_t s_mutex = NULL;
 static bool s_initialized = false;
 static bool s_enabled = true;
 static bool s_recording = false;
+static trip_rec_state_t s_rec_state = TRIP_REC_IDLE;
+
+static bool     s_has_last_fix = false;
+static int32_t  s_last_fix_lat_e7 = 0;
+static int32_t  s_last_fix_lng_e7 = 0;
+static uint16_t s_last_fix_spd_x10 = 0U;
 
 static char s_trips_dir[32] = {0};
 static char s_active_path[64] = {0};
@@ -79,9 +81,6 @@ static uint16_t s_flushed_points = 0U;
 
 static trip_point_t s_buf[TRIP_BUF_CAP];
 static uint16_t s_buf_count = 0U;
-
-static uint16_t s_move_streak_count = 0U;
-static int64_t  s_move_streak_start_us = 0;
 
 static int32_t  s_last_pt_lat_e7 = 0;
 static int32_t  s_last_pt_lng_e7 = 0;
@@ -324,6 +323,7 @@ static void reset_recording_state_locked(void)
         s_file = NULL;
     }
     s_recording = false;
+    s_rec_state = TRIP_REC_IDLE;
     s_active_trip_id = 0U;
     s_active_path[0] = '\0';
     s_distance_accum_m = 0.0f;
@@ -488,13 +488,6 @@ void trip_store_set_enabled(bool enabled)
 
     xSemaphoreTake(s_mutex, portMAX_DELAY);
     s_enabled = enabled;
-    if (!enabled) {
-        s_move_streak_count = 0U;
-        s_move_streak_start_us = 0;
-        if (s_recording) {
-            flush_and_close_locked();
-        }
-    }
 
     nvs_handle_t nvs = 0;
     if (nvs_open(TRIP_NVS_NAMESPACE, NVS_READWRITE, &nvs) == ESP_OK) {
@@ -517,6 +510,67 @@ bool trip_store_is_enabled(void)
     return en;
 }
 
+trip_rec_state_t trip_store_toggle_manual(bool has_gps_fix, uint32_t *out_saved_dist_m)
+{
+    if (out_saved_dist_m != NULL) {
+        *out_saved_dist_m = 0U;
+    }
+    if (!s_initialized || s_mutex == NULL) {
+        return TRIP_REC_IDLE;
+    }
+
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    trip_rec_state_t ret = s_rec_state;
+
+    if (s_rec_state == TRIP_REC_IDLE) {
+        if (has_gps_fix) {
+            if (!map_store_is_ready()) {
+                s_rec_state = TRIP_REC_IDLE;
+            } else if (s_has_last_fix) {
+                if (start_trip_locked(s_last_fix_lat_e7, s_last_fix_lng_e7,
+                                      s_last_fix_spd_x10, esp_timer_get_time())) {
+                    s_rec_state = TRIP_REC_ACTIVE;
+                } else {
+                    s_rec_state = TRIP_REC_IDLE;
+                }
+            } else {
+                s_rec_state = TRIP_REC_ACTIVE;
+            }
+        } else {
+            s_rec_state = TRIP_REC_WAIT_GPS;
+        }
+        ret = s_rec_state;
+    } else if (s_rec_state == TRIP_REC_WAIT_GPS) {
+        s_rec_state = TRIP_REC_IDLE;
+        ret = TRIP_REC_IDLE;
+    } else {
+        uint32_t dist_m = s_recording ? (uint32_t)lroundf(s_distance_accum_m) : 0U;
+        if (s_recording) {
+            flush_and_close_locked();
+        } else {
+            s_rec_state = TRIP_REC_IDLE;
+        }
+        if (out_saved_dist_m != NULL) {
+            *out_saved_dist_m = dist_m;
+        }
+        ret = TRIP_REC_IDLE;
+    }
+
+    xSemaphoreGive(s_mutex);
+    return ret;
+}
+
+trip_rec_state_t trip_store_get_rec_state(void)
+{
+    if (s_mutex == NULL) {
+        return TRIP_REC_IDLE;
+    }
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    trip_rec_state_t st = s_rec_state;
+    xSemaphoreGive(s_mutex);
+    return st;
+}
+
 void trip_store_feed_fix(int32_t lat_e7, int32_t lng_e7, uint16_t speed_kmh_x10,
                          uint32_t utc_sec_of_day, bool has_time)
 {
@@ -529,12 +583,12 @@ void trip_store_feed_fix(int32_t lat_e7, int32_t lng_e7, uint16_t speed_kmh_x10,
 
     xSemaphoreTake(s_mutex, portMAX_DELAY);
 
-    if (!s_enabled || !map_store_is_ready()) {
-        s_move_streak_count = 0U;
-        s_move_streak_start_us = 0;
-        if (s_recording && !s_enabled) {
-            flush_and_close_locked();
-        }
+    s_has_last_fix = true;
+    s_last_fix_lat_e7 = lat_e7;
+    s_last_fix_lng_e7 = lng_e7;
+    s_last_fix_spd_x10 = speed_kmh_x10;
+
+    if (!map_store_is_ready()) {
         xSemaphoreGive(s_mutex);
         return;
     }
@@ -542,20 +596,10 @@ void trip_store_feed_fix(int32_t lat_e7, int32_t lng_e7, uint16_t speed_kmh_x10,
     int64_t now_us = esp_timer_get_time();
 
     if (!s_recording) {
-        if (speed_kmh_x10 >= TRIP_START_SPEED_X10) {
-            if (s_move_streak_count == 0U) {
-                s_move_streak_start_us = now_us;
+        if (s_rec_state == TRIP_REC_WAIT_GPS || s_rec_state == TRIP_REC_ACTIVE) {
+            if (start_trip_locked(lat_e7, lng_e7, speed_kmh_x10, now_us)) {
+                s_rec_state = TRIP_REC_ACTIVE;
             }
-            s_move_streak_count++;
-            if (s_move_streak_count >= TRIP_START_MIN_FIXES ||
-                (now_us - s_move_streak_start_us) >= TRIP_START_MIN_TIME_US) {
-                (void)start_trip_locked(lat_e7, lng_e7, speed_kmh_x10, now_us);
-                s_move_streak_count = 0U;
-                s_move_streak_start_us = 0;
-            }
-        } else {
-            s_move_streak_count = 0U;
-            s_move_streak_start_us = 0;
         }
         xSemaphoreGive(s_mutex);
         return;

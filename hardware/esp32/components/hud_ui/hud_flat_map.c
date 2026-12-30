@@ -175,8 +175,8 @@ static inline void project_vertex(const flat_map_proj_t *p,
         sy = (float)p->rider_y_px - (dy * p->scale_px_per_m);
     }
 
-    *out_sx = (int32_t)lroundf(sx);
-    *out_sy = (int32_t)lroundf(sy);
+    *out_sx = (int32_t)(sx >= 0.0f ? (sx + 0.5f) : (sx - 0.5f));
+    *out_sy = (int32_t)(sy >= 0.0f ? (sy + 0.5f) : (sy - 0.5f));
 }
 
 static bool append_akt_tier_segs(const uint8_t *buf, size_t tile_len,
@@ -188,10 +188,6 @@ static bool append_akt_tier_segs(const uint8_t *buf, size_t tile_len,
                                  bool is_minor_tier, bool has_elev)
 {
     const int32_t horizon_y = proj->horizon_y;
-    int32_t fade_band = (proj->disp_h * 16) / 100;
-    if (fade_band < 1) {
-        fade_band = 1;
-    }
     int32_t denom = proj->rider_y_px - horizon_y;
     if (denom < 1) {
         denom = 1;
@@ -240,19 +236,37 @@ static bool append_akt_tier_segs(const uint8_t *buf, size_t tile_len,
             bool draw_seg = true;
             lv_opa_t seg_opa = base_opa;
             int32_t seg_width = base_width;
+            int32_t cx0 = x0;
+            int32_t cy0 = y0;
+            int32_t cx1 = x1;
+            int32_t cy1 = y1;
 
             if (proj->is_3d) {
-                if ((y0 < horizon_y && y1 < horizon_y) ||
+                if ((cy0 <= horizon_y && cy1 <= horizon_y) ||
                     (is_minor_tier && dy0 > 150.0f && dy1 > 150.0f)) {
                     draw_seg = false;
+                } else if (cy0 < horizon_y || cy1 < horizon_y) {
+                    int32_t seg_dy = cy1 - cy0;
+                    if (seg_dy != 0) {
+                        int32_t hx = cx0 + (int32_t)(((int64_t)(cx1 - cx0) * (int64_t)(horizon_y - cy0)) / (int64_t)seg_dy);
+                        if (cy0 < horizon_y) {
+                            cx0 = hx;
+                            cy0 = horizon_y;
+                        } else {
+                            cx1 = hx;
+                            cy1 = horizon_y;
+                        }
+                    } else {
+                        draw_seg = false;
+                    }
                 }
             }
 
             if (draw_seg) {
-                int32_t min_x = (x0 < x1) ? x0 : x1;
-                int32_t max_x = (x0 > x1) ? x0 : x1;
-                int32_t min_y = (y0 < y1) ? y0 : y1;
-                int32_t max_y = (y0 > y1) ? y0 : y1;
+                int32_t min_x = (cx0 < cx1) ? cx0 : cx1;
+                int32_t max_x = (cx0 > cx1) ? cx0 : cx1;
+                int32_t min_y = (cy0 < cy1) ? cy0 : cy1;
+                int32_t max_y = (cy0 > cy1) ? cy0 : cy1;
 
                 if (max_x < -AKT_CLIP_MARGIN_PX || min_x > (proj->disp_w + AKT_CLIP_MARGIN_PX) ||
                     max_y < -AKT_CLIP_MARGIN_PX || min_y > (proj->disp_h + AKT_CLIP_MARGIN_PX)) {
@@ -261,17 +275,8 @@ static bool append_akt_tier_segs(const uint8_t *buf, size_t tile_len,
             }
 
             if (draw_seg && proj->is_3d) {
-                int32_t mid_y = (y0 + y1) / 2;
-                if (mid_y < (horizon_y + fade_band)) {
-                    int32_t t = mid_y - horizon_y;
-                    int32_t faded = (t <= 0) ? 0 : (((int32_t)base_opa * t) / fade_band);
-                    if (faded < 16) {
-                        draw_seg = false;
-                    } else {
-                        seg_opa = (lv_opa_t)faded;
-                    }
-                }
-                if (draw_seg && base_width > 1) {
+                int32_t mid_y = (cy0 + cy1) / 2;
+                if (base_width > 1) {
                     int32_t dy_span = clamp_i32(mid_y - horizon_y, 0, denom);
                     seg_width = clamp_i32(w_min + (((base_width - w_min) * dy_span) / denom),
                                           1, base_width);
@@ -282,10 +287,10 @@ static bool append_akt_tier_segs(const uint8_t *buf, size_t tile_len,
                 if (seg_width < 1) {
                     seg_width = 1;
                 }
-                int16_t sx0 = clamp_seg_i16(x0);
-                int16_t sy0 = clamp_seg_i16(y0);
-                int16_t sx1 = clamp_seg_i16(x1);
-                int16_t sy1 = clamp_seg_i16(y1);
+                int16_t sx0 = clamp_seg_i16(cx0);
+                int16_t sy0 = clamp_seg_i16(cy0);
+                int16_t sx1 = clamp_seg_i16(cx1);
+                int16_t sy1 = clamp_seg_i16(cy1);
                 int16_t y_lo = (sy0 < sy1) ? sy0 : sy1;
                 int16_t y_hi = (sy0 > sy1) ? sy0 : sy1;
 
@@ -373,12 +378,18 @@ void hud_flat_map_prepare_at(int32_t disp_w, int32_t disp_h,
 
 #if defined(CONFIG_SPIRAM) && CONFIG_SPIRAM
     if (s_map_segs == NULL) {
-        s_map_segs = (flat_map_seg_t *)heap_caps_malloc(
-            sizeof(flat_map_seg_t) * (size_t)BOARD_MAP_MAX_SEGMENTS,
-            MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        size_t seg_bytes = sizeof(flat_map_seg_t) * (size_t)BOARD_MAP_MAX_SEGMENTS;
+        /* Prefer internal SRAM for the hot per-strip segment table when compact (<=16 KB) */
+        if (seg_bytes <= 16384U) {
+            s_map_segs = (flat_map_seg_t *)heap_caps_malloc(
+                seg_bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        }
         if (s_map_segs == NULL) {
-            s_map_segs = (flat_map_seg_t *)malloc(
-                sizeof(flat_map_seg_t) * (size_t)BOARD_MAP_MAX_SEGMENTS);
+            s_map_segs = (flat_map_seg_t *)heap_caps_malloc(
+                seg_bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        }
+        if (s_map_segs == NULL) {
+            s_map_segs = (flat_map_seg_t *)malloc(seg_bytes);
         }
         if (s_map_segs == NULL) {
             s_fm.last_any_tile_cached = false;
@@ -386,12 +397,17 @@ void hud_flat_map_prepare_at(int32_t disp_w, int32_t disp_h,
         }
     }
     if (s_sorted_idx == NULL) {
-        s_sorted_idx = (uint16_t *)heap_caps_malloc(
-            sizeof(uint16_t) * (size_t)BOARD_MAP_MAX_SEGMENTS,
-            MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        size_t idx_bytes = sizeof(uint16_t) * (size_t)BOARD_MAP_MAX_SEGMENTS;
+        if (idx_bytes <= 4096U) {
+            s_sorted_idx = (uint16_t *)heap_caps_malloc(
+                idx_bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        }
         if (s_sorted_idx == NULL) {
-            s_sorted_idx = (uint16_t *)malloc(
-                sizeof(uint16_t) * (size_t)BOARD_MAP_MAX_SEGMENTS);
+            s_sorted_idx = (uint16_t *)heap_caps_malloc(
+                idx_bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        }
+        if (s_sorted_idx == NULL) {
+            s_sorted_idx = (uint16_t *)malloc(idx_bytes);
         }
         if (s_sorted_idx == NULL) {
             s_fm.last_any_tile_cached = false;
@@ -472,8 +488,8 @@ void hud_flat_map_prepare_at(int32_t disp_w, int32_t disp_h,
         int32_t w_tier1 = clamp_i32((route_width_px * 95 + 50) / 100, 1, 3);
         int32_t w_tier2 = clamp_i32((route_width_px * 68 + 50) / 100, 1, 2);
 #else
-        int32_t w_tier0 = clamp_i32((route_width_px * 115 + 50) / 100, disp_w >= 360 ? 9 : 5, disp_w >= 360 ? 48 : 30);
-        int32_t w_tier1 = clamp_i32((route_width_px * 95 + 50) / 100, disp_w >= 360 ? 7 : 4, disp_w >= 360 ? 40 : 25);
+        int32_t w_tier0 = clamp_i32((route_width_px * 132 + 50) / 100, disp_w >= 360 ? 11 : 6, disp_w >= 360 ? 54 : 34);
+        int32_t w_tier1 = clamp_i32((route_width_px * 108 + 50) / 100, disp_w >= 360 ? 8 : 5, disp_w >= 360 ? 44 : 28);
         int32_t w_tier2 = clamp_i32((route_width_px * 68 + 50) / 100, disp_w >= 360 ? 4 : 2, disp_w >= 360 ? 28 : 18);
 #endif
 
@@ -599,8 +615,13 @@ void hud_flat_map_draw_elev(lv_layer_t *layer, uint8_t elev,
         uint32_t start = s_elev_start[elev];
         uint32_t end = s_elev_end[elev];
         dsc.color = lv_color_hex(0x000000U);
+#if BOARD_DISP_COLOR_MODE != BOARD_COLOR_MONO_1BIT
+        dsc.round_start = 1;
+        dsc.round_end = 1;
+#else
         dsc.round_start = 0;
         dsc.round_end = 0;
+#endif
         for (uint32_t idx = start; idx < end; idx++) {
             const flat_map_seg_t *seg = &s_map_segs[s_sorted_idx[idx]];
             if (((int32_t)seg->max_y + casing_pad) < clip_y1 ||
@@ -617,8 +638,6 @@ void hud_flat_map_draw_elev(lv_layer_t *layer, uint8_t elev,
         }
     }
 
-    dsc.round_start = 1;
-    dsc.round_end = 1;
     for (int t = 2; t >= 0; t--) {
         uint32_t b = ((uint32_t)elev * 3U) + (uint32_t)(2 - t);
         uint32_t start = s_bucket_start[b];
@@ -626,6 +645,13 @@ void hud_flat_map_draw_elev(lv_layer_t *layer, uint8_t elev,
         if (start == end) {
             continue;
         }
+#if BOARD_DISP_COLOR_MODE != BOARD_COLOR_MONO_1BIT
+        dsc.round_start = (t < 2) ? 1 : 0;
+        dsc.round_end = 1;
+#else
+        dsc.round_start = 0;
+        dsc.round_end = 0;
+#endif
         dsc.color = tier_cols[t];
         for (uint32_t idx = start; idx < end; idx++) {
             const flat_map_seg_t *seg = &s_map_segs[s_sorted_idx[idx]];

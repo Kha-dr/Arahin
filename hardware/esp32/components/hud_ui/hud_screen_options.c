@@ -13,6 +13,7 @@ typedef enum {
 #if (BOARD_HAS_SDCARD || BOARD_HAS_FLASH_STORAGE)
     OPT_ROW_ENGINE,
 #endif
+    OPT_ROW_REROUTE,
     OPT_ROW_ZOOM,
 #if BOARD_DISP_BRIGHTNESS_STEPS > 0
     OPT_ROW_BRIGHTNESS,
@@ -32,6 +33,11 @@ static const char *const s_row_titles[OPT_ROW_COUNT] = {
 #if (BOARD_HAS_SDCARD || BOARD_HAS_FLASH_STORAGE)
     "STYLE",
 #endif
+#if (BOARD_DISPLAY_WIDTH < 180 || BOARD_DISPLAY_HEIGHT < 180)
+    "RRT",
+#else
+    "REROUTE",
+#endif
     "ZOOM",
 #if BOARD_DISP_BRIGHTNESS_STEPS > 0
     "BRIGHTNESS",
@@ -50,6 +56,7 @@ static const hud_option_action_t s_row_actions[OPT_ROW_COUNT] = {
 #if (BOARD_HAS_SDCARD || BOARD_HAS_FLASH_STORAGE)
     HUD_OPT_TOGGLE_ENGINE,
 #endif
+    HUD_OPT_TOGGLE_REROUTE,
     HUD_OPT_STEP_ZOOM,
 #if BOARD_DISP_BRIGHTNESS_STEPS > 0
     HUD_OPT_STEP_BRIGHTNESS,
@@ -71,6 +78,10 @@ static lv_obj_t *s_title_label = NULL;
 static lv_obj_t *s_rows[OPT_ROW_COUNT];
 static lv_obj_t *s_title_labels[OPT_ROW_COUNT];
 static lv_obj_t *s_val_labels[OPT_ROW_COUNT];
+static lv_obj_t *s_scroll_up_line = NULL;
+static lv_obj_t *s_scroll_dn_line = NULL;
+static lv_point_precise_t s_scroll_up_pts[3];
+static lv_point_precise_t s_scroll_dn_pts[3];
 static lv_obj_t *s_ver_label = NULL;
 
 /* Zero-heap static string buffers for row values */
@@ -79,6 +90,7 @@ static char s_val_bufs[OPT_ROW_COUNT][16] = {
 #if (BOARD_HAS_SDCARD || BOARD_HAS_FLASH_STORAGE)
     "MINIMAL",
 #endif
+    "AUTO",
     "2.0x",
 #if BOARD_DISP_BRIGHTNESS_STEPS > 0
     "50%",
@@ -91,9 +103,15 @@ static char s_val_bufs[OPT_ROW_COUNT][16] = {
 #endif
     "IDLE",
 };
-static char s_ver_buf[16];
+static char s_ver_buf[28];
 
 static int s_selected_idx = 0;
+static int s_scroll_top = 0;
+static int32_t s_opt_area_top = 0;
+static int32_t s_opt_row_h = 0;
+static int32_t s_opt_row_gap = 0;
+static int32_t s_opt_row_x = 0;
+static int s_opt_visible_rows = 5;
 static uint32_t s_accent_hex = OPT_DEFAULT_ACCENT;
 static bool s_ble_connected = false;
 static bool s_is_dimmed = false;
@@ -102,6 +120,7 @@ static bool s_cached_tbt = true;
 #if (BOARD_HAS_SDCARD || BOARD_HAS_FLASH_STORAGE)
 static bool s_cached_flat_map = false;
 #endif
+static bool s_cached_auto_reroute = true;
 static uint16_t s_cached_zoom_100 = 200U;
 #if BOARD_DISP_BRIGHTNESS_STEPS > 0
 static uint8_t s_cached_brightness = 50U;
@@ -151,8 +170,58 @@ static void update_value_colors(void)
             uint32_t eng_col = map_store_is_ready() ? s_accent_hex : HUD_COLOR_PILL_DIM_TXT;
             lv_obj_set_style_text_color(s_val_labels[i], lv_color_hex(eng_col), LV_PART_MAIN);
 #endif
+        } else if (i == OPT_ROW_REROUTE) {
+            uint32_t rrt_col = s_cached_auto_reroute ? s_accent_hex : HUD_COLOR_AMBER;
+            lv_obj_set_style_text_color(s_val_labels[i], lv_color_hex(rrt_col), LV_PART_MAIN);
         } else {
             lv_obj_set_style_text_color(s_val_labels[i], lv_color_hex(s_accent_hex), LV_PART_MAIN);
+        }
+    }
+}
+
+static void update_footer_label(void)
+{
+    if (s_scroll_up_line != NULL) {
+        if (s_scroll_top > 0) {
+            lv_obj_remove_flag(s_scroll_up_line, LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_obj_add_flag(s_scroll_up_line, LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+    if (s_scroll_dn_line != NULL) {
+        if ((s_scroll_top + s_opt_visible_rows) < OPT_ROW_COUNT) {
+            lv_obj_remove_flag(s_scroll_dn_line, LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_obj_add_flag(s_scroll_dn_line, LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+}
+
+static void update_window_layout(void)
+{
+    int max_top = (OPT_ROW_COUNT > s_opt_visible_rows) ? (OPT_ROW_COUNT - s_opt_visible_rows) : 0;
+    if (s_selected_idx < s_scroll_top) {
+        s_scroll_top = s_selected_idx;
+    } else if (s_selected_idx >= (s_scroll_top + s_opt_visible_rows)) {
+        s_scroll_top = s_selected_idx - s_opt_visible_rows + 1;
+    }
+    if (s_scroll_top < 0) {
+        s_scroll_top = 0;
+    } else if (s_scroll_top > max_top) {
+        s_scroll_top = max_top;
+    }
+
+    for (int i = 0; i < OPT_ROW_COUNT; i++) {
+        if (s_rows[i] == NULL) {
+            continue;
+        }
+        int slot = i - s_scroll_top;
+        if (slot >= 0 && slot < s_opt_visible_rows) {
+            int32_t row_y = s_opt_area_top + (slot * (s_opt_row_h + s_opt_row_gap));
+            lv_obj_set_pos(s_rows[i], s_opt_row_x, row_y);
+            lv_obj_remove_flag(s_rows[i], LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_obj_add_flag(s_rows[i], LV_OBJ_FLAG_HIDDEN);
         }
     }
 }
@@ -161,6 +230,7 @@ lv_obj_t *hud_screen_options_create(lv_obj_t *parent, const hud_theme_palette_t 
 {
     s_accent_hex = (theme != NULL) ? theme->accent_hex : OPT_DEFAULT_ACCENT;
     s_selected_idx = 0;
+    s_scroll_top = 0;
 
     s_root = lv_obj_create(parent);
     lv_obj_set_pos(s_root, 0, 0);
@@ -190,22 +260,30 @@ lv_obj_t *hud_screen_options_create(lv_obj_t *parent, const hud_theme_palette_t 
     lv_label_set_text_static(s_title_label, "OPTIONS");
     lv_obj_set_style_text_font(s_title_label, HUD_FONT_DIST, LV_PART_MAIN);
     lv_obj_set_style_text_color(s_title_label, lv_color_hex(s_accent_hex), LV_PART_MAIN);
-    lv_obj_align(s_title_label, LV_ALIGN_CENTER, 0, ((HUD_H * 11) / 100) - HUD_CY);
+    lv_obj_align(s_title_label, LV_ALIGN_CENTER, 0, ((HUD_H * 10) / 100) - HUD_CY);
 
-    const int32_t row_w = (HUD_W * 68) / 100;
-    const int32_t area_top = (HUD_H * 22) / 100;
-    const int32_t area_bot = (HUD_H * 78) / 100;
+    s_opt_visible_rows = (HUD_MIN_DIM >= 320) ? 6 : ((HUD_MIN_DIM >= 180) ? 4 : 3);
+    if (s_opt_visible_rows > OPT_ROW_COUNT) {
+        s_opt_visible_rows = OPT_ROW_COUNT;
+    }
+
+    const int32_t row_w = (HUD_W * 70) / 100;
+    const int32_t area_top = (HUD_H * 18) / 100;
+    const int32_t area_bot = (HUD_H * 77) / 100;
     const int32_t row_gap = (HUD_MIN_DIM >= 360) ? 6 : 2;
-    const int32_t row_h = ((area_bot - area_top) - ((OPT_ROW_COUNT - 1) * row_gap)) / OPT_ROW_COUNT;
+    const int32_t row_h = ((area_bot - area_top) - ((s_opt_visible_rows - 1) * row_gap)) / s_opt_visible_rows;
     const int32_t row_x = (HUD_W - row_w) / 2;
-    const int32_t radius = HUD_SCALE(6);
-    const int32_t pad_h = HUD_SCALE(6);
+    const int32_t radius = HUD_SCALE(7);
+    const int32_t pad_h = HUD_SCALE(9);
+
+    s_opt_area_top = area_top;
+    s_opt_row_h = row_h;
+    s_opt_row_gap = row_gap;
+    s_opt_row_x = row_x;
 
     for (int i = 0; i < OPT_ROW_COUNT; i++) {
-        int32_t row_y = area_top + (i * (row_h + row_gap));
-
         lv_obj_t *row = lv_obj_create(s_root);
-        lv_obj_set_pos(row, row_x, row_y);
+        lv_obj_set_pos(row, row_x, area_top);
         lv_obj_set_size(row, row_w, row_h);
         lv_obj_set_style_radius(row, radius, LV_PART_MAIN);
         lv_obj_set_style_pad_left(row, pad_h, LV_PART_MAIN);
@@ -230,14 +308,53 @@ lv_obj_t *hud_screen_options_create(lv_obj_t *parent, const hud_theme_palette_t 
         s_val_labels[i] = val_lbl;
     }
 
+    /* Crisp vector scroll chevrons (up above list, down above version label) */
+    const int32_t chev_w = (HUD_MIN_DIM >= 360) ? 16 : 10;
+    const int32_t chev_h = (HUD_MIN_DIM >= 360) ? 7 : 4;
+    const int32_t chev_stroke = (HUD_MIN_DIM >= 360) ? 3 : 2;
+    const int32_t chev_pad = chev_stroke + 1;
+
+    s_scroll_up_pts[0].x = (lv_value_precise_t)chev_pad;
+    s_scroll_up_pts[0].y = (lv_value_precise_t)(chev_pad + chev_h);
+    s_scroll_up_pts[1].x = (lv_value_precise_t)(chev_pad + (chev_w / 2));
+    s_scroll_up_pts[1].y = (lv_value_precise_t)chev_pad;
+    s_scroll_up_pts[2].x = (lv_value_precise_t)(chev_pad + chev_w);
+    s_scroll_up_pts[2].y = (lv_value_precise_t)(chev_pad + chev_h);
+
+    s_scroll_up_line = lv_line_create(s_root);
+    lv_line_set_points(s_scroll_up_line, s_scroll_up_pts, 3U);
+    lv_obj_set_style_line_color(s_scroll_up_line, lv_color_hex(s_accent_hex), LV_PART_MAIN);
+    lv_obj_set_style_line_width(s_scroll_up_line, chev_stroke, LV_PART_MAIN);
+    lv_obj_set_style_line_rounded(s_scroll_up_line, true, LV_PART_MAIN);
+    lv_obj_remove_flag(s_scroll_up_line, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_pos(s_scroll_up_line, HUD_CX - ((chev_w / 2) + chev_pad),
+                   area_top - chev_h - (chev_pad * 2) - 2);
+
+    s_scroll_dn_pts[0].x = (lv_value_precise_t)chev_pad;
+    s_scroll_dn_pts[0].y = (lv_value_precise_t)chev_pad;
+    s_scroll_dn_pts[1].x = (lv_value_precise_t)(chev_pad + (chev_w / 2));
+    s_scroll_dn_pts[1].y = (lv_value_precise_t)(chev_pad + chev_h);
+    s_scroll_dn_pts[2].x = (lv_value_precise_t)(chev_pad + chev_w);
+    s_scroll_dn_pts[2].y = (lv_value_precise_t)chev_pad;
+
+    s_scroll_dn_line = lv_line_create(s_root);
+    lv_line_set_points(s_scroll_dn_line, s_scroll_dn_pts, 3U);
+    lv_obj_set_style_line_color(s_scroll_dn_line, lv_color_hex(s_accent_hex), LV_PART_MAIN);
+    lv_obj_set_style_line_width(s_scroll_dn_line, chev_stroke, LV_PART_MAIN);
+    lv_obj_set_style_line_rounded(s_scroll_dn_line, true, LV_PART_MAIN);
+    lv_obj_remove_flag(s_scroll_dn_line, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_pos(s_scroll_dn_line, HUD_CX - ((chev_w / 2) + chev_pad), area_bot + 6);
+
     snprintf(s_ver_buf, sizeof(s_ver_buf), "v%u.%u.%u",
              (unsigned)FW_MAJ, (unsigned)FW_MIN, (unsigned)FW_PAT);
     s_ver_label = lv_label_create(s_root);
     lv_label_set_text_static(s_ver_label, s_ver_buf);
     lv_obj_set_style_text_font(s_ver_label, (HUD_MIN_DIM >= 360) ? &hud_font_barlow_18 : LV_FONT_DEFAULT, LV_PART_MAIN);
     lv_obj_set_style_text_color(s_ver_label, lv_color_hex(0x64748BU), LV_PART_MAIN);
-    lv_obj_align(s_ver_label, LV_ALIGN_BOTTOM_MID, 0, -(HUD_H * 10) / 100);
+    lv_obj_align(s_ver_label, LV_ALIGN_BOTTOM_MID, 0, -(HUD_H * 7) / 100);
 
+    update_window_layout();
+    update_footer_label();
     update_selection_styles();
     update_value_colors();
     lv_obj_update_layout(s_root);
@@ -259,6 +376,8 @@ static void apply_options_values(void)
     snprintf(s_val_bufs[OPT_ROW_ENGINE], sizeof(s_val_bufs[OPT_ROW_ENGINE]), "%s",
              map_store_is_ready() ? (s_cached_flat_map ? "ROAD MAP" : "MINIMAL") : "NO MAP");
 #endif
+    snprintf(s_val_bufs[OPT_ROW_REROUTE], sizeof(s_val_bufs[OPT_ROW_REROUTE]), "%s",
+             s_cached_auto_reroute ? "AUTO" : "HOLD");
     snprintf(s_val_bufs[OPT_ROW_ZOOM], sizeof(s_val_bufs[OPT_ROW_ZOOM]), "%u.%ux",
              (unsigned)(s_cached_zoom_100 / 100U), (unsigned)((s_cached_zoom_100 % 100U) / 10U));
 #if BOARD_DISP_BRIGHTNESS_STEPS > 0
@@ -341,6 +460,18 @@ void hud_screen_options_set_engine_label(bool flat_map)
 #endif
 }
 
+void hud_screen_options_set_reroute_label(bool auto_mode)
+{
+    s_cached_auto_reroute = auto_mode;
+
+    if (s_root != NULL && lv_obj_has_flag(s_root, LV_OBJ_FLAG_HIDDEN)) {
+        s_values_dirty = true;
+        return;
+    }
+
+    apply_options_values();
+}
+
 void hud_screen_options_set_zoom_label(uint16_t scale_100)
 {
     s_cached_zoom_100 = scale_100;
@@ -381,6 +512,12 @@ void hud_screen_options_apply_theme(const hud_theme_palette_t *theme)
 
     if (s_title_label != NULL) {
         lv_obj_set_style_text_color(s_title_label, lv_color_hex(s_accent_hex), LV_PART_MAIN);
+    }
+    if (s_scroll_up_line != NULL) {
+        lv_obj_set_style_line_color(s_scroll_up_line, lv_color_hex(s_accent_hex), LV_PART_MAIN);
+    }
+    if (s_scroll_dn_line != NULL) {
+        lv_obj_set_style_line_color(s_scroll_dn_line, lv_color_hex(s_accent_hex), LV_PART_MAIN);
     }
 
     update_selection_styles();
@@ -466,6 +603,8 @@ void hud_screen_options_move(int delta)
         next += OPT_ROW_COUNT;
     }
     s_selected_idx = next;
+    update_window_layout();
+    update_footer_label();
     update_selection_styles();
 }
 
@@ -493,13 +632,14 @@ hud_option_action_t hud_screen_options_tap(int32_t x, int32_t y)
         int32_t hpad = (pass == 0) ? 0 : OPT_TAP_FORGIVENESS_H;
         for (int i = 0; i < OPT_ROW_COUNT; i++) {
             lv_area_t a;
-            if (s_rows[i] == NULL) {
+            if (s_rows[i] == NULL || lv_obj_has_flag(s_rows[i], LV_OBJ_FLAG_HIDDEN)) {
                 continue;
             }
             lv_obj_get_coords(s_rows[i], &a);
             if (x >= (a.x1 - hpad) && x <= (a.x2 + hpad) &&
                 y >= (a.y1 - vpad) && y <= (a.y2 + vpad)) {
                 s_selected_idx = i;
+                update_footer_label();
                 update_selection_styles();
                 return hud_screen_options_activate();
             }
@@ -525,16 +665,28 @@ void hud_screen_options_set_dimmed(bool dimmed)
     }
 #endif
     if (s_title_label != NULL) {
+        lv_anim_delete(s_title_label, NULL);
+        lv_obj_set_style_translate_y(s_title_label, 0, LV_PART_MAIN);
         lv_obj_set_style_opa(s_title_label, sec_opa, LV_PART_MAIN);
+    }
+    if (s_scroll_up_line != NULL) {
+        lv_obj_set_style_opa(s_scroll_up_line, sec_opa, LV_PART_MAIN);
+    }
+    if (s_scroll_dn_line != NULL) {
+        lv_obj_set_style_opa(s_scroll_dn_line, sec_opa, LV_PART_MAIN);
     }
     if (s_ver_label != NULL) {
         lv_obj_set_style_opa(s_ver_label, sec_opa, LV_PART_MAIN);
     }
     for (int i = 0; i < OPT_ROW_COUNT; i++) {
         if (s_rows[i] != NULL) {
+            lv_anim_delete(s_rows[i], NULL);
+            lv_obj_set_style_translate_y(s_rows[i], 0, LV_PART_MAIN);
             lv_obj_set_style_opa(s_rows[i], (i == s_selected_idx) ? sel_opa : sec_opa, LV_PART_MAIN);
         }
     }
+    update_window_layout();
+    update_footer_label();
 }
 
 void hud_screen_options_play_enter_anim(int dir)
@@ -549,8 +701,9 @@ void hud_screen_options_play_enter_anim(int dir)
 
     int32_t offset_y = (dir < 0) ? -HUD_SCALE(18) : HUD_SCALE(18);
     opt_play_enter_item(s_title_label, offset_y, 0U);
-    for (int i = 0; i < OPT_ROW_COUNT; i++) {
-        opt_play_enter_item(s_rows[i], offset_y, (uint32_t)i * 16U);
+    int slot = 0;
+    for (int i = s_scroll_top; i < OPT_ROW_COUNT && slot < s_opt_visible_rows; i++, slot++) {
+        opt_play_enter_item(s_rows[i], offset_y, (uint32_t)slot * 20U);
     }
 #endif
 }

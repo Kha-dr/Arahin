@@ -38,6 +38,18 @@ bool route_store_eval_look_ahead(int32_t live_lat_e7, int32_t live_lng_e7, float
                                  float *out_bearing_deg, float *out_remaining_m,
                                  uint16_t *io_hint_idx, uint16_t *out_la_idx);
 
+bool route_store_eval_off_route(int32_t lat_e7, int32_t lng_e7, float *out_dist_m,
+                                int32_t *out_target_lat_e7, int32_t *out_target_lng_e7,
+                                uint16_t *out_rejoin_idx, bool *out_is_before_start);
+
+bool route_store_nearest_distance_and_bearing(int32_t lat_e7, int32_t lng_e7,
+                                              float *out_dist_m, float *out_bearing_deg);
+
+uint8_t route_store_get_upcoming_level_cue(uint16_t hint_idx, float lookahead_m);
+
+esp_err_t route_store_splice_rejoin(const int32_t *lat_e7, const int32_t *lng_e7,
+                                    uint16_t prefix_count, uint16_t rejoin_idx);
+
 bool route_store_project(int32_t cam_lat_e7, int32_t cam_lng_e7,
                          float cam_heading_deg, float scale_px_per_m,
                          int32_t disp_w, int32_t disp_h, int32_t rider_y_px,

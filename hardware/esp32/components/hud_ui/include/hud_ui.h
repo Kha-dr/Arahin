@@ -30,7 +30,13 @@ typedef enum {
     HUD_OPT_STEP_ROTATION,
     HUD_OPT_DISCONNECT_BLE,
     HUD_OPT_ABOUT,
+    HUD_OPT_TOGGLE_REROUTE,
 } hud_option_action_t;
+
+#define HUD_EDGE_COLOR_THEME 0U
+#define HUD_EDGE_COLOR_GREEN 1U
+#define HUD_EDGE_COLOR_AMBER 2U
+#define HUD_EDGE_COLOR_RED   3U
 
 /**
  * @brief Initialize the resolution-independent LVGL HUD UI on the target display.
@@ -130,7 +136,7 @@ void hud_ui_set_road_width(uint8_t width_px);
 /**
  * @brief Update HUD view alignment, arrow size, overlays, 3D mode, compass heading, and perspective tilt angle (0..65 deg).
  */
-void hud_ui_set_view(uint8_t rider_y_240, uint8_t arrow_size_px, bool show_tbt, bool show_ghost, bool is_3d, uint16_t heading_deg, uint8_t tilt_deg);
+void hud_ui_set_view(uint8_t rider_y_240, uint8_t arrow_size_px, bool show_tbt, bool show_ghost, bool is_3d, uint16_t heading_deg, uint8_t tilt_deg, uint8_t tbt_height_pct);
 
 /**
  * @brief Fast-path live heading update driven by the onboard IMU (40-50 Hz).
@@ -227,6 +233,31 @@ void hud_ui_set_dimmed(bool dimmed);
  * @brief Play smooth wake entrance animation for the active HUD or Standby screen.
  */
 void hud_ui_play_wake_anim(void);
+
+/**
+ * @brief Flash the unified edge ring once in the requested color id.
+ */
+void hud_ui_edge_flash(uint8_t color_id);
+
+/**
+ * @brief Set the unified edge ring progress fill (0..1000 permille) and color id.
+ */
+void hud_ui_edge_set_progress(uint16_t permille_0_1000, uint8_t color_id);
+
+/**
+ * @brief Update the recording indicator dot (0=idle, 1=wait_gps, 2=active).
+ */
+void hud_ui_set_recording(uint8_t rec_state);
+
+/**
+ * @brief Sync the AUTO / HOLD reroute label in Board Options.
+ */
+void hud_ui_set_auto_reroute(bool auto_mode);
+
+/**
+ * @brief Show or hide the off-route amber status pill.
+ */
+void hud_ui_set_off_route(bool active, bool is_before_start, uint32_t dist_m);
 
 #ifdef CONFIG_ARAHIN_DEV_METRICS
 /**

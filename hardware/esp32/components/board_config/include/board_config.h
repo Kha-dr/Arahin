@@ -70,12 +70,12 @@ extern "C" {
 #endif
 
 // Board power and sleep hook functions (weak defaults in power_mgr.c; board_light_sleep_pins_init is mandatory)
-esp_err_t board_power_early_init(void) __attribute__((weak));
-esp_err_t board_power_init(void) __attribute__((weak));
-bool board_power_is_charging(void) __attribute__((weak));
-uint32_t board_power_get_battery_mv(void) __attribute__((weak));
-void board_power_pre_sleep(void) __attribute__((weak));
-void board_power_post_wake(void) __attribute__((weak));
+esp_err_t board_power_early_init(void);
+esp_err_t board_power_init(void);
+bool board_power_is_charging(void);
+uint32_t board_power_get_battery_mv(void);
+void board_power_pre_sleep(void);
+void board_power_post_wake(void);
 void board_light_sleep_pins_init(void);
 
 // Board display hook functions (implemented in boards/<board_id>/board_display.c)
@@ -84,7 +84,7 @@ esp_err_t board_display_create_panel(esp_lcd_panel_io_handle_t *out_io,
                                      esp_lcd_panel_handle_t *out_panel);
 esp_err_t board_display_set_brightness(esp_lcd_panel_io_handle_t io, uint8_t pct);
 #endif
-void board_display_round_area(int32_t *x1, int32_t *y1, int32_t *x2, int32_t *y2) __attribute__((weak));
+void board_display_round_area(int32_t *x1, int32_t *y1, int32_t *x2, int32_t *y2);
 
 // ============================================================================
 // Category A: Mandatory Board Definitions (compile-time #error if missing)
