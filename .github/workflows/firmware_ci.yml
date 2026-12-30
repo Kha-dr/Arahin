@@ -4,7 +4,6 @@ on:
   push:
     branches:
       - main
-      - development
     paths:
       - "hardware/esp32/**"
       - ".github/workflows/firmware_ci.yml"
@@ -200,7 +199,7 @@ jobs:
             --flash-size "${FLASH_SIZE}"
             -o "${TARGET_BIN}")
           if [ -n "${EXTRA_IDF_ARGS}" ]; then
-            CMD+=(--extra-idf-args "${EXTRA_IDF_ARGS}")
+            CMD+=("--extra-idf-args=${EXTRA_IDF_ARGS}")
           fi
           "${CMD[@]}"
 
