@@ -411,6 +411,36 @@
   $: effectiveShowLanes = isDummyPreview ? true : $activeTbtGuidance.showLanes;
   $: effectiveIsTurnNow = isDummyPreview ? false : ($activeTbtGuidance.distanceToManeuverMeters <= NAVIGATION_CONFIG.TBT_MANEUVER_TRIGGER_METERS);
   $: showTbt = ($hudConfig.showTurnByTurn ?? true) && (isDummyPreview || (!($isLookAheadMode || $lookAheadOffset > 0) && Boolean($currentRoute && effectiveTbtStep)));
+  $: isMicroHud = (() => {
+    const isCube = $hudConfig.shape === 'cube';
+    const isQuarterTurn = isCube && ($hudConfig.displayRotation === 90 || $hudConfig.displayRotation === 270);
+    const rawW = isCube ? $hudConfig.width : $hudConfig.diameter;
+    const rawH = isCube ? $hudConfig.height : $hudConfig.diameter;
+    const cfgW = isQuarterTurn ? rawH : rawW;
+    const cfgH = isQuarterTurn ? rawW : rawH;
+    const dispH = cfgW >= cfgH ? Math.max(64, Math.round(maxSize * (cfgH / Math.max(1, cfgW)))) : maxSize;
+    return Math.min(cfgW, cfgH) <= 100 || dispH <= 165;
+  })();
+  $: rampLevelCue = ((): 'flyover' | 'underpass' | null => {
+    if (isDummyPreview || !showTbt || isMicroHud) return null;
+    const route = $currentRoute;
+    const elevs = route?.segmentElevations;
+    const pts = route?.points;
+    const idx = $spatialResult.nearestNodeIndex;
+    if (!pts || !elevs || idx < 0 || pts.length < 2 || elevs.length !== pts.length - 1) return null;
+    const currentElev = elevs[Math.min(idx, elevs.length - 1)] ?? ROAD_ELEV_GROUND;
+    if (currentElev !== ROAD_ELEV_GROUND) return null;
+    const maxLookahead = NAVIGATION_CONFIG.RAMP_LEVEL_CUE_LOOKAHEAD_METERS;
+    let dist = 0;
+    for (let i = idx + 1; i < elevs.length; i++) {
+      dist += GeoMath.calculateDistance(pts[i - 1], pts[i]);
+      if (dist > maxLookahead) break;
+      const e = elevs[i] ?? ROAD_ELEV_GROUND;
+      if (e === ROAD_ELEV_BRIDGE || e === ROAD_ELEV_UPPER) return 'flyover';
+      if (e === ROAD_ELEV_TUNNEL) return 'underpass';
+    }
+    return null;
+  })();
 
   function renderHud() {
     if (paused) return;
@@ -503,7 +533,7 @@
       : 0;
 
     // Real-world scale-aware road width in canvas pixels (normalized to shortest display dimension)
-    const roadWidthMeters = Number(config.roadWidthMeters) || 5.0;
+    const roadWidthMeters = Number(config.roadWidthMeters) || 8.5;
     const scaleFactor = Math.max(0.1, Number(config.scaleFactor) || 2.0);
     const baseRoadWidthPx = Math.max(2.5, roadWidthMeters * scaleFactor * uiScale);
     const roadWidthPx = isFlatMap ? Math.max(2.5, baseRoadWidthPx * 0.85) : baseRoadWidthPx;
@@ -706,18 +736,18 @@
         }
       ];
 
-      let visibleRows = rows;
-      let areaTop = displayH * 0.21;
-      let areaBot = displayH * 0.81;
-      let rowW = isCube ? displayW * 0.82 : displayW * 0.68;
-      let rowGap = Math.max(2, Math.round(3 * uiScale));
-      let rowR = Math.max(3, 5 * uiScale);
-      let padH = Math.max(4, Math.round(6 * uiScale));
+      let visibleRows = rows.slice(0, 6);
+      let areaTop = displayH * 0.18;
+      let areaBot = displayH * 0.77;
+      let rowW = isCube ? displayW * 0.82 : displayW * 0.70;
+      let rowGap = Math.max(2, Math.round(3.5 * uiScale));
+      let rowR = Math.max(3, 4.5 * uiScale);
+      let padH = Math.max(5, Math.round(7 * uiScale));
       let titleFont = `800 ${Math.max(10, Math.round(14 * uiScale))}px ${HUD_FONT}`;
-      let titleY = displayH * 0.11;
-      let rowFont = `700 ${Math.max(8, Math.round(10 * uiScale))}px ${HUD_FONT}`;
-      let footFont = `600 ${Math.max(8, Math.round(10 * uiScale))}px ${HUD_FONT}`;
-      let footY = displayH * 0.90;
+      let titleY = displayH * 0.10;
+      let rowFont = `700 ${Math.max(9, Math.round(11 * uiScale))}px ${HUD_FONT}`;
+      let footFont = `600 ${Math.max(8, Math.round(9.5 * uiScale))}px ${HUD_FONT}`;
+      let footY = displayH * 0.93;
 
       if (isMicroScreen) {
         const titlePx = Math.max(9, Math.round(minDisplay * 0.088));
@@ -769,6 +799,21 @@
         ctx.textAlign = 'right';
         ctx.fillStyle = visibleRows[i].valColor;
         ctx.fillText(visibleRows[i].value, rowX + rowW - padH, textY);
+      }
+
+      if (visibleRows.length < rows.length && !isMicroScreen) {
+        const chevW = Math.max(8, Math.round(9 * uiScale));
+        const chevH = Math.max(3.5, Math.round(4 * uiScale));
+        const chevY = areaBot + Math.max(4, Math.round(5 * uiScale));
+        ctx.beginPath();
+        ctx.moveTo(centerX - chevW / 2, chevY);
+        ctx.lineTo(centerX, chevY + chevH);
+        ctx.lineTo(centerX + chevW / 2, chevY);
+        ctx.strokeStyle = palette.accent;
+        ctx.lineWidth = Math.max(1.5, 2 * uiScale);
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        ctx.stroke();
       }
 
       const fwVersion = bleSnap.device?.hardware?.firmwareVersion || '1.1.3';
@@ -971,9 +1016,8 @@
     const getPerspectiveFadeAlpha = (y: number): number => {
       if (!isPerspective3D) return 1;
       if (y <= horizonY || y >= tailEnd) return 0;
-      const hFade = y < horizonY + horizonFadeBand ? (y - horizonY) / horizonFadeBand : 1;
       const tFade = y > tailStart ? (tailEnd - y) / Math.max(1, tailEnd - tailStart) : 1;
-      return Math.max(0, Math.min(1, hFade, tFade));
+      return Math.max(0, Math.min(1, tFade));
     };
 
     // 2.5. Interleaved 4-Level Elevation Setup (Basemap .akt & Active Route)
@@ -981,6 +1025,7 @@
     const dashScale = Math.max(0.85, displayW / 240);
 
     let anyTileCached = false;
+    let basemapElevMask = 0;
     let drawBasemapElev: (elev: RoadElevation) => void = () => {};
 
     if (isFlatMap && !isCompassView) {
@@ -989,8 +1034,8 @@
           ? Math.max(0.1, getActiveScaleFactor(config))
           : scaleFactor;
       const activeRoadWidthPx = Math.max(3, roadWidthMeters * activeScaleFactor * uiScale);
-      const flatTier0Width = Math.max(displayW >= 360 ? 9 : 5.5, Math.min(displayW >= 360 ? 48 : 30, activeRoadWidthPx * 1.15));
-      const flatTier1Width = Math.max(displayW >= 360 ? 7 : 4.2, Math.min(displayW >= 360 ? 40 : 25, activeRoadWidthPx * 0.95));
+      const flatTier0Width = Math.max(displayW >= 360 ? 9 : 5.5, Math.min(displayW >= 360 ? 48 : 30, activeRoadWidthPx * 1.32));
+      const flatTier1Width = Math.max(displayW >= 360 ? 7 : 4.2, Math.min(displayW >= 360 ? 40 : 25, activeRoadWidthPx * 1.08));
       const flatTier2Width = Math.max(displayW >= 360 ? 4.5 : 2.6, Math.min(displayW >= 360 ? 28 : 18, activeRoadWidthPx * 0.68));
       const isMonoTheme = activeThemeKey === 'monochrome';
       const tier2Color = isMonoTheme ? 'rgba(255, 255, 255, 0.36)' : 'rgba(71, 85, 105, 0.65)';
@@ -1014,6 +1059,7 @@
         for (let i = 0; i < DEMO_BASEMAP_TIER0.length; i++) {
           demoElevMask |= 1 << (DEMO_BASEMAP_TIER0[i].elev ?? ROAD_ELEV_GROUND);
         }
+        basemapElevMask = demoElevMask;
 
         const drawDemoPolylines = (
           polylines: DemoBasemapPoly[],
@@ -1180,6 +1226,7 @@
               }
             }
           }
+          basemapElevMask = liveElevMask;
 
           const mapHeadingRad = (mapHeadingDeg * Math.PI) / 180;
           const cosH = Math.cos(mapHeadingRad);
@@ -1200,8 +1247,11 @@
             baseWidth: number,
             maxDyCull: number,
             withCasing: boolean,
-            alphaMult: number
+            alphaMult: number,
+            passMode: 'both' | 'casing' | 'fill' = 'both'
           ) => {
+            const drawCasingPass = withCasing && (passMode === 'both' || passMode === 'casing');
+            const drawFillPass = passMode === 'both' || passMode === 'fill';
             if (!isPerspective3D) {
               ctx.globalAlpha = alphaMult;
               ctx.beginPath();
@@ -1244,16 +1294,18 @@
               }
 
               if (hasSegment) {
-                if (withCasing) {
+                if (drawCasingPass) {
                   ctx.strokeStyle = '#000000';
                   ctx.lineCap = 'butt';
                   ctx.lineWidth = baseWidth + casingPad;
                   ctx.stroke();
                 }
-                ctx.strokeStyle = strokeStyle;
-                ctx.lineCap = 'round';
-                ctx.lineWidth = baseWidth;
-                ctx.stroke();
+                if (drawFillPass) {
+                  ctx.strokeStyle = strokeStyle;
+                  ctx.lineCap = 'round';
+                  ctx.lineWidth = baseWidth;
+                  ctx.stroke();
+                }
               }
               return;
             }
@@ -1359,17 +1411,19 @@
                   ctx.moveTo(buf[j], buf[j + 1]);
                   ctx.lineTo(buf[j + 2], buf[j + 3]);
                 }
-                if (withCasing) {
+                if (drawCasingPass) {
                   const depthRatio = Math.min(1, Math.max(0.45, fillW * invBaseW));
                   ctx.strokeStyle = '#000000';
                   ctx.lineCap = 'butt';
                   ctx.lineWidth = fillW + Math.max(1.5, casingPad * depthRatio);
                   ctx.stroke();
                 }
-                ctx.strokeStyle = strokeStyle;
-                ctx.lineCap = 'round';
-                ctx.lineWidth = fillW;
-                ctx.stroke();
+                if (drawFillPass) {
+                  ctx.strokeStyle = strokeStyle;
+                  ctx.lineCap = 'round';
+                  ctx.lineWidth = fillW;
+                  ctx.stroke();
+                }
                 buf.length = 0;
               }
               akt3DActiveKeys.length = 0;
@@ -1391,11 +1445,24 @@
 
             ctx.lineJoin = 'round';
             ctx.setLineDash(isTunnelElev ? [6 * dashScale, 4 * dashScale] : []);
-            if (showMinorRoads) {
-              drawLiveTier(2, elev, tier2Color, flatTier2Width, 150, isCasingElev, alphaMult);
+            if (isCasingElev) {
+              if (showMinorRoads) {
+                drawLiveTier(2, elev, tier2Color, flatTier2Width, 150, true, alphaMult, 'casing');
+              }
+              drawLiveTier(1, elev, tier1Color, flatTier1Width, 0, true, alphaMult, 'casing');
+              drawLiveTier(0, elev, tier0Color, flatTier0Width, 0, true, alphaMult, 'casing');
+              if (showMinorRoads) {
+                drawLiveTier(2, elev, tier2Color, flatTier2Width, 150, true, alphaMult, 'fill');
+              }
+              drawLiveTier(1, elev, tier1Color, flatTier1Width, 0, true, alphaMult, 'fill');
+              drawLiveTier(0, elev, tier0Color, flatTier0Width, 0, true, alphaMult, 'fill');
+            } else {
+              if (showMinorRoads) {
+                drawLiveTier(2, elev, tier2Color, flatTier2Width, 150, false, alphaMult);
+              }
+              drawLiveTier(1, elev, tier1Color, flatTier1Width, 0, false, alphaMult);
+              drawLiveTier(0, elev, tier0Color, flatTier0Width, 0, false, alphaMult);
             }
-            drawLiveTier(1, elev, tier1Color, flatTier1Width, 0, isCasingElev, alphaMult);
-            drawLiveTier(0, elev, tier0Color, flatTier0Width, 0, isCasingElev, alphaMult);
             ctx.restore();
           };
         }
@@ -1440,18 +1507,7 @@
     };
 
     const applyRouteOffscreenFade = (rCtx: CanvasRenderingContext2D) => {
-      const fadeBand = horizonFadeBand;
       rCtx.globalCompositeOperation = 'destination-out';
-      if (!gradientCache!.horizonFadeGrad) {
-        const g = rCtx.createLinearGradient(0, horizonY, 0, horizonY + fadeBand);
-        g.addColorStop(0.0, 'rgba(0, 0, 0, 1.0)');
-        g.addColorStop(0.55, 'rgba(0, 0, 0, 0.35)');
-        g.addColorStop(1.0, 'rgba(0, 0, 0, 0.0)');
-        gradientCache!.horizonFadeGrad = g;
-      }
-      rCtx.fillStyle = gradientCache!.horizonFadeGrad;
-      rCtx.fillRect(0, horizonY, displayW, fadeBand);
-
       if (tailEnd > tailStart) {
         if (!gradientCache!.tailFadeGrad) {
           const g = rCtx.createLinearGradient(0, tailStart, 0, tailEnd);
@@ -1469,9 +1525,11 @@
       }
     };
 
-    const drawRouteElev = (elev: RoadElevation) => {
+    const drawRouteElev = (elev: RoadElevation, xrayAlpha?: number) => {
       if (isCompassView || !hasRoute || !Number.isFinite(radius) || radius <= 0) return;
       if ((routeElevMask & (1 << elev)) === 0) return;
+      const isXray = xrayAlpha !== undefined;
+      const xrayScale = isXray ? xrayAlpha : 1;
 
       // Fast path: all-ground route preserves exact offscreen 3D fade & 2D single-path rendering
       if (isAllGroundRoute && elev === ROAD_ELEV_GROUND) {
@@ -1535,7 +1593,10 @@
             applyRouteOffscreenFade(rCtx);
             rCtx.restore();
 
+            ctx.save();
+            if (xrayScale < 1) ctx.globalAlpha = xrayScale;
             ctx.drawImage(routeLayerCanvas, 0, 0, displayW, displayH);
+            ctx.restore();
           } else {
             ctx.save();
             ctx.beginPath();
@@ -1550,11 +1611,10 @@
               if (p0.y < horizonY && p1.y < horizonY) continue;
               const midY = (p0.y + p1.y) * 0.5;
               const t = Math.min(1, Math.max(0, (midY - horizonY) / denom));
-              const fadeT = Math.min(1, Math.max(0, (midY - horizonY) / fadeBand));
               const tailFadeT = tailEnd <= tailStart
                 ? (midY >= tailStart ? 0 : 1)
                 : Math.min(1, Math.max(0, (tailEnd - midY) / (tailEnd - tailStart)));
-              ctx.globalAlpha = Math.min(fadeT, tailFadeT);
+              ctx.globalAlpha = tailFadeT * xrayScale;
               ctx.lineWidth = roadWidthPx * (0.45 + 0.55 * t);
               ctx.beginPath();
               ctx.moveTo(p0.x, p0.y);
@@ -1565,6 +1625,7 @@
           }
         } else {
           ctx.save();
+          if (xrayScale < 1) ctx.globalAlpha = xrayScale;
           ctx.strokeStyle = getRouteGradient(ctx, false);
           ctx.lineWidth = roadWidthPx;
           ctx.lineCap = HUD_THEME.ROUTE_LINE_CAP;
@@ -1581,9 +1642,9 @@
       }
 
       // Mixed / Non-ground elevation route rendering
-      const isCasingElev = elev === ROAD_ELEV_BRIDGE || elev === ROAD_ELEV_UPPER;
+      const isCasingElev = !isXray && (elev === ROAD_ELEV_BRIDGE || elev === ROAD_ELEV_UPPER);
       const isTunnelElev = elev === ROAD_ELEV_TUNNEL;
-      const alphaMult = isTunnelElev ? 0.55 : 1;
+      const alphaMult = (isTunnelElev ? 0.55 : 1) * xrayScale;
       const tunnelDash = [8 * dashScale, 6 * dashScale];
 
       if (isPerspective3D) {
@@ -1625,11 +1686,10 @@
             const segW = roadWidthPx * (0.45 + 0.55 * t);
             const segPad = isCasing ? Math.max(1.5, casingPad * (0.42 + 0.58 * t)) : 0;
             if (applyAlphaFade) {
-              const fadeT = Math.min(1, Math.max(0, (midY - horizonY) / fadeBand));
               const tailFadeT = tailEnd <= tailStart
                 ? (midY >= tailStart ? 0 : 1)
                 : Math.min(1, Math.max(0, (tailEnd - midY) / (tailEnd - tailStart)));
-              targetCtx.globalAlpha = Math.min(fadeT, tailFadeT) * alphaMult;
+              targetCtx.globalAlpha = tailFadeT * alphaMult;
             }
             if (!isCasing && isTunnelElev) {
               targetCtx.lineDashOffset = -dashAcc;
@@ -1719,11 +1779,11 @@
 
         if (isCasingElev) {
           stroke2DElevRuns('#000000', roadWidthPx + casingPad, 'butt', [], 1);
-          stroke2DElevRuns(getRouteGradient(ctx, false), roadWidthPx, HUD_THEME.ROUTE_LINE_CAP, [], 1);
+          stroke2DElevRuns(getRouteGradient(ctx, false), roadWidthPx, HUD_THEME.ROUTE_LINE_CAP, [], alphaMult);
         } else if (isTunnelElev) {
-          stroke2DElevRuns(getRouteGradient(ctx, false), roadWidthPx, HUD_THEME.ROUTE_LINE_CAP, tunnelDash, 0.55);
+          stroke2DElevRuns(getRouteGradient(ctx, false), roadWidthPx, HUD_THEME.ROUTE_LINE_CAP, tunnelDash, alphaMult);
         } else {
-          stroke2DElevRuns(getRouteGradient(ctx, false), roadWidthPx, HUD_THEME.ROUTE_LINE_CAP, [], 1);
+          stroke2DElevRuns(getRouteGradient(ctx, false), roadWidthPx, HUD_THEME.ROUTE_LINE_CAP, [], alphaMult);
         }
       }
     };
@@ -2102,6 +2162,25 @@
       drawRouteElev(ROAD_ELEV_BRIDGE);
       drawBasemapElev(ROAD_ELEV_UPPER);
       drawRouteElev(ROAD_ELEV_UPPER);
+
+      const hasBridgeBasemap = (basemapElevMask & (1 << ROAD_ELEV_BRIDGE)) !== 0;
+      const hasUpperBasemap = (basemapElevMask & (1 << ROAD_ELEV_UPPER)) !== 0;
+      if (hasBridgeBasemap || hasUpperBasemap) {
+        drawRouteElev(ROAD_ELEV_TUNNEL, 0.45);
+        drawRouteElev(ROAD_ELEV_GROUND, 0.45);
+      }
+      if (hasUpperBasemap) {
+        drawRouteElev(ROAD_ELEV_BRIDGE, 0.45);
+      }
+    }
+
+    if (!isCompassView && isPerspective3D && horizonY > 0) {
+      const maskHeight = Math.max(10, Math.round(displayH * 0.06));
+      const maskGrad = ctx.createLinearGradient(0, horizonY - 2, 0, horizonY + maskHeight);
+      maskGrad.addColorStop(0, 'rgba(0, 0, 0, 1)');
+      maskGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      ctx.fillStyle = maskGrad;
+      ctx.fillRect(0, horizonY - 2, displayW, maskHeight + 2);
     }
 
     ctx.restore(); // Restore clip
@@ -2645,6 +2724,16 @@
                 {/each}
               </div>
             {/if}
+
+            {#if rampLevelCue && !isMicroHud}
+              <span
+                class="hud-ramp-cue-pill"
+                class:flyover={rampLevelCue === 'flyover'}
+                class:underpass={rampLevelCue === 'underpass'}
+              >
+                {rampLevelCue === 'flyover' ? '▲ FLYOVER' : '▼ UNDERPASS'}
+              </span>
+            {/if}
           </div>
         </div>
       {:else if ($hudConfig.showTurnByTurn ?? true) && !($isLookAheadMode || $lookAheadOffset > 0)}
@@ -2713,8 +2802,8 @@
         </span>
         <span class="m3-assist-chip width-chip">
           <span class="material-symbols-outlined chip-icon">straighten</span>
-          {(($hudConfig.roadWidthMeters || 5.0) / 5.0).toFixed(1)}× ({Math.round(
-            ($hudConfig.roadWidthMeters || 5.0) * ($hudConfig.scaleFactor || 2.0)
+          {(($hudConfig.roadWidthMeters || 8.5) / 8.5).toFixed(1)}× ({Math.round(
+            ($hudConfig.roadWidthMeters || 8.5) * ($hudConfig.scaleFactor || 2.0)
           )}px)
         </span>
         <span class="m3-assist-chip arrow-chip">
@@ -2981,6 +3070,32 @@
     align-items: center;
     justify-content: center;
     gap: 6px;
+    flex-wrap: nowrap;
+  }
+
+  .hud-ramp-cue-pill {
+    font-family: var(--hud-font-display, 'Barlow Condensed', sans-serif);
+    font-size: 9px;
+    font-weight: 800;
+    letter-spacing: 0.04em;
+    line-height: 1;
+    padding: 2px 5px;
+    border-radius: 999px;
+    border: 1px solid transparent;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+
+  .hud-ramp-cue-pill.flyover {
+    color: #F59E0B;
+    border-color: rgba(245, 158, 11, 0.45);
+    background: rgba(245, 158, 11, 0.14);
+  }
+
+  .hud-ramp-cue-pill.underpass {
+    color: #38BDF8;
+    border-color: rgba(56, 189, 248, 0.45);
+    background: rgba(56, 189, 248, 0.14);
   }
 
   .hud-tbt-pill {

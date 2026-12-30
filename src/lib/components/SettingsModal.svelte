@@ -8,7 +8,8 @@
     currentRoute,
     telemetry,
     isJourneyActive,
-    flatMapTiles
+    flatMapTiles,
+    autoRerouteEnabled
   } from '../stores/spatialStore';
   import { appTheme } from '../stores/themeStore';
   import { locale, t, setLocale } from '../stores/localeStore';
@@ -660,7 +661,7 @@
                         <span>{$t.settings.scaleIndicatorDetails}</span>
                       </span>
                       <span class="fine-tune-meta">
-                        {((($hudConfig.roadWidthMeters || 5.0) / 5.0)).toFixed(1)}× · {$hudConfig.arrowSize || 14}px
+                        {((($hudConfig.roadWidthMeters || 8.5) / 8.5)).toFixed(1)}× · {$hudConfig.arrowSize || 14}px
                         <span class="material-symbols-outlined fine-tune-chevron">expand_more</span>
                       </span>
                     </summary>
@@ -669,12 +670,12 @@
                       <div class="nested-slider-group">
                         <div class="control-header">
                           <span class="control-sub-label">{$t.settings.roadWidth}</span>
-                          <span class="value-badge">{((($hudConfig.roadWidthMeters || 5.0) / 5.0)).toFixed(1)}×</span>
+                          <span class="value-badge">{((($hudConfig.roadWidthMeters || 8.5) / 8.5)).toFixed(1)}×</span>
                         </div>
                         <div class="slider-row">
                           <span class="slider-bound">0.5×</span>
-                          <input type="range" min="2.5" max="12.5" step="0.5" bind:value={$hudConfig.roadWidthMeters} />
-                          <span class="slider-bound">2.5×</span>
+                          <input type="range" min="4.25" max="17.0" step="0.85" bind:value={$hudConfig.roadWidthMeters} />
+                          <span class="slider-bound">2.0×</span>
                         </div>
                       </div>
 
@@ -1457,6 +1458,21 @@
                     <span>{$t.settings.modeBicycle}</span>
                   </button>
                 </div>
+              </div>
+
+              <!-- Auto-Reroute (Unified PWA & Kilas) -->
+              <div class="toggle-row">
+                <div class="label-stack">
+                  <span class="control-label">{$t.settings.autoRerouteTitle}</span>
+                </div>
+                <label class="m3-switch">
+                  <input
+                    type="checkbox"
+                    checked={$autoRerouteEnabled}
+                    on:change={(e) => autoRerouteEnabled.set(e.currentTarget.checked)}
+                  />
+                  <span class="switch-slider"></span>
+                </label>
               </div>
 
               <!-- Google Routes API Key (BYOK) -->

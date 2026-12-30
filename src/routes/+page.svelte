@@ -20,6 +20,8 @@
     clearRoute,
     isJourneyActive,
     isRerouting,
+    offRouteManualState,
+    triggerManualReroute,
     recoveryState,
     startJourney,
     stopJourney,
@@ -527,6 +529,16 @@
               <span class="material-symbols-outlined journey-status-icon" aria-hidden="true">sync</span>
               <span>{$t.trip.rerouting}</span>
             </span>
+          {:else if $offRouteManualState.active}
+            <button
+              type="button"
+              class="journey-status-badge manual-reroute-pill"
+              on:click={triggerManualReroute}
+              aria-label="{$t.settings.manualRerouteBtn} · {formatDistance($offRouteManualState.distMeters)}"
+            >
+              <span class="material-symbols-outlined journey-status-icon" aria-hidden="true">alt_route</span>
+              <span>{$t.settings.manualRerouteBtn} · {formatDistance($offRouteManualState.distMeters)}</span>
+            </button>
           {:else if $recoveryState.mode !== 'none'}
             <span class="journey-status-badge" role="status" aria-live="polite">
               <span class="material-symbols-outlined journey-status-icon" aria-hidden="true">near_me</span>
@@ -1660,6 +1672,22 @@
     @media (prefers-reduced-motion: no-preference) {
       animation: journey-status-pulse 1.4s ease-in-out infinite;
     }
+  }
+
+  .journey-status-badge.manual-reroute-pill {
+    cursor: pointer;
+    background: #f59e0b;
+    border-color: #fbbf24;
+    color: #0b0f14;
+    transition: background-color 120ms ease, transform 120ms ease;
+  }
+
+  .journey-status-badge.manual-reroute-pill:hover {
+    background: #fbbf24;
+  }
+
+  .journey-status-badge.manual-reroute-pill:active {
+    transform: scale(0.97);
   }
 
   .journey-status-icon {

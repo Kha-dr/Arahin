@@ -6,8 +6,12 @@
     currentRoute,
     telemetryService,
     loadRoute,
-    hudConfig
+    hudConfig,
+    flatMapTiles,
+    isJourneyActive
   } from '../stores/spatialStore';
+  import { bleService, kilasMapStoreState } from '../services/BleService';
+  import { kilasMapSyncState } from '../services/KilasMapSyncService';
   import type { HudShape } from '../engine/types';
   import boardsManifest from '../../../hardware/esp32/boards/boards.json';
   import { RoutesService } from '../services/RoutesService';
@@ -22,6 +26,7 @@
     pwaMetrics,
     boardMetrics,
     serialLogs,
+    pwaLogs,
     recordingState,
     isBoardSerialSupported,
     connectBoardSerial,
@@ -33,6 +38,8 @@
     type MetricStats
   } from '../services/LabMetricsStore';
 
+  const bleMetrics = bleService.metrics;
+
   // Section collapse state (open by default)
   let isSectionOpen = true;
   let isArcadeOpen = true;
@@ -43,6 +50,8 @@
   let serialBusy = false;
   let recordingElapsedSec = 0;
   let elapsedTimer: ReturnType<typeof setInterval> | null = null;
+  let copiedDiag = false;
+  let copiedTimer: ReturnType<typeof setTimeout> | null = null;
   let keysAttached = false;
 
   interface DevBoardPreset {
@@ -118,7 +127,16 @@
       ...t,
       currentLocation: preset.origin
     }));
-    await loadRoute(preset.origin, preset.destination);
+    await loadRoute(
+      preset.origin,
+      preset.destination,
+      preset.originName,
+      preset.destinationName,
+      undefined,
+      false,
+      preset.waypoints,
+      preset.travelMode
+    );
   }
 
   function toggleSimulation() {
@@ -289,6 +307,10 @@
       clearInterval(elapsedTimer);
       elapsedTimer = null;
     }
+    if (copiedTimer !== null) {
+      clearTimeout(copiedTimer);
+      copiedTimer = null;
+    }
     recordingElapsedSec = 0;
   }
 
@@ -327,6 +349,116 @@
   }
 
   $: boardMetricsActive = $boardMetrics.connected && $boardMetrics.metricsEnabled;
+  $: boardPerfFallbackActive = !boardMetricsActive && $boardMetrics.lastPerfAt > 0;
+  $: engineModeLabel = $hudConfig.mapEngineMode ?? 'minimal';
+  $: is3dEnabled = $hudConfig.spatialTilt !== false;
+  $: tiltAngleVal = $hudConfig.tiltAngle ?? 45;
+  $: engineSummary = is3dEnabled
+    ? `${engineModeLabel} 3D ${tiltAngleVal}°`
+    : `${engineModeLabel} 2D`;
+  $: routePtsCount = $currentRoute?.points.length ?? 0;
+  $: routeStatusLabel = $telemetry.isSimulating
+    ? 'sim'
+    : $isJourneyActive
+      ? 'active'
+      : 'idle';
+
+  function buildDiagnosticReport(): string {
+    const iso = new Date().toISOString();
+    const ua = typeof navigator !== 'undefined' ? navigator.userAgent : 'unknown';
+    const shape = $hudConfig.shape;
+    const zoom = $hudConfig.scaleFactor ?? 2;
+    const bannerPct = $hudConfig.tbtHeightPercent ?? 20;
+    const bleDev = $bleMetrics.device?.name || '—';
+    const mapStore = $kilasMapStoreState.ready
+      ? `ready (${$kilasMapStoreState.backend}, ${$kilasMapStoreState.cachedTiles} tiles)`
+      : $kilasMapStoreState.supported
+        ? 'not ready'
+        : '—';
+
+    const lines: string[] = [
+      `# Arahin Lab Diagnostic Report`,
+      `- **Timestamp**: ${iso}`,
+      `- **User-Agent**: ${ua}`,
+      `- **Display**: ${shape} ${effectiveW}×${effectiveH} rot=${displayRotation}° | engine=${engineSummary} | zoom=${zoom} px/m | banner=${bannerPct}%`,
+      `- **BLE**: device=${bleDev} | status=${$bleMetrics.status} | mapStore=${mapStore}`,
+      `- **Route**: ${routePtsCount} pts | state=${routeStatusLabel} | sim=${$telemetry.isSimulating ? 'on' : 'off'} | journey=${$isJourneyActive ? 'active' : 'idle'}`,
+      `- **Tiles & Sync**: cached=${$flatMapTiles.size} .akt | sync=${$kilasMapSyncState.phase}${$kilasMapSyncState.totalTiles > 0 ? ` (${$kilasMapSyncState.sentTiles}/${$kilasMapSyncState.totalTiles})` : ''}`,
+      ``,
+      `## Live Metrics`,
+      `- **PWA Compute**: FPS=${$pwaMetrics.canvasFps}, Draw=${$pwaMetrics.canvasDrawMs}ms, Spatial=${$pwaMetrics.spatialCalcMs}ms, GPS=${$pwaMetrics.gpsHz}Hz`,
+      `- **BLE Link**: TX=${$pwaMetrics.bleTxHz}Hz, Write=${$pwaMetrics.bleWriteMs}ms, Throughput=${$pwaMetrics.bleBytesPerSec}B/s, Coalesced=${$pwaMetrics.bleCoalesced}`
+    ];
+
+    if (boardMetricsActive) {
+      lines.push(
+        `- **ESP32 Board (@METRIC)**: DrawFPS=${$boardMetrics.drawFps}, BLE_RX=${$boardMetrics.bleRxHz}Hz, DrawCB=${$boardMetrics.drawCbUs}µs, Flush=${$boardMetrics.flushUs}µs, Drops=${$boardMetrics.bleDrops}, DMA=${$boardMetrics.freeDmaKb}/${$boardMetrics.minDmaKb}KB, Heap=${$boardMetrics.freeHeapKb}KB, CPU=${$boardMetrics.cpu0}%/${$boardMetrics.cpu1}%, Stacks=${$boardMetrics.stkMain}/${$boardMetrics.stkLvgl}/${$boardMetrics.stkBle}`
+      );
+    } else if (boardPerfFallbackActive) {
+      lines.push(
+        `- **ESP32 Board (PERF)**: DrawHz=${$boardMetrics.drawFps}, BLE_Hz=${$boardMetrics.bleRxHz}, RouteCB=${$boardMetrics.routeCbUs}µs`
+      );
+    } else {
+      lines.push(`- **ESP32 Board**: disconnected / no metrics`);
+    }
+
+    if (!$recordingState.active && $recordingState.summary) {
+      const s = $recordingState.summary;
+      lines.push(
+        ``,
+        `## Recording Summary (${s.durationSec}s, ${s.sampleCount} samples)`,
+        `- Drops=${s.totalBleDrops}, Coalesced=${s.totalBleCoalesced}, MinDMA=${s.minDmaKb}KB`,
+        `- CanvasFPS avg=${s.canvasFps.avg} (p95=${s.canvasFps.p95}, min=${s.canvasFps.min})`,
+        `- DrawMs avg=${s.canvasDrawMs.avg} (p95=${s.canvasDrawMs.p95}, max=${s.canvasDrawMs.max})`,
+        `- BleWriteMs avg=${s.bleWriteMs.avg} (p95=${s.bleWriteMs.p95}, max=${s.bleWriteMs.max})`
+      );
+    }
+
+    lines.push(``, `## Recent PWA Logs (${$pwaLogs.length})`);
+    if ($pwaLogs.length === 0) {
+      lines.push(`(none)`);
+    } else {
+      for (const entry of $pwaLogs) {
+        lines.push(`[${formatLogTime(entry.ts)}] [${entry.level.toUpperCase()}] ${entry.message}`);
+      }
+    }
+
+    lines.push(``, `## ESP32 Serial Console (${$serialLogs.length})`);
+    if ($serialLogs.length === 0) {
+      lines.push(`(none)`);
+    } else {
+      for (const entry of $serialLogs) {
+        lines.push(`[${formatLogTime(entry.ts)}] ${entry.text}`);
+      }
+    }
+
+    return lines.join('\n');
+  }
+
+  async function handleCopyAllDiagnostics() {
+    const report = buildDiagnosticReport();
+    try {
+      await navigator.clipboard.writeText(report);
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = report;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try {
+        document.execCommand('copy');
+      } finally {
+        document.body.removeChild(ta);
+      }
+    }
+    copiedDiag = true;
+    if (copiedTimer !== null) clearTimeout(copiedTimer);
+    copiedTimer = setTimeout(() => {
+      copiedDiag = false;
+      copiedTimer = null;
+    }, 1800);
+  }
 
   $: summaryRows = $recordingState.summary
     ? ([
@@ -353,6 +485,10 @@
     if (elapsedTimer !== null) {
       clearInterval(elapsedTimer);
       elapsedTimer = null;
+    }
+    if (copiedTimer !== null) {
+      clearTimeout(copiedTimer);
+      copiedTimer = null;
     }
   });
 </script>
@@ -460,18 +596,15 @@
           {$t.sim.demoRoutes}
         </span>
         <div class="m3-presets-row">
-          <button class="m3-filter-chip" onclick={() => loadPreset('monas-to-gbk')}>
-            <span class="chip-flag">🇮🇩</span> Monas → GBK
-          </button>
-          <button class="m3-filter-chip" onclick={() => loadPreset('eiffel-to-louvre')}>
-            <span class="chip-flag">🇫🇷</span> Eiffel → Louvre
-          </button>
-          <button class="m3-filter-chip" onclick={() => loadPreset('shibuya-to-shinjuku')}>
-            <span class="chip-flag">🇯🇵</span> Shibuya → Shinjuku
-          </button>
-          <button class="m3-filter-chip" onclick={() => loadPreset('golden-gate')}>
-            <span class="chip-flag">🇺🇸</span> Golden Gate
-          </button>
+          {#each RoutesService.getPresetRoutes() as preset (preset.id)}
+            <button
+              class="m3-filter-chip"
+              title={preset.description}
+              onclick={() => loadPreset(preset.id)}
+            >
+              <span class="chip-flag">{preset.flag}</span><span class="chip-label">{preset.label}</span>
+            </button>
+          {/each}
         </div>
       </div>
 
@@ -726,6 +859,18 @@
             <div class="perf-btn-group">
               <button
                 type="button"
+                class="lab-action-btn {copiedDiag ? 'btn-active-good' : ''}"
+                onclick={handleCopyAllDiagnostics}
+                title="Copy full diagnostic report (config, metrics, PWA logs, serial console)"
+              >
+                <span class="material-symbols-outlined btn-icon">
+                  {copiedDiag ? 'check' : 'content_copy'}
+                </span>
+                <span>{copiedDiag ? 'Copied' : 'Copy All'}</span>
+              </button>
+
+              <button
+                type="button"
                 class="lab-action-btn {$recordingState.active ? 'btn-active-danger' : ''}"
                 onclick={() => ($recordingState.active ? stopRecording() : startRecording())}
               >
@@ -778,6 +923,26 @@
                   <span class="m-key">GPS Hz</span>
                   <span class="m-val">{$pwaMetrics.gpsHz}</span>
                 </div>
+                <div class="metric-row">
+                  <span class="m-key">Engine</span>
+                  <span class="m-val m-val-compact">{engineSummary}</span>
+                </div>
+                <div class="metric-row">
+                  <span class="m-key">Zoom</span>
+                  <span class="m-val">{$hudConfig.scaleFactor ?? 2} px/m</span>
+                </div>
+                <div class="metric-row">
+                  <span class="m-key">Cached Tiles</span>
+                  <span class="m-val">{$flatMapTiles.size}</span>
+                </div>
+                <div class="metric-row">
+                  <span class="m-key">Route</span>
+                  <span class="m-val">{routePtsCount} pts · {routeStatusLabel}</span>
+                </div>
+                <div class="metric-row">
+                  <span class="m-key">Sync</span>
+                  <span class="m-val">{$kilasMapSyncState.phase}</span>
+                </div>
               </div>
             </div>
 
@@ -804,18 +969,46 @@
                   <span class="m-key">Coalesced</span>
                   <span class="m-val">{$pwaMetrics.bleCoalesced}</span>
                 </div>
+                <div class="metric-row">
+                  <span class="m-key">Device</span>
+                  <span class="m-val m-val-compact">{$bleMetrics.device?.name || '—'}</span>
+                </div>
+                <div class="metric-row">
+                  <span class="m-key">Store</span>
+                  <span class="m-val">{$kilasMapStoreState.ready ? 'ready' : '—'}</span>
+                </div>
+                <div class="metric-row">
+                  <span class="m-key">State</span>
+                  <span class="m-val">{$bleMetrics.status}</span>
+                </div>
               </div>
             </div>
 
             <!-- Stage 3: ESP32 Board -->
-            <div class="pipeline-card {!boardMetricsActive ? 'pipeline-dimmed' : ''}">
+            <div class="pipeline-card {!boardMetricsActive && !boardPerfFallbackActive ? 'pipeline-dimmed' : ''}">
               <div class="pipeline-card-head">
                 <span class="stage-badge">3</span>
                 <span class="stage-title">ESP32 Board</span>
               </div>
 
-              {#if !boardMetricsActive}
+              {#if !boardMetricsActive && !boardPerfFallbackActive}
                 <div class="board-placeholder">Connect USB &amp; enable metrics</div>
+              {:else if boardPerfFallbackActive}
+                <div class="metric-rows">
+                  <div class="metric-row">
+                    <span class="m-key">BLE Hz</span>
+                    <span class="m-val">{$boardMetrics.bleRxHz}</span>
+                  </div>
+                  <div class="metric-row">
+                    <span class="m-key">Draw Hz</span>
+                    <span class="m-val tone-{toneMin($boardMetrics.drawFps, 25, 15)}">{$boardMetrics.drawFps}</span>
+                  </div>
+                  <div class="metric-row">
+                    <span class="m-key">Route µs</span>
+                    <span class="m-val tone-{toneMax($boardMetrics.routeCbUs, 15000, 35000)}">{$boardMetrics.routeCbUs}</span>
+                  </div>
+                </div>
+                <div class="board-perf-note">Live from PERF serial line</div>
               {:else}
                 <div class="metric-rows">
                   <div class="metric-row">
@@ -1155,31 +1348,36 @@
   }
 
   .m3-presets-row {
-    display: flex;
-    align-items: center;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 6px;
-    overflow-x: auto;
     padding: 2px 0;
-    scrollbar-width: none;
-  }
-
-  .m3-presets-row::-webkit-scrollbar {
-    display: none;
   }
 
   .m3-filter-chip {
     display: inline-flex;
     align-items: center;
+    justify-content: flex-start;
     gap: 6px;
-    padding: 6px 12px;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    padding: 6px 8px;
     border-radius: var(--md-shape-corner-small);
     background: var(--md-sys-color-surface-container-high);
     border: 1px solid var(--md-sys-color-outline-variant);
     color: var(--md-sys-color-on-surface);
-    font-size: 12px;
+    font-size: 11.5px;
     font-weight: 500;
     white-space: nowrap;
     transition: all 0.2s cubic-bezier(0.2, 0, 0, 1);
+  }
+
+  .chip-label {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .m3-filter-chip:hover {
@@ -1600,6 +1798,23 @@
     font-size: 11px;
     font-weight: 700;
     color: var(--md-sys-color-on-surface);
+  }
+
+  .m-val-compact {
+    max-width: 120px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    text-align: right;
+    font-size: 10px;
+  }
+
+  .board-perf-note {
+    font-family: var(--md-sys-typescale-font-mono);
+    font-size: 9px;
+    color: var(--md-sys-color-on-surface-variant);
+    opacity: 0.78;
+    margin-top: 2px;
   }
 
   .tone-good {

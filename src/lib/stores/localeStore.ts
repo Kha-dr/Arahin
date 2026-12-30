@@ -212,6 +212,8 @@ export interface TranslationDictionary {
     scaleHelper: string;
     autoZoom: string;
     autoZoomDesc: string;
+    autoRerouteTitle: string;
+    manualRerouteBtn: string;
     roadWidth: string;
     roadWidthHelper: string;
     arrowSize: string;
@@ -718,6 +720,8 @@ export const translations: Record<SupportedLocale, TranslationDictionary> = {
       scaleHelper: 'Piksel layar per meter nyata. Skala zoom dan jalan menyesuaikan secara proporsional.',
       autoZoom: 'Auto-Zoom',
       autoZoomDesc: 'Sesuaikan zoom otomatis saat melaju & berbelok',
+      autoRerouteTitle: 'Rute Ulang Otomatis',
+      manualRerouteBtn: 'Rute Ulang',
       roadWidth: 'Ketebalan Jalan',
       roadWidthHelper: 'Lebar jalur jalan fisik yang dirender pada kanvas HUD.',
       arrowSize: 'Ukuran Panah',
@@ -1222,6 +1226,8 @@ export const translations: Record<SupportedLocale, TranslationDictionary> = {
       scaleHelper: 'Screen pixels per real meter. Viewport zoom and road geometry scale proportionally.',
       autoZoom: 'Auto-Zoom',
       autoZoomDesc: 'Adjusts zoom automatically for speed & turns',
+      autoRerouteTitle: 'Auto-Reroute',
+      manualRerouteBtn: 'Reroute',
       roadWidth: 'Road Thickness',
       roadWidthHelper: 'Real-world physical road lane width rendered on the HUD canvas.',
       arrowSize: 'Arrow Size',
