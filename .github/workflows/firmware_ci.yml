@@ -30,9 +30,46 @@ on:
         type: string
       extra_idf_args:
         description: "Extra IDF Build Args / Compiler Macros"
-        required: true
-        default: "-DBOARD_PROFILE=waveshare_s3_amoled_175"
+        required: false
+        default: ""
         type: string
+      chip:
+        description: "Target ESP chip"
+        required: true
+        default: "esp32s3"
+        type: choice
+        options:
+          - esp32s3
+          - esp32
+          - esp32c3
+      enable_imu:
+        description: "Enable IMU support (auto uses board default)"
+        required: false
+        default: "auto"
+        type: choice
+        options:
+          - auto
+          - "1"
+          - "0"
+      enable_gps:
+        description: "Enable GPS support (auto uses board default)"
+        required: false
+        default: "auto"
+        type: choice
+        options:
+          - auto
+          - "1"
+          - "0"
+      ble_name:
+        description: "Custom BLE advertising name (optional, defaults to boards.json)"
+        required: false
+        default: ""
+        type: string
+      publish_prerelease:
+        description: "Publish to custom-preview GitHub Pre-release (visible in /flash)"
+        required: false
+        default: false
+        type: boolean
       output_bin:
         description: "Output Factory Binary Name"
         required: true
@@ -52,7 +89,11 @@ jobs:
       EVENT_NAME: ${{ github.event_name }}
       GITHUB_REF: ${{ github.ref }}
       INPUT_BOARD_ID: ${{ inputs.board_id }}
+      INPUT_CHIP: ${{ inputs.chip }}
       INPUT_FLASH_SIZE: ${{ inputs.flash_size }}
+      INPUT_ENABLE_IMU: ${{ inputs.enable_imu }}
+      INPUT_ENABLE_GPS: ${{ inputs.enable_gps }}
+      INPUT_BLE_NAME: ${{ inputs.ble_name }}
       INPUT_EXTRA_ARGS: ${{ inputs.extra_idf_args }}
       INPUT_OUTPUT_BIN: ${{ inputs.output_bin }}
     steps:
@@ -64,7 +105,18 @@ jobs:
         id: set-matrix
         run: |
           if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
-            MATRIX_JSON=$(jq -nc --arg id "$INPUT_BOARD_ID" --arg fsize "$INPUT_FLASH_SIZE" --arg args "$INPUT_EXTRA_ARGS" --arg bin "$INPUT_OUTPUT_BIN" '[{id: $id, chip: "esp32s3", flash_size: $fsize, output_bin: $bin, extra_args: $args}]')
+            CHIP="${INPUT_CHIP:-esp32s3}"
+            EXTRA_ARGS="${INPUT_EXTRA_ARGS}"
+            if [ "${INPUT_ENABLE_IMU:-auto}" != "auto" ]; then
+              EXTRA_ARGS="${EXTRA_ARGS:+${EXTRA_ARGS} }-DBOARD_HAS_IMU=${INPUT_ENABLE_IMU}"
+            fi
+            if [ "${INPUT_ENABLE_GPS:-auto}" != "auto" ]; then
+              EXTRA_ARGS="${EXTRA_ARGS:+${EXTRA_ARGS} }-DBOARD_HAS_GPS=${INPUT_ENABLE_GPS}"
+            fi
+            if [ -n "${INPUT_BLE_NAME:-}" ]; then
+              EXTRA_ARGS="${EXTRA_ARGS:+${EXTRA_ARGS} }-DBOARD_BLE_NAME=\"${INPUT_BLE_NAME}\""
+            fi
+            MATRIX_JSON=$(jq -nc --arg id "$INPUT_BOARD_ID" --arg chip "$CHIP" --arg fsize "$INPUT_FLASH_SIZE" --arg args "$EXTRA_ARGS" --arg bin "$INPUT_OUTPUT_BIN" '[{id: $id, chip: $chip, flash_size: $fsize, output_bin: $bin, extra_args: $args}]')
           elif [[ "$GITHUB_REF" == refs/tags/* ]]; then
             MATRIX_JSON=$(jq -c '[.boards[] | select((.status // "supported") == "supported") | {id: .id, name: .name, chip: .chip, flash_size: .flash_size, output_bin: .output_bin, extra_args: (.extra_idf_args // ("-DBOARD_PROFILE=" + .id))}]' hardware/esp32/boards/boards.json)
           else
@@ -89,7 +141,7 @@ jobs:
       BOARD_ID: ${{ matrix.board.id }}
       CHIP_TARGET: ${{ matrix.board.chip || 'esp32s3' }}
       FLASH_SIZE: ${{ inputs.flash_size || matrix.board.flash_size || '16MB' }}
-      EXTRA_IDF_ARGS: ${{ inputs.extra_idf_args || matrix.board.extra_args }}
+      EXTRA_IDF_ARGS: ${{ matrix.board.extra_args }}
       FACTORY_BIN: ${{ inputs.output_bin || matrix.board.output_bin }}
     steps:
       - name: Checkout repository
@@ -113,7 +165,15 @@ jobs:
             FW_VERSION="$(git describe --tags --abbrev=0 2>/dev/null || true)"
           fi
           BASE_BIN="${FACTORY_BIN}"
-          if [[ "${BASE_BIN}" == *.bin ]]; then
+          IS_ROLLING_PRERELEASE="false"
+          if [[ "${GITHUB_EVENT_NAME}" == "push" && "${GITHUB_REF}" == "refs/heads/main" ]]; then
+            IS_ROLLING_PRERELEASE="true"
+          elif [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" && "${{ inputs.publish_prerelease }}" == "true" ]]; then
+            IS_ROLLING_PRERELEASE="true"
+          fi
+          if [[ "${IS_ROLLING_PRERELEASE}" == "true" ]]; then
+            TARGET_BIN="${BASE_BIN}"
+          elif [[ "${BASE_BIN}" == *.bin ]]; then
             TARGET_BIN="${BASE_BIN%.bin}_${VERSION}.bin"
           else
             TARGET_BIN="${BASE_BIN}_${VERSION}.bin"
@@ -133,12 +193,16 @@ jobs:
           if [ -f "$IDF_PATH/export.sh" ]; then
             . "$IDF_PATH/export.sh"
           fi
-          python3 package_firmware.py \
-            --build \
-            --board "${BOARD_ID}" \
-            --chip "${CHIP_TARGET}" \
-            --flash-size "${FLASH_SIZE}" \
-            -o "${TARGET_BIN}"
+          CMD=(python3 package_firmware.py
+            --build
+            --board "${BOARD_ID}"
+            --chip "${CHIP_TARGET}"
+            --flash-size "${FLASH_SIZE}"
+            -o "${TARGET_BIN}")
+          if [ -n "${EXTRA_IDF_ARGS}" ]; then
+            CMD+=(--extra-idf-args "${EXTRA_IDF_ARGS}")
+          fi
+          "${CMD[@]}"
 
       - name: Upload Build Artifacts
         if: github.event_name != 'pull_request'
@@ -160,3 +224,35 @@ jobs:
             hardware/esp32/build/${{ steps.resolve-bin.outputs.ota_bin }}
             hardware/esp32/build/ota_manifest.json
           generate_release_notes: true
+
+      - name: Publish Main Pre-release (main)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: main-preview
+          name: Main Preview (latest)
+          body: |
+            Rolling firmware preview built from `main` (`${{ github.sha }}`).
+            Flash directly via `/flash` by selecting **main-preview (Pre-release)**.
+          prerelease: true
+          make_latest: false
+          files: |
+            hardware/esp32/build/${{ steps.resolve-bin.outputs.target_bin }}
+            hardware/esp32/build/${{ steps.resolve-bin.outputs.ota_bin }}
+            hardware/esp32/build/ota_manifest.json
+
+      - name: Publish Custom Pre-release (workflow_dispatch)
+        if: github.event_name == 'workflow_dispatch' && inputs.publish_prerelease
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: custom-preview
+          name: Custom Build Preview
+          body: |
+            Custom firmware build triggered via `workflow_dispatch` (`${{ matrix.board.id }}`, `${{ matrix.board.chip }}`, `${{ matrix.board.flash_size }}`).
+            Flash directly via `/flash` by selecting **custom-preview (Pre-release)**.
+          prerelease: true
+          make_latest: false
+          files: |
+            hardware/esp32/build/${{ steps.resolve-bin.outputs.target_bin }}
+            hardware/esp32/build/${{ steps.resolve-bin.outputs.ota_bin }}
+            hardware/esp32/build/ota_manifest.json

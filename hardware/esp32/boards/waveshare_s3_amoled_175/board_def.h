@@ -8,6 +8,7 @@ extern "C" {
 // Category A: Mandatory Identity & Display Geometry
 #define BOARD_NAME                      "Waveshare ESP32-S3-Touch-AMOLED-1.75"
 #define BOARD_ID                        "waveshare_s3_amoled_175"
+#define BOARD_BLE_NAME                  "Kilas Arahin 1.75"
 #define BOARD_HARDWARE_TYPE_ID          0x04
 
 #define BOARD_DISPLAY_WIDTH             466
@@ -24,8 +25,8 @@ extern "C" {
 #define BOARD_DISP_CAN_ROTATE           1
 #define BOARD_UI_ANIM_ENABLE            1
 #define BOARD_DISP_PCLK_HZ              (40 * 1000 * 1000)
-#define BOARD_DISP_DRAW_BUF_LINES       24
-#define BOARD_DISP_DOUBLE_BUFFER        0
+#define BOARD_DISP_DRAW_BUF_LINES       16
+#define BOARD_DISP_DOUBLE_BUFFER        1
 #define BOARD_DISP_SW_ROTATE            1
 
 // QSPI Display Pins (CO5300 AMOLED)

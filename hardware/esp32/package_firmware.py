@@ -88,6 +88,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Enable CONFIG_ARAHIN_DEV_METRICS via sdkconfig.dev_metrics (dev builds only)",
     )
     parser.add_argument(
+        "--extra-idf-args",
+        default="",
+        help="Extra CMake/IDF arguments forwarded to idf.py via shlex.split",
+    )
+    parser.add_argument(
         "--version",
         default=None,
         help="Override firmware semver (e.g. '1.2.3' or 'v1.2.3'; defaults to env/git tag/ble_arahin.h)",
@@ -385,7 +390,8 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     extra_idf_args = (
-        os.environ.get("EXTRA_IDF_ARGS")
+        args.extra_idf_args
+        or os.environ.get("EXTRA_IDF_ARGS")
         or (board_entry.get("extra_idf_args") if board_entry else None)
         or f"-DBOARD_PROFILE={board_id}"
     )
@@ -440,9 +446,12 @@ def main(argv: list[str] | None = None) -> int:
             config_args.append(f"-DSDKCONFIG_DEFAULTS={defaults_arg}")
         if not any(arg.startswith("-DFW_VERSION=") or arg == "-DFW_VERSION" for arg in extra_args_list):
             config_args.append(f"-DFW_VERSION={fw_version}")
+        board_ble_name = str(board_entry.get("ble_name") or "").strip() if board_entry else ""
+        if board_ble_name and not any(arg.startswith("-DBOARD_BLE_NAME=") or arg == "-DBOARD_BLE_NAME" for arg in extra_args_list):
+            config_args.append(f"-DBOARD_BLE_NAME={board_ble_name}")
 
         board_id_file = target_build_dir / ".board_id"
-        config_signature = f"{board_id} {fw_version} {extra_idf_args}".strip()
+        config_signature = f"{board_id} {fw_version} {board_ble_name} {extra_idf_args}".strip()
         if args.dev_metrics:
             config_signature = f"{config_signature} dev_metrics=1"
 
