@@ -23,7 +23,7 @@
 #define AKR_HINT_FALLBACK_DIST_SQ (60.0f * 60.0f)
 #define AKR_PROJ_WIN_BACK         16U
 #define AKR_PROJ_WIN_FWD          192U
-#define AKR_CLIP_MARGIN_PX        48.0f
+#define AKR_CLIP_MARGIN_PX        96.0f
 #define AKR_PROJ_CLAMP_MIN        (-1024.0f)
 #define AKR_PROJ_CLAMP_MAX        2048.0f
 
@@ -33,6 +33,8 @@ static SemaphoreHandle_t s_mutex = NULL;
 static uint8_t s_flags = 0U;
 static uint16_t s_point_count = 0U;
 static uint32_t s_generation = 0U;
+static uint16_t s_wp_idx[AKR_MAX_WAYPOINTS];
+static uint8_t s_wp_count = 0U;
 
 #if defined(CONFIG_SPIRAM) && CONFIG_SPIRAM
 static int32_t *s_lat_e7 = NULL;
@@ -73,33 +75,18 @@ static inline float vertex_dist_sq_m(uint16_t idx, int32_t ref_lat_e7, int32_t r
     return (east_m * east_m) + (north_m * north_m);
 }
 
-static float vertex_heading_penalty_m(uint16_t idx, float cos_lat, float hx, float hy)
-{
-    if (s_point_count < 2U) {
-        return 0.0f;
-    }
-    uint16_t seg = (idx < (uint16_t)(s_point_count - 1U)) ? idx : (uint16_t)(s_point_count - 2U);
-    float sx = (float)((int64_t)s_lng_e7[seg + 1U] - (int64_t)s_lng_e7[seg]) * AKR_E7_TO_METERS * cos_lat;
-    float sy = (float)((int64_t)s_lat_e7[seg + 1U] - (int64_t)s_lat_e7[seg]) * AKR_E7_TO_METERS;
-    float slen = sqrtf((sx * sx) + (sy * sy));
-    if (slen <= 1e-3f) {
-        return 0.0f;
-    }
-    float cos_diff = ((sx * hx) + (sy * hy)) / slen;
-    if (cos_diff < 0.0f) {
-        return 35.0f;
-    }
-    if (cos_diff < 0.57f) {
-        return 12.0f;
-    }
-    return 0.0f;
-}
-
 static uint16_t scan_nearest_range_locked(uint16_t start, uint16_t end,
                                           int32_t ref_lat_e7, int32_t ref_lng_e7,
                                           float cos_lat, float heading_deg, float *out_dist_sq)
 {
-    bool use_hdg = (heading_deg >= 0.0f && s_point_count >= 2U);
+    if (s_point_count < 2U) {
+        if (out_dist_sq != NULL) {
+            *out_dist_sq = vertex_dist_sq_m(start, ref_lat_e7, ref_lng_e7, cos_lat);
+        }
+        return start;
+    }
+
+    bool use_hdg = (heading_deg >= 0.0f);
     float hx = 0.0f;
     float hy = 0.0f;
     if (use_hdg) {
@@ -108,22 +95,51 @@ static uint16_t scan_nearest_range_locked(uint16_t start, uint16_t end,
         hy = cosf(hdg_rad);
     }
 
-    uint16_t best_idx = start;
-    float best_raw_d2 = vertex_dist_sq_m(start, ref_lat_e7, ref_lng_e7, cos_lat);
-    float best_cost_sq = best_raw_d2;
-    if (use_hdg) {
-        float pen = vertex_heading_penalty_m(start, cos_lat, hx, hy);
-        if (pen > 0.0f) {
-            float c = sqrtf(best_raw_d2) + pen;
-            best_cost_sq = c * c;
-        }
+    uint16_t seg_end = (end < (uint16_t)(s_point_count - 1U))
+                           ? end
+                           : (uint16_t)(s_point_count - 2U);
+    if (start > seg_end) {
+        start = seg_end;
     }
 
-    for (uint16_t i = (uint16_t)(start + 1U); i <= end; i++) {
-        float raw_d2 = vertex_dist_sq_m(i, ref_lat_e7, ref_lng_e7, cos_lat);
+    uint16_t best_idx = start;
+    float best_raw_d2 = 1e30f;
+    float best_cost_sq = 1e30f;
+
+    /* Measure point-to-segment distance so RDP-simplified long straights never jump to nearby U-turn return vertices. */
+    for (uint16_t i = start; i <= seg_end; i++) {
+        float ax = (float)((int64_t)s_lng_e7[i] - (int64_t)ref_lng_e7) * AKR_E7_TO_METERS * cos_lat;
+        float ay = (float)((int64_t)s_lat_e7[i] - (int64_t)ref_lat_e7) * AKR_E7_TO_METERS;
+        float bx = (float)((int64_t)s_lng_e7[i + 1U] - (int64_t)ref_lng_e7) * AKR_E7_TO_METERS * cos_lat;
+        float by = (float)((int64_t)s_lat_e7[i + 1U] - (int64_t)ref_lat_e7) * AKR_E7_TO_METERS;
+        float vx = bx - ax;
+        float vy = by - ay;
+        float vlen_sq = (vx * vx) + (vy * vy);
+
+        float qx = ax;
+        float qy = ay;
+        if (vlen_sq > 1e-6f) {
+            float t = -((ax * vx) + (ay * vy)) / vlen_sq;
+            if (t > 1.0f) {
+                t = 1.0f;
+            } else if (t < 0.0f) {
+                t = 0.0f;
+            }
+            qx = ax + (vx * t);
+            qy = ay + (vy * t);
+        }
+
+        float raw_d2 = (qx * qx) + (qy * qy);
         float cost_sq = raw_d2;
-        if (use_hdg) {
-            float pen = vertex_heading_penalty_m(i, cos_lat, hx, hy);
+        if (use_hdg && vlen_sq > 1e-6f) {
+            float slen = sqrtf(vlen_sq);
+            float cos_diff = ((vx * hx) + (vy * hy)) / slen;
+            float pen = 0.0f;
+            if (cos_diff < 0.0f) {
+                pen = 35.0f;
+            } else if (cos_diff < 0.57f) {
+                pen = 12.0f;
+            }
             if (pen > 0.0f) {
                 float c = sqrtf(raw_d2) + pen;
                 cost_sq = c * c;
@@ -210,8 +226,10 @@ static inline void project_point(const route_proj_ctx_t *ctx, int32_t pt_lat_e7,
     }
 }
 
-static bool segment_intersects_rect(float x0, float y0, float x1, float y1,
-                                    float min_x, float min_y, float max_x, float max_y)
+static bool clip_segment_to_rect(float x0, float y0, float x1, float y1,
+                                 float min_x, float min_y, float max_x, float max_y,
+                                 float *out_x0, float *out_y0,
+                                 float *out_x1, float *out_y1)
 {
     float dx = x1 - x0;
     float dy = y1 - y0;
@@ -245,7 +263,14 @@ static bool segment_intersects_rect(float x0, float y0, float x1, float y1,
             }
         }
     }
-    return t0 <= t1;
+    if (t0 > t1) {
+        return false;
+    }
+    *out_x0 = x0 + (dx * t0);
+    *out_y0 = y0 + (dy * t0);
+    *out_x1 = x0 + (dx * t1);
+    *out_y1 = y0 + (dy * t1);
+    return true;
 }
 
 static inline int16_t clamp_proj_i16(float v)
@@ -349,8 +374,22 @@ esp_err_t route_store_put_akr(uint16_t route_id, const uint8_t *buf, size_t len,
     }
 
     bool has_elev = (flags & AKR_FLAG_HAS_ELEVATION) != 0U;
+    bool has_wps = (flags & AKR_FLAG_HAS_WAYPOINTS) != 0U;
     size_t elev_bytes = has_elev ? (((size_t)(point_count - 1U) + 3U) / 4U) : 0U;
-    size_t expected_len = (size_t)AKR_HEADER_BYTES + ((size_t)(point_count - 1U) * 4U) + elev_bytes;
+    size_t wp_offset = (size_t)AKR_HEADER_BYTES + ((size_t)(point_count - 1U) * 4U) + elev_bytes;
+    size_t wp_bytes = 0U;
+    uint8_t wp_count = 0U;
+    if (has_wps) {
+        if (len < wp_offset + 1U) {
+            return ESP_ERR_INVALID_ARG;
+        }
+        wp_count = buf[wp_offset];
+        if (wp_count > AKR_MAX_WAYPOINTS) {
+            return ESP_ERR_INVALID_ARG;
+        }
+        wp_bytes = 1U + ((size_t)wp_count * 2U);
+    }
+    size_t expected_len = wp_offset + wp_bytes;
     if (len != expected_len) {
         return ESP_ERR_INVALID_ARG;
     }
@@ -395,6 +434,19 @@ esp_err_t route_store_put_akr(uint16_t route_id, const uint8_t *buf, size_t len,
         memset(s_seg_elev, ROAD_ELEV_GROUND, point_count);
     }
 
+    if (has_wps) {
+        uint8_t valid_wps = 0U;
+        for (uint8_t i = 0U; i < wp_count; i++) {
+            uint16_t idx = read_u16_le(buf + wp_offset + 1U + ((size_t)i * 2U));
+            if (idx > 0U && idx < (uint16_t)(point_count - 1U)) {
+                s_wp_idx[valid_wps++] = idx;
+            }
+        }
+        s_wp_count = valid_wps;
+    } else {
+        s_wp_count = 0U;
+    }
+
     s_flags = flags;
     s_point_count = point_count;
     __atomic_add_fetch(&s_generation, 1U, __ATOMIC_RELAXED);
@@ -417,6 +469,7 @@ void route_store_clear(void)
     xSemaphoreTake(s_mutex, portMAX_DELAY);
     s_flags = 0U;
     s_point_count = 0U;
+    s_wp_count = 0U;
     if (store_arrays_ready()) {
         memset(s_seg_elev, ROAD_ELEV_GROUND, BOARD_ROUTE_MAX_POINTS);
     }
@@ -825,31 +878,63 @@ bool route_store_project(int32_t cam_lat_e7, int32_t cam_lng_e7,
     bool entered_fwd = false;
     uint8_t outside_streak = 0U;
 
+    /* Generous forward lookahead (~700-900m) with interpolated tip so upcoming turns appear early without 1km+ U-turn legs. */
+    float max_fwd_m = 750.0f;
+    if (scale_px_per_m > 0.1f) {
+        max_fwd_m = ((float)disp_h * 2.1f) / scale_px_per_m;
+        if (max_fwd_m < 700.0f) {
+            max_fwd_m = 700.0f;
+        } else if (max_fwd_m > 900.0f) {
+            max_fwd_m = 900.0f;
+        }
+    }
+    float fwd_origin_m = (!is_breadcrumb && nearest_idx < s_point_count) ? s_cum_dist_m[nearest_idx] : 0.0f;
+
     for (uint16_t k = win_start; k < win_end; k++) {
+        bool stop_after_seg = false;
+        float end_lat_f = (float)s_lat_e7[k + 1U];
+        float end_lng_f = (float)s_lng_e7[k + 1U];
+        if (!is_breadcrumb && k >= nearest_idx) {
+            float d0 = s_cum_dist_m[k] - fwd_origin_m;
+            float d1 = s_cum_dist_m[k + 1U] - fwd_origin_m;
+            if (d0 >= max_fwd_m && k > nearest_idx) {
+                break;
+            }
+            if (d1 > max_fwd_m && d1 > d0) {
+                float frac = (max_fwd_m - d0) / (d1 - d0);
+                if (frac < 0.0f) frac = 0.0f;
+                if (frac > 1.0f) frac = 1.0f;
+                end_lat_f = (float)s_lat_e7[k] + (((float)s_lat_e7[k + 1U] - (float)s_lat_e7[k]) * frac);
+                end_lng_f = (float)s_lng_e7[k] + (((float)s_lng_e7[k + 1U] - (float)s_lng_e7[k]) * frac);
+                stop_after_seg = true;
+            }
+        }
         float px1 = 0.0f;
         float py1 = 0.0f;
-        project_point(&ctx, s_lat_e7[k + 1U], s_lng_e7[k + 1U], &px1, &py1);
+        project_point(&ctx, (int32_t)llroundf(end_lat_f), (int32_t)llroundf(end_lng_f), &px1, &py1);
 
-        if (segment_intersects_rect(px0, py0, px1, py1, min_x, min_y, max_x, max_y)) {
-            if (k >= nearest_idx) {
-                entered_fwd = true;
-                outside_streak = 0U;
-            }
+        float cx0 = 0.0f, cy0 = 0.0f, cx1 = 0.0f, cy1 = 0.0f;
+        if (clip_segment_to_rect(px0, py0, px1, py1, min_x, min_y, max_x, max_y,
+                                 &cx0, &cy0, &cx1, &cy1)) {
             if (last_emitted != (int32_t)k) {
+                if (!is_breadcrumb && last_emitted >= 0 && k > (uint16_t)last_emitted) {
+                    if (entered_fwd) {
+                        /* Stop at the first off-screen gap past nearest_idx to prevent phantom chords */
+                        break;
+                    }
+                    count = 0U;
+                }
                 if ((uint8_t)(max_out_pts - count) < 2U) {
                     break;
                 }
-                if (out_seg_elev != NULL && count > 0U) {
-                    out_seg_elev[count - 1U] = s_seg_elev[k];
-                }
-                out_x[count] = clamp_proj_i16(px0);
-                out_y[count] = clamp_proj_i16(py0);
+                out_x[count] = clamp_proj_i16(cx0);
+                out_y[count] = clamp_proj_i16(cy0);
                 count++;
                 if (out_seg_elev != NULL) {
                     out_seg_elev[count - 1U] = s_seg_elev[k];
                 }
-                out_x[count] = clamp_proj_i16(px1);
-                out_y[count] = clamp_proj_i16(py1);
+                out_x[count] = clamp_proj_i16(cx1);
+                out_y[count] = clamp_proj_i16(cy1);
                 count++;
                 last_emitted = (int32_t)(k + 1U);
             } else {
@@ -859,10 +944,14 @@ bool route_store_project(int32_t cam_lat_e7, int32_t cam_lng_e7,
                 if (out_seg_elev != NULL) {
                     out_seg_elev[count - 1U] = s_seg_elev[k];
                 }
-                out_x[count] = clamp_proj_i16(px1);
-                out_y[count] = clamp_proj_i16(py1);
+                out_x[count] = clamp_proj_i16(cx1);
+                out_y[count] = clamp_proj_i16(cy1);
                 count++;
                 last_emitted = (int32_t)(k + 1U);
+            }
+            if (k >= nearest_idx) {
+                entered_fwd = true;
+                outside_streak = 0U;
             }
         } else if (!is_breadcrumb && entered_fwd && k > nearest_idx) {
             outside_streak++;
@@ -871,6 +960,9 @@ bool route_store_project(int32_t cam_lat_e7, int32_t cam_lng_e7,
             }
         }
 
+        if (stop_after_seg) {
+            break;
+        }
         px0 = px1;
         py0 = py1;
     }
@@ -879,4 +971,132 @@ bool route_store_project(int32_t cam_lat_e7, int32_t cam_lng_e7,
 
     *out_count = count;
     return (count >= 2U);
+}
+
+bool route_store_get_dest_screen_pos(int32_t cam_lat_e7, int32_t cam_lng_e7,
+                                     float cam_heading_deg, float scale_px_per_m,
+                                     int32_t disp_w, int32_t disp_h, int32_t rider_y_px,
+                                     bool is_3d, uint8_t tilt_deg,
+                                     uint16_t hint_idx, float max_dist_m,
+                                     int16_t *out_x, int16_t *out_y, float *out_dist_m)
+{
+    if (!store_arrays_ready() || disp_w <= 0 || disp_h <= 0 || max_dist_m <= 0.0f) {
+        return false;
+    }
+
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    if (s_point_count < 2U || (s_flags & (AKR_FLAG_IS_BREADCRUMB | AKR_FLAG_APPROACH_LEADIN)) != 0U) {
+        xSemaphoreGive(s_mutex);
+        return false;
+    }
+
+    uint16_t ref_idx = (hint_idx < s_point_count) ? hint_idx : 0U;
+    float rem_m = s_cum_dist_m[s_point_count - 1U] - s_cum_dist_m[ref_idx];
+    if (rem_m < 0.0f || rem_m > max_dist_m) {
+        xSemaphoreGive(s_mutex);
+        return false;
+    }
+
+    float cos_lat = compute_cos_lat(cam_lat_e7);
+    float rot_rad = cam_heading_deg * AKR_DEG_TO_RAD;
+    bool use_3d = (is_3d && tilt_deg > 0U);
+    float tilt_rad = use_3d ? ((float)tilt_deg * AKR_DEG_TO_RAD) : 0.0f;
+
+    route_proj_ctx_t ctx = {
+        .cam_lat_e7 = cam_lat_e7,
+        .cam_lng_e7 = cam_lng_e7,
+        .cos_lat = cos_lat,
+        .cos_r = cosf(rot_rad),
+        .sin_r = sinf(rot_rad),
+        .scale_px_per_m = scale_px_per_m,
+        .cx = (float)disp_w * 0.5f,
+        .rider_y_px = (float)rider_y_px,
+        .use_3d = use_3d,
+        .sin_t = use_3d ? sinf(tilt_rad) : 0.0f,
+        .cos_th = use_3d ? cosf(tilt_rad * 0.5f) : 1.0f,
+    };
+
+    float sx = 0.0f;
+    float sy = 0.0f;
+    project_point(&ctx, s_lat_e7[s_point_count - 1U], s_lng_e7[s_point_count - 1U], &sx, &sy);
+    xSemaphoreGive(s_mutex);
+
+    if (sx < -16.0f || sx > (float)(disp_w + 16) || sy < -16.0f || sy > (float)(disp_h + 16)) {
+        return false;
+    }
+    if (out_x != NULL) {
+        *out_x = (int16_t)lroundf(sx);
+    }
+    if (out_y != NULL) {
+        *out_y = (int16_t)lroundf(sy);
+    }
+    if (out_dist_m != NULL) {
+        *out_dist_m = rem_m;
+    }
+    return true;
+}
+
+uint8_t route_store_get_waypoint_screen_positions(int32_t cam_lat_e7, int32_t cam_lng_e7,
+                                                  float cam_heading_deg, float scale_px_per_m,
+                                                  int32_t disp_w, int32_t disp_h, int32_t rider_y_px,
+                                                  bool is_3d, uint8_t tilt_deg,
+                                                  uint16_t hint_idx, float max_dist_m,
+                                                  int16_t *out_x, int16_t *out_y,
+                                                  uint8_t max_out)
+{
+    if (!store_arrays_ready() || out_x == NULL || out_y == NULL || max_out == 0U ||
+        disp_w <= 0 || disp_h <= 0 || max_dist_m <= 0.0f) {
+        return 0U;
+    }
+
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    if (s_point_count < 3U || s_wp_count == 0U ||
+        (s_flags & (AKR_FLAG_IS_BREADCRUMB | AKR_FLAG_APPROACH_LEADIN)) != 0U) {
+        xSemaphoreGive(s_mutex);
+        return 0U;
+    }
+
+    uint16_t ref_idx = (hint_idx < s_point_count) ? hint_idx : 0U;
+    float ref_m = s_cum_dist_m[ref_idx];
+    float cos_lat = compute_cos_lat(cam_lat_e7);
+    float rot_rad = cam_heading_deg * AKR_DEG_TO_RAD;
+    bool use_3d = (is_3d && tilt_deg > 0U);
+    float tilt_rad = use_3d ? ((float)tilt_deg * AKR_DEG_TO_RAD) : 0.0f;
+
+    route_proj_ctx_t ctx = {
+        .cam_lat_e7 = cam_lat_e7,
+        .cam_lng_e7 = cam_lng_e7,
+        .cos_lat = cos_lat,
+        .cos_r = cosf(rot_rad),
+        .sin_r = sinf(rot_rad),
+        .scale_px_per_m = scale_px_per_m,
+        .cx = (float)disp_w * 0.5f,
+        .rider_y_px = (float)rider_y_px,
+        .use_3d = use_3d,
+        .sin_t = use_3d ? sinf(tilt_rad) : 0.0f,
+        .cos_th = use_3d ? cosf(tilt_rad * 0.5f) : 1.0f,
+    };
+
+    uint8_t emitted = 0U;
+    for (uint8_t i = 0U; i < s_wp_count && emitted < max_out; i++) {
+        uint16_t wi = s_wp_idx[i];
+        if (wi >= s_point_count) {
+            continue;
+        }
+        float dm = s_cum_dist_m[wi] - ref_m;
+        if (dm < -40.0f || dm > max_dist_m) {
+            continue;
+        }
+        float sx = 0.0f;
+        float sy = 0.0f;
+        project_point(&ctx, s_lat_e7[wi], s_lng_e7[wi], &sx, &sy);
+        if (sx < -16.0f || sx > (float)(disp_w + 16) || sy < -16.0f || sy > (float)(disp_h + 16)) {
+            continue;
+        }
+        out_x[emitted] = (int16_t)lroundf(sx);
+        out_y[emitted] = (int16_t)lroundf(sy);
+        emitted++;
+    }
+    xSemaphoreGive(s_mutex);
+    return emitted;
 }
