@@ -138,6 +138,7 @@
     if (!file) return;
     customBinFile = file;
     customBinInspection = null;
+    firmwareSource = 'custom';
     flashError = null;
     try {
       const buf = await file.arrayBuffer();
@@ -173,6 +174,9 @@
     customBinInspection = null;
     if (customFileInputEl) {
       customFileInputEl.value = '';
+    }
+    if (firmwareSource === 'custom') {
+      firmwareSource = dev ? 'local' : 'github';
     }
   }
 
@@ -394,24 +398,43 @@
 
       <!-- Firmware Version / Source -->
       <section class="card-section">
+        <input
+          bind:this={customFileInputEl}
+          type="file"
+          accept=".bin,application/octet-stream"
+          class="sr-only-input"
+          on:change={handleCustomFileChange}
+        />
         <div class="section-header-row">
           <span class="section-kicker">{$t.flasher.firmwareSource}</span>
-          {#if firmwareSource === 'github'}
+          <div class="header-mini-actions">
             <button
               type="button"
-              class="m3-icon-button mini-refresh"
-              disabled={releasesLoading}
-              on:click={loadReleases}
-              title={$t.flasher.refresh}
-              aria-label={$t.flasher.refresh}
+              class="mini-custom-btn"
+              class:active={firmwareSource === 'custom'}
+              on:click={() => customFileInputEl?.click()}
+              title="Upload custom .bin (0x0)"
             >
-              <span class="material-symbols-outlined" class:spinning={releasesLoading}>refresh</span>
+              <span class="material-symbols-outlined">upload_file</span>
+              <span>Custom .bin</span>
             </button>
-          {/if}
+            {#if firmwareSource === 'github'}
+              <button
+                type="button"
+                class="m3-icon-button mini-refresh"
+                disabled={releasesLoading}
+                on:click={loadReleases}
+                title={$t.flasher.refresh}
+                aria-label={$t.flasher.refresh}
+              >
+                <span class="material-symbols-outlined" class:spinning={releasesLoading}>refresh</span>
+              </button>
+            {/if}
+          </div>
         </div>
 
-        <div class="source-tabs" role="tablist" aria-label={$t.flasher.firmwareSource}>
-          {#if dev}
+        {#if dev && firmwareSource !== 'custom'}
+          <div class="source-tabs" role="tablist" aria-label={$t.flasher.firmwareSource}>
             <button
               type="button"
               role="tab"
@@ -423,30 +446,19 @@
               <span class="material-symbols-outlined">folder</span>
               <span>{$t.flasher.sourceLocal}</span>
             </button>
-          {/if}
-          <button
-            type="button"
-            role="tab"
-            aria-selected={firmwareSource === 'github'}
-            class="source-tab"
-            class:active={firmwareSource === 'github'}
-            on:click={() => selectSource('github')}
-          >
-            <span class="material-symbols-outlined">cloud_download</span>
-            <span>{$t.flasher.sourceGithub}</span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={firmwareSource === 'custom'}
-            class="source-tab"
-            class:active={firmwareSource === 'custom'}
-            on:click={() => selectSource('custom')}
-          >
-            <span class="material-symbols-outlined">upload_file</span>
-            <span>Custom .bin</span>
-          </button>
-        </div>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={firmwareSource === 'github'}
+              class="source-tab"
+              class:active={firmwareSource === 'github'}
+              on:click={() => selectSource('github')}
+            >
+              <span class="material-symbols-outlined">cloud_download</span>
+              <span>{$t.flasher.sourceGithub}</span>
+            </button>
+          </div>
+        {/if}
 
         {#if dev && firmwareSource === 'local'}
           {#if selectedBoard}
@@ -457,13 +469,6 @@
             <p class="control-hint">{$t.flasher.selectBoardPrompt}</p>
           {/if}
         {:else if firmwareSource === 'custom'}
-          <input
-            bind:this={customFileInputEl}
-            type="file"
-            accept=".bin,application/octet-stream"
-            class="sr-only-input"
-            on:change={handleCustomFileChange}
-          />
           <div class="custom-bin-row">
             <button
               type="button"
@@ -1060,6 +1065,37 @@
     font-weight: 700;
     cursor: pointer;
     font-family: inherit;
+  }
+
+  .header-mini-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .mini-custom-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 4px 9px;
+    border-radius: 9999px;
+    border: 1px solid var(--md-sys-color-outline-variant);
+    background: var(--md-sys-color-surface-container-low);
+    color: var(--md-sys-color-on-surface-variant);
+    font-family: inherit;
+    font-size: 0.72rem;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .mini-custom-btn .material-symbols-outlined {
+    font-size: 14px;
+  }
+
+  .mini-custom-btn:hover,
+  .mini-custom-btn.active {
+    border-color: var(--md-sys-color-primary);
+    color: var(--md-sys-color-primary);
   }
 
   .sr-only-input {
