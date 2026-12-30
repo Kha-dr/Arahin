@@ -46,6 +46,30 @@ jobs:
       - name: Build PWA
         run: npm run build
 
+      - name: Mirror GitHub Release firmware binaries (same-origin, avoids CORS)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p build/firmware/releases
+          REPO="${GITHUB_REPOSITORY}"
+          RELEASES=$(gh api "repos/${REPO}/releases?per_page=10" --jq '.[] | {tag: .tag_name, assets: [.assets[] | select((.name | endswith(".bin")) and (.name | endswith("_ota.bin") | not)) | {name: .name, url: .browser_download_url}]}' 2>/dev/null || true)
+          if [ -z "$RELEASES" ]; then
+            echo "No GitHub releases found to mirror."
+            exit 0
+          fi
+          echo "$RELEASES" | jq -c '.' | while IFS= read -r rel; do
+            TAG=$(echo "$rel" | jq -r '.tag')
+            [ -z "$TAG" ] && continue
+            DEST="build/firmware/releases/${TAG}"
+            mkdir -p "$DEST"
+            echo "$rel" | jq -c '.assets[]' | while IFS= read -r asset; do
+              NAME=$(echo "$asset" | jq -r '.name')
+              URL=$(echo "$asset" | jq -r '.url')
+              echo "Mirroring ${TAG}/${NAME}..."
+              curl -fsSL "$URL" -o "${DEST}/${NAME}" || echo "::warning::Failed to mirror ${TAG}/${NAME}"
+            done
+          done
+
       - name: Upload GitHub Pages artifact
         uses: actions/upload-pages-artifact@v3
         with:
